@@ -22,11 +22,73 @@ public final class TGForums: ObservableObject {
     @Published public private(set) var query = ""
 
     private var account: String?
+    /// Only changes delivered while a particular request was in flight
+    /// override that reply. The next request can return newer server values.
+    private final class Updates {
+        var drafts: [Int64: (String, Bool)] = [:]
+        var votes: [Int64: Int] = [:]
+        var mentions: [Int64: Int] = [:]
+        var reactions: [Int64: Int] = [:]
+
+        func apply(_ row: TGForumTopic) -> TGForumTopic {
+            var topic = row
+            if let draft = drafts[row.id] { (topic.draft, topic.hasDraft) = draft }
+            if let count = mentions[row.id] { topic.mentions = count }
+            if let count = votes[row.id] { topic.pollVotes = count }
+            if let count = reactions[row.id] { topic.reactions = count }
+            return topic
+        }
+
+        func rows(_ page: JSONValue) -> [TGForumTopic] {
+            TGForumTopic.list(page["topics"]).map(apply)
+        }
+    }
+
+    private var reads: [Updates] = []
+    private func read(_ operation: () async throws -> JSONValue) async rethrows -> (JSONValue, Updates) {
+        let changes = Updates()
+        reads.append(changes)
+        defer { reads.removeAll { $0 === changes } }
+        return (try await operation(), changes)
+    }
+
     func reactionCount(_ count: Int, for forum: Int64, topic: Int64) {
-        guard peer == forum, account == store.account,
-              let index = topics?.firstIndex(where: { $0.id == topic }),
-              topics?[index].reactions != count else { return }
+        guard peer == forum, account != nil, account == store.account, !store.locked else { return }
+        let count = max(0, count)
+        for read in reads { read.reactions[topic] = count }
+        guard let index = topics?.firstIndex(where: { $0.id == topic }), topics?[index].reactions != count else { return }
         topics?[index].reactions = count
+    }
+
+    func draftChanged(_ event: TGEvent) {
+        guard !store.locked, let account, account == store.account, event.account == nil || event.account == account,
+              event.data["account"] == nil || event.data["account"]?.string == account,
+              let peer, event.data["peer"]?.int == peer, let root = event.data["thread_root"]?.int, root > 0,
+              let record = event.data["record"], record["text"]?.string != nil else { return }
+        var topic = TGForumTopic(id: root, title: "")
+        topic.updateDraft(record)
+        for read in reads { read.drafts[root] = (topic.draft, topic.hasDraft) }
+        guard let index = topics?.firstIndex(where: { $0.id == root }), var current = topics?[index],
+              current.draft != topic.draft || current.hasDraft != topic.hasDraft else { return }
+        current.draft = topic.draft
+        current.hasDraft = topic.hasDraft
+        topics?[index] = current
+    }
+
+    func pollVoteCount(_ count: Int, for forum: Int64, topic: Int64) {
+        guard peer == forum, account != nil, account == store.account, !store.locked else { return }
+        let count = max(0, count)
+        for read in reads { read.votes[topic] = count }
+        guard let index = topics?.firstIndex(where: { $0.id == topic }), topics?[index].pollVotes != count else { return }
+        topics?[index].pollVotes = count
+    }
+
+    func mentionCount(_ count: Int, for forum: Int64, topic: Int64) {
+        guard peer == forum, account != nil, account == store.account, !store.locked else { return }
+        let count = max(0, count)
+        for read in reads { read.mentions[topic] = count }
+        guard let index = topics?.firstIndex(where: { $0.id == topic }), topics?[index].mentions != count else { return }
+        topics?[index].mentions = count
     }
 
     private var cursor: JSONValue?
@@ -61,6 +123,7 @@ public final class TGForums: ObservableObject {
 
     private func clear() {
         peer = nil
+        reads.removeAll()
         topics = nil
         more = false
         canCreate = false
@@ -95,10 +158,12 @@ public final class TGForums: ObservableObject {
         begin()
         defer { end() }
         do {
-            let page = try await api.forumTopics(peer: Self.number(peer), query: .string(query.trimmingCharacters(in: .whitespaces)),
-                                                 account: account.map(JSONValue.string), openView: opening ? true : nil)
+            let (page, changes) = try await read {
+                try await api.forumTopics(peer: Self.number(peer), query: .string(query.trimmingCharacters(in: .whitespaces)),
+                                          account: account.map(JSONValue.string), openView: opening ? true : nil)
+            }
             guard current(peer, token) else { return }
-            adopt(page)
+            adopt(page, changes: changes)
             self.query = query
             paged = false
             failed = nil
@@ -113,8 +178,8 @@ public final class TGForums: ObservableObject {
     private func begin() { calls += 1; if !busy { busy = true } }
     private func end() { calls = max(0, calls - 1); if calls == 0, busy { busy = false } }
 
-    private func adopt(_ page: JSONValue) {
-        topics = TGForumTopic.list(page["topics"])
+    private func adopt(_ page: JSONValue, changes: Updates) {
+        topics = changes.rows(page)
         cursor = page["next_cursor"]
         more = !(cursor == nil || cursor == .null)
         canCreate = page["can_create"]?.bool ?? false
@@ -128,11 +193,13 @@ public final class TGForums: ObservableObject {
         begin()
         defer { end() }
         do {
-            let page = try await api.forumTopics(peer: Self.number(peer), query: .string(query.trimmingCharacters(in: .whitespaces)),
-                                                 cursor: cursor, account: account.map(JSONValue.string))
+            let (page, changes) = try await read {
+                try await api.forumTopics(peer: Self.number(peer), query: .string(query.trimmingCharacters(in: .whitespaces)),
+                                          cursor: cursor, account: account.map(JSONValue.string))
+            }
             guard current(peer, token) else { return }
             let seen = Set((topics ?? []).map(\.id))
-            topics = (topics ?? []) + TGForumTopic.list(page["topics"]).filter { !seen.contains($0.id) }
+            topics = (topics ?? []) + changes.rows(page).filter { !seen.contains($0.id) }
             self.cursor = page["next_cursor"]
             more = !(self.cursor == nil || self.cursor == .null)
             paged = true
@@ -148,9 +215,11 @@ public final class TGForums: ObservableObject {
         guard let peer, topics != nil else { return }
         revision += 1
         let token = revision
-        guard let page = try? await api.forumTopics(peer: Self.number(peer), query: .string(query.trimmingCharacters(in: .whitespaces)),
-                                                    account: account.map(JSONValue.string)), current(peer, token) else { return }
-        let fresh = TGForumTopic.list(page["topics"])
+        guard let (page, changes) = try? await read({
+            try await api.forumTopics(peer: Self.number(peer), query: .string(query.trimmingCharacters(in: .whitespaces)),
+                                      account: account.map(JSONValue.string))
+        }), current(peer, token) else { return }
+        let fresh = changes.rows(page)
         let ids = Set(fresh.map(\.id))
         let next = page["next_cursor"]
         let older = paged && !(next == nil || next == .null) ? (topics ?? []).filter { !ids.contains($0.id) } : []
@@ -177,9 +246,10 @@ public final class TGForums: ObservableObject {
     private func recheck(_ peer: Int64, _ id: Int64) async {
         guard self.peer == peer, topics?.contains(where: { $0.id == id }) == true else { return }
         let token = revision
-        guard let info = try? await api.forumTopicInfo(peer: Self.number(peer), topicId: Self.number(id), account: account.map(JSONValue.string)),
-              current(peer, token) else { return }
-        if let fresh = TGForumTopic(info) {
+        guard let (info, changes) = try? await read({
+            try await api.forumTopicInfo(peer: Self.number(peer), topicId: Self.number(id), account: account.map(JSONValue.string))
+        }), current(peer, token) else { return }
+        if let fresh = TGForumTopic(info).map(changes.apply), fresh.id == id {
             topics = topics?.map { $0.id == id ? fresh : $0 }
         } else if info.isNull {
             topics = topics?.filter { $0.id != id }
@@ -407,6 +477,7 @@ struct TGForumScreen: View {
                 if forums.busy { TGSpinner(color: theme.strong) }
             }
             .tgField(focused: focused)
+            TGForumCloud(store: store, forums: forums, chat: chat)
             if mine && forums.canCreate { TGButton(store.t("Crear tema")) { prompt = .create } }
         }
         .padding(.horizontal, theme.emLength(0.6))
@@ -440,10 +511,15 @@ struct TGForumScreen: View {
                     TGTopicIcon(store: store, topic: topic, size: theme.emLength(1.9), square: true)
                     VStack(alignment: .leading, spacing: theme.emLength(0.1)) {
                         Text(topic.title).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(theme.title).lineLimit(1)
-                        if !status.isEmpty { Text(status).font(theme.ems(0.82)).foregroundStyle(theme.muted).lineLimit(1) }
+                        if topic.hasDraft {
+                            TGInlineLabel(store: store, text: topic.draft, emoji: [], prefix: Text(store.t("Draft") + (topic.draft.isEmpty ? "" : ": ")).foregroundStyle(theme.danger))
+                                .font(theme.ems(0.82)).foregroundStyle(theme.secondary).lineLimit(1)
+                        } else if !status.isEmpty { Text(status).font(theme.ems(0.82)).foregroundStyle(theme.muted).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
                     if topic.pinned { Text("⌖").font(theme.ems(1)).foregroundStyle(theme.muted).accessibilityLabel(store.t("Fijar")) }
+                    if topic.mentions > 0 { TGPollBadge(store: store, count: topic.mentions, mention: true) }
+                    if topic.pollVotes > 0 { TGPollBadge(store: store, count: topic.pollVotes) }
                     if topic.unread > 0 {
                         Text(String(topic.unread)).font(theme.ems(0.85, bold: true)).foregroundStyle(theme.background)
                             .padding(.horizontal, theme.emLength(0.4))
@@ -528,6 +604,9 @@ struct TGModernForumScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(store.t("Profile"))
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                TGForumCloud(store: store, forums: forums, chat: chat)
+            }
             if mine && forums.canCreate {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { prompt = .create } label: { Image(systemName: "plus").accessibilityLabel(store.t("Crear tema")) }
@@ -558,10 +637,15 @@ struct TGModernForumScreen: View {
                 TGTopicIcon(store: store, topic: topic, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(topic.title).font(theme.font(.body, bold: true)).foregroundStyle(theme.title).lineLimit(1)
-                    if !status.isEmpty { Text(status).font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(1) }
+                    if topic.hasDraft {
+                        TGInlineLabel(store: store, text: topic.draft, emoji: [], prefix: Text(store.t("Draft") + (topic.draft.isEmpty ? "" : ": ")).foregroundStyle(theme.danger))
+                            .font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(1)
+                    } else if !status.isEmpty { Text(status).font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
                 if topic.pinned { Image(systemName: "pin.fill").font(.footnote).foregroundStyle(theme.secondary) }
+                if topic.mentions > 0 { TGPollBadge(store: store, count: topic.mentions, mention: true) }
+                if topic.pollVotes > 0 { TGPollBadge(store: store, count: topic.pollVotes) }
                 if topic.unread > 0 {
                     Text(String(topic.unread)).font(theme.font(.footnote, bold: true)).foregroundStyle(theme.background)
                         .padding(.horizontal, 8).padding(.vertical, 2)
@@ -735,5 +819,42 @@ struct TGTopicPromptSheet: View {
         .presentationCornerRadius(theme.modernSheetRadius)
         .environment(\.tgTheme, theme)
         .preferredColorScheme(theme.dark ? .dark : .light)
+    }
+}
+
+/// Keep the forum list mounted behind Telegram's combined history. Opening a
+/// row always resolves its source topic, so replies never go to General by mistake.
+@available(iOS 17.0, *)
+private struct TGForumCloud: View {
+    let store: TGStore
+    let forums: TGForums
+    let chat: TGChat
+    @State private var entry: TGCloudEntry?
+    @State private var opened: Int64?
+    @State private var timeline = false
+
+    var body: some View {
+        Button { entry = .forum_view } label: {
+            Image(systemName: TGCloudEntry.forum_view.icon).frame(minWidth: 42, minHeight: 42)
+        }
+        .accessibilityLabel(store.panelText("View as messages"))
+        .onChange(of: chat.id, initial: true) { _, peer in
+            guard opened != peer else { return }
+            opened = peer
+            if chat.forumAsMessages { entry = .forum_timeline }
+        }
+        .tgCloud(store, $entry, peer: chat.id, completed: { response in
+            if let enabled = response["forum_as_messages"]?.bool {
+                store.chats.forumMode(enabled, for: chat.id)
+                timeline = enabled
+            }
+        })
+        .onChange(of: entry) { old, value in
+            guard value == nil, old == .forum_view, store.account != nil, !store.locked else { return }
+            if timeline {
+                timeline = false
+                entry = .forum_timeline
+            } else if forums.peer == chat.id { Task { await forums.load(query: forums.query) } }
+        }
     }
 }

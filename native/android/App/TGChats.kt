@@ -124,6 +124,7 @@ data class TGChat(
     /** 5.1: unread @-mentions of this account and unread reactions to its messages (the «@» and «♥» badges). */
     val mentions: Int = 0,
     val reactions: Int = 0,
+    val pollVotes: Int = 0,
     /** 5.1: Telegram's marks after the name. */
     val verified: Boolean = false,
     val scam: Boolean = false,
@@ -131,6 +132,13 @@ data class TGChat(
     val verificationIcon: String? = null,
     val activeUsers: Long? = null,
     val mainApp: Boolean = false,
+    val senderId: Long? = null,
+    val senderName: String = "",
+    val canSendAs: Boolean = false,
+    val canAdmin: Boolean = false,
+    val canViewStats: Boolean = false,
+    val protected: Boolean = false,
+    val forumAsMessages: Boolean = false,
 ) {
     val hasUnread: Boolean get() = unread > 0 || unreadMark
 
@@ -178,6 +186,8 @@ data class TGChat(
                 muted = item.optBoolean("muted"),
                 archived = item.optBoolean("archived"),
                 forum = item.optBoolean("forum"),
+                protected = item.optBoolean("protected"),
+                forumAsMessages = item.optBoolean("forum_as_messages"),
                 color = if (item.isNull("color") || !item.has("color")) null else item.optInt("color"),
                 photo = if (item.isNull("photo") || !item.has("photo")) null else item.optString("photo"),
                 online = item.optBoolean("online"),
@@ -199,7 +209,13 @@ data class TGChat(
                 previewEmoji = TGDraftEmoji.placed(item.optJSONArray("emojis"), text("preview")),
                 author = text("author").ifEmpty { null },
                 mentions = item.optInt("mentions"),
+                senderId = item.optLong("sender_id").takeIf { it != 0L },
+                senderName = text("sender_name"),
+                canSendAs = item.optBoolean("can_send_as"),
+                canAdmin = item.optBoolean("can_admin"),
+                canViewStats = item.opt("can_view_stats") == true,
                 reactions = item.optInt("reactions"),
+                pollVotes = item.optInt("poll_votes").coerceAtLeast(0),
                 verified = item.optBoolean("verified"),
                 scam = item.optBoolean("scam"),
                 fake = item.optBoolean("fake"),
@@ -310,9 +326,17 @@ data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val p
 }
 
 /** A message found by the global search. */
-data class TGFoundMessage(val peer: Long, val name: String, val text: String, val date: Long?, val emoji: List<TGDraftEmoji> = emptyList())
+data class TGFoundMessage(val peer: Long, val name: String, val text: String, val date: Long?,
+                          val emoji: List<TGDraftEmoji> = emptyList(), val id: Long = 0, val topic: Long? = null)
 
-data class TGSearchResults(val query: String, val chats: List<TGChat>, val messages: List<TGFoundMessage>)
+data class TGGlobalFilters(val kind: String = "all", val scope: String = "all", val minDate: Long = 0,
+                           val maxDate: Long = 0, val archived: Boolean = false) {
+    val active: Boolean get() = kind != "all" || scope != "all" || minDate > 0 || maxDate > 0 || archived
+    fun accepts(query: String) = query.trim().length >= 2 || (query.isBlank() && kind != "all")
+}
+
+data class TGSearchResults(val query: String, val chats: List<TGChat>, val messages: List<TGFoundMessage>,
+                           val next: String = "", val filters: TGGlobalFilters = TGGlobalFilters())
 
 data class TGChatsState(
     /** The account these chats belong to; null when nothing is loaded. */
@@ -332,6 +356,8 @@ data class TGChatsState(
     val archiveQuery: String = "",
     /** Telegram's answer for [query] (2 letters or more), null while it is on its way. */
     val global: TGSearchResults? = null,
+    val filters: TGGlobalFilters = TGGlobalFilters(),
+    val searchError: String? = null,
     val searching: Boolean = false,
     val localPins: Boolean = false,
     /** 5.1: the archive's unread chats (the core's `archived_unread`), for the «Archivados» row. */
@@ -347,6 +373,7 @@ data class TGChatsState(
         if (folderId != folder) makeRows(archive, folderId) else if (archive) archiveRows else listRows
 
     private fun makeRows(archive: Boolean, folderId: Long?): List<TGChat> {
+        if (!archive && filters.active) return emptyList()
         var source = if (archive) archived.orEmpty() else chats
         val folder = if (archive) null else folders.firstOrNull { it.id == folderId }
         if (folder != null) {
@@ -414,6 +441,7 @@ class TGChats(
     private val api get() = store.client.api
     private var loading: Job? = null
     private var searchJob: Job? = null
+    private var searchTicket = 0
     private var foldersAt = 0L
 
     /** The account whose list should be shown now, or null (signed out, locked, not ready). */
@@ -446,7 +474,9 @@ class TGChats(
     }
 
     fun clear() {
+        archiveVersion++
         loading?.cancel()
+        searchTicket++
         searchJob?.cancel()
         retry?.cancel()
         seeded = null
@@ -462,6 +492,11 @@ class TGChats(
             return
         }
         mutable.update { it.copy(localPins = store.state.value.localPins) }
+        val state = mutable.value
+        if (state.searching || state.searchError != null) {
+            val page = state.global?.takeIf { it.query == state.query.trim().lowercase() && it.filters == state.filters }
+            searchPage(state.query, state.filters, page)
+        }
         loading = scope.launch {
             load(account)
             if (current(account) && mutable.value.archived != null) loadArchived()
@@ -479,6 +514,7 @@ class TGChats(
     private var retryDelay = 1_000L
     /** 5.1: bumped by every event that replaces or patches rows, so a list parsed meanwhile does not undo them. */
     private var listVersion = 0
+    private var archiveVersion = 0L
 
     private suspend fun load(account: String) {
         val chats = runCatching { api.chats() }.getOrNull()
@@ -495,8 +531,9 @@ class TGChats(
             retryDelay = 1_000L
         } else if (!mutable.value.loaded) retryLater(account)
         // 5.1: the archive's news, for a list that came after the core's last `archived_unread`.
+        val request = ++archiveVersion
         TGArchiveSummary.from(runCatching { api.archivedUnread() }.getOrNull())?.let { summary ->
-            if (current(account)) mutable.update { it.copy(archiveSummary = summary) }
+            if (request == archiveVersion && current(account)) mutable.update { it.copy(archiveSummary = summary) }
         }
         refreshFolders(account, refresh = true)
     }
@@ -547,6 +584,7 @@ class TGChats(
             "archived_unread" -> {
                 if (!mine) return true
                 val summary = TGArchiveSummary.from(event.data) ?: return true
+                archiveVersion++  // A push replaces even an in-flight answer for the same account.
                 mutable.update { if (it.archiveSummary == summary) it else it.copy(archiveSummary = summary) }
             }
             "chats" -> {
@@ -707,37 +745,74 @@ class TGChats(
 
     fun searchArchive(query: String) = mutable.update { it.copy(archiveQuery = query) }
 
-    /** The search field: filters the list at once and asks Telegram after a pause (2 letters or more). */
-    fun search(query: String) {
-        mutable.update { it.copy(query = query) }
-        searchJob?.cancel()
+    fun search(query: String) = searchPage(query, mutable.value.filters, wait = true)
+    fun clearSearch() = searchPage("", TGGlobalFilters())
+    fun filterSearch(filters: TGGlobalFilters) = searchPage(mutable.value.query, filters)
+    fun nextSearchPage() {
+        val old = mutable.value
+        if (!old.searching && (old.searchError != null || !old.global?.next.isNullOrEmpty()))
+            searchPage(old.query, old.filters, old.global)
+    }
+
+    /** One request per cursor. A new search invalidates old pages even if the text is changed back. */
+    private fun searchPage(query: String, filters: TGGlobalFilters, previous: TGSearchResults? = null, wait: Boolean = false) {
+        val old = mutable.value
         val needle = query.trim().lowercase()
-        if (needle.length < 2) {
-            mutable.update { it.copy(global = null, searching = false) }
+        val account = old.account
+        val ticket = ++searchTicket
+        searchJob?.cancel()
+        if (account == null || !filters.accepts(needle)) {
+            mutable.update { it.copy(query = query, filters = filters, global = null, searching = false, searchError = null) }
             return
         }
-        // 5.1: back to a query already answered (a letter typed and erased), the request of the letter was called off
-        // above and its «searching» stayed on for good.
-        if (mutable.value.global?.query == needle) {
-            mutable.update { it.copy(searching = false) }
+        if (previous == null && old.global?.query == needle && old.global.filters == filters) {
+            mutable.update { it.copy(query = query, filters = filters, searching = false, searchError = null) }
             return
         }
-        val account = mutable.value.account ?: return
-        // 5.1: every keystroke emptied «Search in Telegram» (global = null) and it blinked to a spinner; the last
-        // results stay until the new ones arrive.
-        mutable.update { it.copy(searching = true) }
+        val revision = store.state.value.revision
+        // Keep the last complete rows while typing, but never mix pages from different filters.
+        val visible = previous ?: old.global?.takeIf { it.filters == filters && it.messages.isNotEmpty() }
+        mutable.update { it.copy(query = query, filters = filters, searching = true, global = visible, searchError = null) }
         searchJob = scope.launch {
-            delay(600)
-            val found = runCatching { api.searchGlobal(query = needle) as? JSONObject }.getOrNull()
-            if (!current(account) || mutable.value.query.trim().lowercase() != needle) return@launch
-            val items = found?.optJSONArray("messages") ?: JSONArray()
-            val messages = (0 until items.length()).mapNotNull { index ->
-                val item = items.optJSONObject(index) ?: return@mapNotNull null
-                val message = TGMessage.from(item.optJSONObject("message")) ?: return@mapNotNull null
-                TGFoundMessage(item.optLong("peer"), item.optString("name"), message.body, message.date, message.emoji)
-            }
-            mutable.update {
-                it.copy(searching = false, global = TGSearchResults(needle, TGChat.list(found?.optJSONArray("chats")), messages))
+            if (wait) delay(480)
+            fun live() = ticket == searchTicket && current(account) && store.state.value.revision == revision
+            if (!live()) return@launch
+            var base = previous
+            try {
+                suspend fun fetch(offset: String) = store.client.forAccount(account).api.globalPage(account, needle, offset, filters.kind, filters.scope,
+                    filters.minDate, filters.maxDate, filters.archived) as JSONObject
+                val answer = try {
+                    fetch(base?.next.orEmpty())
+                } catch (e: TGClientError.Core) {
+                    // The server can evict a cursor or lose it on restart. Restart this search once,
+                    // discarding the old page chain even if the new first page also fails.
+                    if (base?.next.isNullOrEmpty() || e.message != "Invalid search cursor.") throw e
+                    if (!live()) return@launch
+                    base = null
+                    fetch("")
+                }
+                val page = base
+                val result = withContext(Dispatchers.Default) {
+                    val entries = answer.getJSONArray("messages")
+                    val found = (0 until entries.length()).mapNotNull { index ->
+                        val item = entries.optJSONObject(index) ?: return@mapNotNull null
+                        val message = TGMessage.from(item.optJSONObject("message")) ?: return@mapNotNull null
+                        val peer = item.optLong("peer")
+                        if (peer == 0L || message.id <= 0) return@mapNotNull null
+                        TGFoundMessage(peer, item.optString("name"), message.body.ifBlank {
+                            message.filename ?: message.kind?.let { "[$it]" }.orEmpty()
+                        }, message.date, message.emoji, message.id, message.topicId)
+                    }
+                    val cursor = answer.opt("next") as? String ?: ""
+                    check(cursor.isEmpty() || cursor != page?.next)
+                    TGSearchResults(needle, (page?.chats.orEmpty() + TGChat.list(answer.optJSONArray("chats"))).distinctBy { it.id },
+                        (page?.messages.orEmpty() + found).distinctBy { it.peer to it.id }, cursor, filters)
+                }
+                if (live()) mutable.update { it.copy(global = result, searching = false) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (live()) mutable.update { it.copy(searching = false, global = base,
+                    searchError = (e as? TGClientError.Core)?.message ?: store.t("Error")) }
             }
         }
     }
@@ -769,9 +844,23 @@ class TGChats(
             archived = old.archived?.map { if (it.id == peer) change(it) else it })
     }
 
-    internal fun reactionCount(peer: Long, count: Int) {
-        mutable.update(patch(peer) { it.copy(reactions = count) })
+    internal fun reactionCount(peer: Long, count: Int, polls: Boolean = false) {
+        mutable.update(patch(peer) { if (polls) it.copy(pollVotes = count) else it.copy(reactions = count) })
     }
+
+    internal fun mentionCount(peer: Long, count: Int) = mutable.update(patch(peer) { it.copy(mentions = count) })
+
+    internal fun panelChanged(peer: Long, body: JSONObject) {
+        if (body.opt("protected") !is Boolean && body.opt("forum_as_messages") !is Boolean) return
+        mutable.update(patch(peer) {
+            it.copy(protected = body.opt("protected") as? Boolean ?: it.protected,
+                forumAsMessages = body.opt("forum_as_messages") as? Boolean ?: it.forumAsMessages)
+        })
+    }
+
+    internal fun sendingAs(peer: Long, id: Long?, name: String) = mutable.update(patch(peer) {
+        it.copy(senderId = id, senderName = name, canSendAs = true)
+    })
 
     suspend fun markRead(chat: TGChat) =
         act(patch(chat.id) { it.copy(unread = 0, unreadMark = false) }) { api.markReadChat(peer = chat.id) }

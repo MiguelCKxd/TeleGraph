@@ -26,7 +26,7 @@ class SystemMessageMenus(unittest.TestCase):
         self.assertEqual(labels, set(re.findall(r'item\(store.t\("([^"]+)"', android_commands)))
         self.assertTrue({'Responder', 'Reply to photo', 'Select', 'Select {count} items', 'Create sticker',
                          'Open link', 'Copy link', 'Transcribe audio', 'Reactions', 'Eliminar para todos',
-                         'Open', 'Save', 'Share', 'Save to Saved Messages', 'View pack'} <= labels)
+                         'Open', 'Save', 'Share', 'Save to Saved Messages', 'View pack', 'Edit tags'} <= labels)
         for commands in (ios_commands, android_commands):
             self.assertNotIn('systemMenus', commands)
             for fragment in ('"Fijar"', '"Desfijar"', 'albumCarrier', 'albumReactor', 'deletesForEveryone',
@@ -92,7 +92,22 @@ class SystemMessageMenus(unittest.TestCase):
         compose = android('TGComposeViews')
         for fragment in ('store.conversation.submit(silent = true)', 'store.conversation.submit(schedule = SCHEDULE_WHEN_ONLINE)'):
             self.assertIn(fragment, compose)
-        self.assertEqual(screen.count('TGChatPopup(more,'), 2)  # header and file actions
+        # 5.3.1: the two mutually exclusive header menus must not cross chat/topic boundaries.
+        self.assertEqual(screen.count('TGChatPopup(more,'), 3)
+        topic, rest = screen.split('if (comments == null && shownTopic != null) Box {', 1)[1].split(
+            'if (comments == null && shownTopic == null) Box {', 1)
+        header = rest.split('\n}', 1)[0]
+        for section in (topic, header):
+            self.assertEqual(section.count('TGChatPopup(more, { more = false })'), 1)
+            self.assertIn('chat.panelItems()', section)
+        self.assertIn('store.openPanel(page, chat.id, shownTopic.id)', topic)
+        self.assertNotIn('store.openPanel(page, chat.id)', topic)
+        self.assertIn('store.openPanel(page, chat.id)', header)
+        self.assertIn('store.chatTools(chat, inChat = true)', header)
+        file_menu = screen.split('TGChatPopup(more, { more = false }, label = ', 1)[1].split('\n}', 1)[0]
+        self.assertIn('listOf("Open" to "file", "Save" to "save", "Share" to "share")', file_menu)
+        self.assertIn('TGSystemItem(store.t(key)) { start(action) }', file_menu)
+        self.assertNotIn('store.openPanel(', file_menu)
         ending = android('TGChatExtras')
         self.assertIn('TGChoices(title, onDismiss', ending)
         self.assertIn('AlertDialog(onDismissRequest = onDismiss', ending)

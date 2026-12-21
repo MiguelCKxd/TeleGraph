@@ -158,7 +158,14 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     public var round = false
     public var protected = false
     public var reactions: [TGReaction] = []
+    public var savedTags: [String] = []
+    public var legacyReactions = false
     public var unseenReaction = false
+    public var unseenVotes = false
+    public var unseenMention = false
+    /// Playback has its own receipt. A local change of the blue dot must
+    /// never schedule a second acknowledgement for the same item.
+    var canSeeMention: Bool { unseenMention && !voice && !round && kind != "round" && kind != "voice" }
     /// Phase 3f: its poll, and when a message for later goes (seconds since 1970).
     public var poll: TGPoll?
     public var scheduled: Double?
@@ -181,6 +188,14 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
     public var forwardFrom: String?
     public var views: Int?
     public var postAuthor: String?
+    public var memberTag: String?
+    public var effectID: String?
+    public var effectEmoji: String?
+    public var captionAbove = false
+    public var previewSize: String?
+    public var isGIF = false
+    public var quotePeer: Int64?
+    public var quoteOffset: Int?
     public var viaBot: String?
     public var replyQuote: String?
     public var replyText: String?
@@ -318,12 +333,17 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         round = value["round"]?.bool ?? false
         protected = value["protected"]?.bool ?? false
         unseenReaction = value["unseen_reaction"]?.bool == true
+        unseenMention = value["unseen_mention"]?.bool == true
+        unseenVotes = value["unread_poll_votes"]?.bool == true
+        savedTags = value["saved_tags"]?.array?.compactMap(\.string) ?? []
+        legacyReactions = value["legacy_reactions"]?.bool == true
         reactions = value["reactions"]?.array?.compactMap { entry in
             guard let value = entry[0]?.string else { return nil }
             return TGReaction(value: value, count: Int(entry[1]?.int ?? 0), chosen: entry[2]?.bool ?? false)
         } ?? []
         poll = TGPoll(value["poll"])
         scheduled = value["scheduled"]?.double
+        if scheduled != nil, let name = value["sender_name"]?.string, !name.isEmpty { sender = name }
         reminderPeriod = Int(value["repeat_period"]?.int ?? 0)
         reminderSilent = value["silent"]?.bool == true
         words = value["words"]?.string
@@ -349,7 +369,15 @@ public struct TGMessage: Identifiable, Hashable, Sendable {
         forwardFrom = filled("forward_from")
         views = value["views"]?.int.map { Int($0) }
         postAuthor = filled("post_author")
-        viaBot = filled("via_bot")
+        memberTag = filled("member_tag")
+        effectID = filled("effect_id")
+        effectEmoji = filled("effect_emoji")
+        previewSize = filled("preview_size")
+        captionAbove = value["caption_above"]?.bool == true
+        isGIF = value["gif"]?.bool == true || kind == "gif"
+        quotePeer = value["quote_peer"]?.int
+        quoteOffset = value["quote_offset"]?.int.flatMap(Int.init(exactly:))
+        viaBot = filled("via_username") ?? filled("via_bot")
         replyQuote = filled("reply_quote")
         replyText = filled("reply_text")
         replyKind = filled("reply_kind")
@@ -456,6 +484,8 @@ public struct TGPending: Identifiable, Hashable, Sendable {
     /// starts, while waiting and after a failure). core-api-5.1 §10.1.
     public var media: [TGPendingMedia] = []
     public var progress = -1
+    public var senderID: Int64?
+    public var senderName = ""
     public var id: String { key }
     public var failed: Bool { state == "failed" }
     /// The pictures and videos drawn at their final size (a voice message or a file keeps its line).
@@ -471,7 +501,8 @@ public struct TGPending: Identifiable, Hashable, Sendable {
                       threadRoot: item["thread_root"]?.int, full: item["full"]?.string ?? item["text"]?.string ?? "",
                       created: item["created"]?.double,
                       media: item["media"]?.array?.compactMap(TGPendingMedia.init) ?? [],
-                      progress: Int(item["progress"]?.int ?? -1))
+                      progress: Int(item["progress"]?.int ?? -1), senderID: item["sender_id"]?.int,
+                      senderName: item["sender_name"]?.string ?? "")
         }
         .filter { $0.threadRoot == thread }
     }
@@ -507,6 +538,10 @@ public struct TGAttachment: Identifiable, Hashable, Sendable {
     public var id: String { key }
 
     /// A picture Telegram can send as a photo, so «Photo quality» applies (app.js isPhotoAttachment).
+    var captionMedia: Bool {
+        isPhoto || ["mp4", "mov", "m4v", "gif"].contains((name as NSString).pathExtension.lowercased())
+    }
+
     public var isPhoto: Bool {
         ["jpg", "jpeg", "png", "webp"].contains((name as NSString).pathExtension.lowercased())
     }
@@ -690,7 +725,7 @@ extension TGChat {
 
     /// «Reenviar» and «Save to Saved Messages»: not from a secret chat, nor what its author protected.
     func forwards(_ messages: [TGMessage]) -> Bool {
-        kind != "secret" && !messages.isEmpty && !messages.contains { $0.protected || $0.service }
+        kind != "secret" && !protected && !messages.isEmpty && !messages.contains { $0.protected || $0.service }
     }
 }
 
@@ -775,6 +810,8 @@ public final class TGConversation: ObservableObject {
     private var lingering: [String] = []
     private var receivedOutbox = false
     private var receivedDraft = false
+    private var receivedProtection = false
+    @Published private(set) var unsupportedDraft = false
     /// The header's line under the name («online», «last seen…», «3 members»).
     @Published public private(set) var status = "" { didSet { if !status.isEmpty { statusPending = false } } }
     /// 5.1 (C3-12): the header keeps a line for the status only while it may still come: until the first page and
@@ -875,8 +912,20 @@ public final class TGConversation: ObservableObject {
         guard let peer, peer == track.peer, let index = messages.firstIndex(where: { $0.id == track.message }),
               messages[index].mediaUnread, !messages[index].out else { return }
         messages[index].mediaUnread = false
-        let account = self.account
-        Task { _ = try? await api.played(peer: Self.number(peer), id: Self.number(track.message), account: account.map(JSONValue.string)) }
+        let account = self.account, session = composeSession
+        Task {
+            guard let result = try? await api.played(peer: Self.number(peer), id: Self.number(track.message),
+                                                     account: account.map(JSONValue.string)),
+                  let count = result["mention_count"]?.int, count >= 0, current(peer, account), session == composeSession else { return }
+            if let topicID = topic?.id {
+                topic?.mentions = Int(count)
+                store.forums.mentionCount(Int(count), for: peer, topic: topicID)
+            } else { store.chats.mentionCount(Int(count), for: peer) }
+            if var item = message(track.message), item.unseenMention {
+                item.unseenMention = false
+                replace(item)
+            }
+        }
     }
 
     /// Seconds between messages here (0 when off, or for its admins), and until when the next one is refused.
@@ -1005,6 +1054,10 @@ public final class TGConversation: ObservableObject {
     @Published public private(set) var attachments: [TGAttachment] = []
     @Published public private(set) var uploading = 0
     @Published public private(set) var photoQuality = "sd"
+    @Published var captionAbove = false
+    var offersCaptionPosition: Bool {
+        editing == nil && photoQuality != "original" && !attachments.isEmpty && attachments.allSatisfy(\.captionMedia)
+    }
     /// Phase 3f: the article being read whole, over the chat.
     @Published public var reading: TGMessage?
     /// Phase 3g: the sheet a message's menu or the outbox raised over the chat.
@@ -1125,7 +1178,20 @@ public final class TGConversation: ObservableObject {
     /// saved after the message went (it would come back into the composer and stay as the draft).
     private var writing: Task<Void, Never>?
     /// Drafts this chat saved whose own `draft` event has not come back yet: those events change nothing.
-    private var echoes: [(text: String, reply: Int64?)] = []
+    private struct DraftEcho {
+        let id = UUID()
+        let created = Date()
+        let root: Int64?
+        let words: TGComposerWords
+        let files: [String]
+        let quality: String
+
+        func matches(_ other: DraftEcho) -> Bool {
+            root == other.root && words == other.words && files == other.files &&
+            (files.isEmpty || quality == other.quality) && other.created.timeIntervalSince(created) <= 30
+        }
+    }
+    private var echoes: [DraftEcho] = []
     private var typingSent = Date.distantPast
     /// The newest messages were asked for again after going to an old one: the next `history` replaces all.
     private var wantsLatest = false
@@ -1238,11 +1304,14 @@ public final class TGConversation: ObservableObject {
         if store.locked || store.stage != .ready || store.account != account { close() }
     }
 
+    let savedBook = TGSavedTagBook()
     private var composeSession = UUID()
 
     private func reset() {
         composeSession = UUID()
         endFinding()
+        captionAbove = false
+        savedBook.reset()
         historyReady = false
         preview = false
         botKeysShown = true
@@ -1277,6 +1346,8 @@ public final class TGConversation: ObservableObject {
         lingering = []
         receivedOutbox = false
         receivedDraft = false
+        receivedProtection = false
+        if unsupportedDraft { unsupportedDraft = false }
         status = ""
         statusWait?.cancel()
         statusPending = true
@@ -1335,10 +1406,18 @@ public final class TGConversation: ObservableObject {
         return await task.value
     }
 
+    private func updateDraftProtection(_ record: JSONValue?) {
+        let localOnly = record?["unsupported"]?.bool == true
+        if unsupportedDraft != localOnly { unsupportedDraft = localOnly }
+    }
+
     /// The composer can be used while open is in flight. A live outbox,
     /// another window's draft or text already typed wins over the snapshot.
     private func adoptOpening(_ answer: JSONValue, thread: Int64?, revision: Int) {
         if !receivedOutbox { pending = TGPending.list(answer["outbox"], thread: thread) }
+        // The user can type before the snapshot arrives. This warning belongs
+        // to the topic, independently of whether that text may still be adopted.
+        if !receivedProtection { updateDraftProtection(answer["draft"]) }
         guard !receivedDraft, composerRevision == revision, composerText.isEmpty, editing == nil, replyTo == nil,
               attachments.isEmpty, uploading == 0, draftTask == nil else { return }
         let record = answer["draft"]
@@ -1781,6 +1860,36 @@ public final class TGConversation: ObservableObject {
             input.session == composeSession && input.editing == editing
     }
 
+    /// Reconcile only the very draft captured when this specific panel opened.
+    /// Never clear unrelated text, edits, unsupported drafts or a new chat's reply.
+    func completePanel(_ snapshot: ComposeInput, reply: Int64?, response: JSONValue) {
+        guard response["sent"]?.bool == true, composeCurrent(snapshot),
+              !unsupportedDraft, editing == nil, attachments.isEmpty, uploading == 0,
+              composerText == snapshot.text, composerEmoji == snapshot.emoji,
+              composerFormats == snapshot.formats, replyTo == reply else { return }
+        guard !composerText.isEmpty || reply != nil else { return }
+        draftTask?.cancel()
+        supersedeDraft()
+        composerText = ""
+        composerRevision += 1
+        composerEmoji = []
+        composerFormats = []
+        replyTo = nil
+        replyShown = nil
+        saveDraftSoon()
+    }
+
+    func insertBot(_ handle: String) {
+        guard canReply, editing == nil, let username = TGCloudInput.username(handle) else { return }
+        // Preserve any draft as the query. No communication with the bot until confirmed.
+        let suffix = composerText
+        if !suffix.hasPrefix("@" + username + " ") {
+            edited("@" + username + " " + suffix)
+            composerRevision += 1
+        }
+        composerFocus += 1
+    }
+
     func composeAI(_ input: ComposeInput, mode: String, language: String?) async throws -> ComposeResult? {
         guard composeCurrent(input), !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         if !input.formats.isEmpty || !input.emoji.isEmpty {
@@ -1893,7 +2002,8 @@ public final class TGConversation: ObservableObject {
             guard text != self.draft || reply != self.draftReply || files != self.draftFiles || emoji != self.draftEmoji || formats != self.draftFormats
                     || (!files.isEmpty && quality != self.draftQuality) else { return }
             self.supersedeDraft()
-            self.echoes.append((text, reply))
+            let echo = DraftEcho(root: self.threadRoot, words: (text, reply, emoji, formats), files: files, quality: quality)
+            self.echoes.append(echo)
             if self.echoes.count > 8 { self.echoes.removeFirst() }  // the core says nothing when the draft did not change
             let saved = (try? await self.api.draft(peer: Self.number(peer), account: .string(account), text: .string(text),
                                                    formats: TGDraftFormat.spans(formats, in: text),
@@ -1901,7 +2011,7 @@ public final class TGConversation: ObservableObject {
                                                    reply: reply.map(Self.number) ?? .null, files: .array(files.map(JSONValue.string)),
                                                    threadRoot: self.thread, photoQuality: files.isEmpty ? nil : .string(quality))) != nil
             guard self.composeSession == session else { return }
-            if !saved, let index = self.echoes.firstIndex(where: { $0.text == text && $0.reply == reply }) {
+            if !saved, let index = self.echoes.firstIndex(where: { $0.id == echo.id }) {
                 self.echoes.remove(at: index)
             }
             if saved, self.current(peer, account) {
@@ -1982,6 +2092,7 @@ public final class TGConversation: ObservableObject {
         } else if attachments.isEmpty || (added.isPhoto && photoQuality != "original" && !attachments.contains(where: \.isPhoto)) {
             photoQuality = added.isPhoto ? store.theme.presentation.defaultPhotoQuality : "sd"
         }
+        if attachments.isEmpty, editing == nil { captionAbove = false }
         attachments.append(added)
         saveDraftSoon()
         return true
@@ -2181,6 +2292,7 @@ public final class TGConversation: ObservableObject {
         let original = editingOriginal
         if editing != nil && original?.editable != true { store.toast = store.t("No disponible"); return false }
         let quality = photoQuality
+        let above = offersCaptionPosition && captionAbove
         // 4.3: each photo's own text (from the editor) goes with it; nil when none has one.
         let own = files.map { photoCaptions[$0.key] ?? "" }
         let captions: JSONValue? = own.contains(where: { !$0.isEmpty }) ? .array(own.map(JSONValue.string)) : nil
@@ -2244,7 +2356,7 @@ public final class TGConversation: ObservableObject {
                                                  replyTo: reply.map(Self.number) ?? .null, silent: silent ? .bool(true) : nil,
                                                  schedule: schedule.map(JSONValue.string), account: account.map(JSONValue.string),
                                                  threadRoot: thread, spans: spans, custom: custom, topicId: topicValue,
-                                                 photoQuality: .string(quality), captions: captions)
+                                                 photoQuality: .string(quality), captions: captions, captionAbove: above ? true : nil)
                 } else {
                     try await self.api.send(peer: Self.number(peer), text: .string(text), replyTo: reply.map(Self.number) ?? .null,
                                             silent: silent ? .bool(true) : nil, schedule: schedule.map(JSONValue.string),
@@ -3213,9 +3325,11 @@ public final class TGConversation: ObservableObject {
 
     /// Phase 3n: «Ir al mensaje» from another screen (the download history): once `peer`'s screen has opened
     /// it and its messages came, `id` is brought into view.
-    public func jumpWhenOpen(_ peer: Int64, _ id: Int64) async {
+    public func jumpWhenOpen(_ peer: Int64, _ id: Int64, topicID: Int64? = nil) async {
+        let revision = store.revision
         for _ in 0..<200 {
-            if self.peer == peer, !loading, discussion == nil, topic == nil {
+            guard store.revision == revision, !store.locked else { return }
+            if self.peer == peer, !loading, discussion == nil, topic?.id == topicID {
                 await jump(id)
                 return
             }
@@ -3234,21 +3348,51 @@ public final class TGConversation: ObservableObject {
 
     enum ReactionRead: String { case next, seen, all }
 
-    func readReactions(_ action: ReactionRead, ids: Set<Int64> = []) async {
-        guard let peer, let account, !loading, !finding, unreadReactionCount > 0, !Task.isCancelled else { return }
+    var unreadPollCount: Int {
+        guard let peer, let account, current(peer, account), !store.locked, !preview,
+              discussion == nil, !topicGone else { return 0 }
+        return max(0, topic?.pollVotes ?? store.chats.chat(peer)?.pollVotes ?? 0)
+    }
+
+    var unreadMentionCount: Int {
+        guard let peer, let account, current(peer, account), !store.locked, !preview,
+              discussion == nil, !topicGone else { return 0 }
+        return max(0, topic?.mentions ?? store.chats.chat(peer)?.mentions ?? 0)
+    }
+
+    /// The independent counters share the viewport policy. Each request
+    /// concerns only one kind of unread content in one account and topic.
+    func readReactions(_ action: ReactionRead, ids: Set<Int64> = [], votes: Bool = false, mentions: Bool = false,
+                       reachedLastPoll: (@MainActor () -> Void)? = nil) async {
+        guard !(votes && action == .seen) else { return }
+        let marker: WritableKeyPath<TGMessage, Bool> = mentions ? \.unseenMention : votes ? \.unseenVotes : \.unseenReaction
+        guard let peer, let account, !loading, !finding, (mentions ? unreadMentionCount : votes ? unreadPollCount : unreadReactionCount) > 0,
+              !Task.isCancelled else { return }
         let session = composeSession
         let scope = place
         var body: [String: JSONValue] = ["peer": Self.number(peer), "account": .string(account),
                                         "action": .string(action.rawValue)]
         if let topicValue { body["topic_id"] = topicValue }
-        let seen = ids.filter { !snapshotOnly.contains($0) && message($0)?.unseenReaction == true }
+        let seen = ids.filter {
+            !snapshotOnly.contains($0) && message($0)?[keyPath: marker] == true
+                && (!mentions || message($0)?.canSeeMention == true)
+        }
         if action == .seen {
             guard !seen.isEmpty else { return }
             body["ids"] = .array(seen.sorted().map(Self.number))
         }
         let result: JSONValue
         do {
-            result = try await api.bound(to: account).call("unread_reactions", body)
+            let client = api.bound(to: account)
+            if mentions {
+                result = try await client.mentions(account: .string(account), peer: Self.number(peer),
+                                                  action: .string(action.rawValue), ids: body["ids"], topicId: topicValue)
+            } else if votes {
+                result = try await client.pollVotes(peer: Self.number(peer), action: .string(action.rawValue),
+                                                    topicId: topicValue, account: .string(account))
+            } else {
+                result = try await client.call("unread_reactions", body)
+            }
         } catch {
             if action != .seen, !Task.isCancelled, session == composeSession, current(peer, account, place: scope) {
                 store.toast = store.failureText(error) ?? store.toast
@@ -3258,33 +3402,50 @@ public final class TGConversation: ObservableObject {
         guard !Task.isCancelled, session == composeSession, current(peer, account, place: scope),
               !store.locked, !preview, let remaining = result["count"]?.int, remaining >= 0 else { return }
         let count = Int(remaining)
-        if let topicID = topic?.id {
+        if mentions {
+            if let topicID = topic?.id {
+                if topic?.mentions != count { topic?.mentions = count }
+                store.forums.mentionCount(count, for: peer, topic: topicID)
+            } else {
+                store.chats.mentionCount(count, for: peer)
+            }
+        } else if votes {
+            if let topicID = topic?.id {
+                if topic?.pollVotes != count { topic?.pollVotes = count }
+                store.forums.pollVoteCount(count, for: peer, topic: topicID)
+            } else {
+                store.chats.pollVoteCount(count, for: peer)
+            }
+        } else if let topicID = topic?.id {
             if topic?.reactions != count { topic?.reactions = count }
             store.forums.reactionCount(count, for: peer, topic: topicID)
         } else {
             store.chats.reactionCount(count, for: peer)
         }
         if action == .next, count > 0, let id = result["id"]?.int, id > 0 {
+            let previousFocus = focusRevision
             await jump(id)
-            // An older cached page can predate the reaction. The explicit
+            guard !Task.isCancelled, session == composeSession, current(peer, account, place: scope),
+                  focusRevision != previousFocus, focus == id, var target = message(id) else { return }
+            // An older cached page can predate the vote or reaction. The explicit
             // server target, once present, must still be measured on screen.
-            if !Task.isCancelled, session == composeSession, current(peer, account, place: scope),
-               focus == id, var target = message(id), !target.unseenReaction {
-                target.unseenReaction = true
+            if !target[keyPath: marker] {
+                target[keyPath: marker] = true
                 replace(target)
             }
+            if votes, result["last"]?.bool == true, unreadPollCount > 0 { reachedLastPoll?() }
         } else if count == 0 || action == .all {
             var changed = false
             var page = messages
-            for index in page.indices where page[index].unseenReaction {
-                page[index].unseenReaction = false
+            for index in page.indices where page[index][keyPath: marker] {
+                page[index][keyPath: marker] = false
                 changed = true
             }
             if changed { messages = page }
         } else {
             for id in seen {
-                guard var item = message(id), item.unseenReaction else { continue }
-                item.unseenReaction = false
+                guard var item = message(id), item[keyPath: marker] else { continue }
+                item[keyPath: marker] = false
                 replace(item)
             }
         }
@@ -3391,6 +3552,14 @@ public final class TGConversation: ObservableObject {
             // Telegram says it no longer exists.
             topicGone = true
         }
+    }
+
+    func applySavedTags(_ values: [String], id: Int64, me: Int64?) {
+        guard let me, peer == me, account == store.account, !store.locked,
+              var row = message(id), !row.legacyReactions else { return }
+        row.savedTags = values
+        row.reactions = values.map { TGReaction(value: $0, count: 1, chosen: true) }
+        replace(row)
     }
 
     private func replace(_ message: TGMessage) {
@@ -3599,29 +3768,41 @@ public final class TGConversation: ObservableObject {
             adoptOutbox(TGPending.list(data, thread: threadRoot))
         case "draft":
             // Each topic keeps its own draft (app.js: peer + '/' + thread_root).
-            guard data["thread_root"]?.int == threadRoot else { return true }
-            guard let record = data["record"], record.object != nil else { return true }
+            guard data["thread_root"]?.int == threadRoot, data["account"]?.string == nil || data["account"]?.string == account,
+                  let record = data["record"], record.object != nil else { return true }
+            // Even a local echo can report a newly protected cloud draft.
+            // Status-only updates must not erase the open composer.
+            receivedProtection = true
+            updateDraftProtection(record)
+            guard record["text"]?.string != nil else { return true }
             receivedDraft = true
             let text = record["text"]?.string ?? ""
             let reply = record["reply"]?.int
-            // This chat's own save coming back: the composer has moved on since (it may have been sent).
-            if let index = echoes.firstIndex(where: { $0.text == text && $0.reply == reply }) {
+            // The same words can be reformatted on another device. Only suppress a
+            // complete local echo in this topic, never a formatting-only cloud update.
+            let emoji = TGDraftEmoji.list(record["custom"], text: text)
+            let formats = TGDraftFormat.list(record["formats"], text: text)
+            let words: TGComposerWords = (text, reply, emoji, formats)
+            let echo = DraftEcho(root: threadRoot, words: words, files: TGAttachment.list(record["files"]).map(\.key),
+                                 quality: record["photo_quality"]?.string ?? "sd")
+            if let index = echoes.firstIndex(where: { $0.matches(echo) }) {
                 echoes.remove(at: index)
                 return true
             }
-            // Another window (or the web) changed it: follow it when the composer still shows the old draft.
-            let emoji = TGDraftEmoji.list(record["custom"], text: text)
-            let formats = TGDraftFormat.list(record["formats"], text: text)
-            let clean = editing == nil && composerText == draft && replyTo == draftReply
-                && composerEmoji == draftEmoji && composerFormats == draftFormats
-            if clean && (text != draft || reply != draftReply || emoji != draftEmoji || formats != draftFormats) {
-                composerText = text
-                composerEmoji = emoji
-                composerFormats = formats
-                replyTo = reply
-                composerRevision += 1
+            let previous: TGComposerWords = (draft, draftReply, draftEmoji, draftFormats)
+            if editing != nil {
+                // A cloud update belongs to the suspended draft, never to the message being edited.
+                if let held = beforeEdit, held == previous { beforeEdit = words }
+            } else {
+                if (composerText, replyTo, composerEmoji, composerFormats) == previous, previous != words {
+                    composerText = text
+                    composerEmoji = emoji
+                    composerFormats = formats
+                    replyTo = reply
+                    composerRevision += 1
+                }
+                if uploading == 0, attachments.map(\.key) == draftFiles { adoptFiles(record) }
             }
-            if uploading == 0, attachments.map(\.key) == draftFiles { adoptFiles(record) }
             draft = text
             draftReply = reply
             draftEmoji = emoji

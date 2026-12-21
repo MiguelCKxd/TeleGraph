@@ -59,7 +59,9 @@ import Foundation
 ''' + section(client, 'public enum JSONValue:', 'public enum TGClientError') + section(
             rich, 'public struct TGFormat:', '/// Where a tap') + section(
             rich, 'public struct TGDraftFormat:', '// MARK: the views') + section(
-            app('TGStickers'), 'public struct TGDraftEmoji:', '/// What the picker') + '''
+            app('TGStickers'), 'public struct TGDraftEmoji:', '/// What the picker') + section(
+            app('TGCloudExtras'), 'enum TGCloudInput {', '    @available') + '''
+}
 @MainActor final class TGClient {
     var received = [String: JSONValue]()
     var calls = [String]()
@@ -101,6 +103,11 @@ struct TGChat {
     var photoCaptions = [String:String](), photoQuality = "sd"
     var canWrite = true, canSubmit = true, preview = false
     var submitted = 0
+    var unsupportedDraft = false, canReply = true, uploading = 0, superseded = 0, saved = 0
+    var draftTask: Task<Void,Never>?, replyShown: Int64?
+    func supersedeDraft() { superseded += 1 }
+    func saveDraftSoon() { saved += 1 }
+    func edited(_ text: String) { composerText = text }
     @discardableResult func submit() async -> Bool { submitted += 1; return true }
     var editing: Int64?
     var composeSession = UUID()
@@ -292,6 +299,26 @@ struct TGChat {
         d.canWrite = false
         precondition(!target.canSend(d))
 
+        // A cloud action may clear only the same unchanged draft and only once.
+        let tools = TGConversation()
+        tools.insertBot("test_bot")
+        precondition(tools.composerText == "@test_bot 😀😀 ok" && tools.api.calls.isEmpty)
+        let before = tools.composeInput(chat)!
+        tools.unsupportedDraft = true
+        tools.completePanel(before, reply:nil, response:["sent":true])
+        tools.unsupportedDraft = false
+        tools.completePanel(before, reply:nil, response:["sent":false])
+        tools.replyTo = 14
+        tools.completePanel(before, reply:nil, response:["sent":true])
+        tools.replyTo = nil
+        tools.composerText = "revised"
+        tools.completePanel(before, reply:nil, response:["sent":true])
+        precondition(tools.saved == 0 && tools.composerText == "revised")
+        let current = tools.composeInput(chat)!
+        tools.completePanel(current, reply:nil, response:["sent":true])
+        tools.completePanel(current, reply:nil, response:["sent":true])
+        precondition(tools.saved == 1 && tools.superseded == 1 && tools.composerText == "")
+        precondition(tools.composerFormats.isEmpty && tools.composerEmoji.isEmpty)
     }
 }
 '''

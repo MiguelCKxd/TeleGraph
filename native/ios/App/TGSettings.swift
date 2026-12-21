@@ -1477,6 +1477,7 @@ public struct TGNotifyReactions: Hashable, Sendable {
 public enum TGNotifySheet: Identifiable {
     /// «Telegram settings (synchronized)»: private chats, groups, channels, exceptions, reactions and reset.
     case menu
+    case tones
     case exceptions([TGNotifyChat])
     case form(TGNotifyForm)
     case reactions(TGNotifyReactions)
@@ -1486,6 +1487,7 @@ public enum TGNotifySheet: Identifiable {
     public var id: String {
         switch self {
         case .menu: "menu"
+        case .tones: "tones"
         case .pick: "pick"
         case .exceptions: "exceptions"
         case .form(let form): "form-" + String(describing: form.target)
@@ -1586,6 +1588,7 @@ public final class TGNotifications: ObservableObject {
 
     /// «Telegram settings (synchronized)».
     func telegram() { show(.menu, store.account) }
+    func tones() { show(.tones, store.account) }
 
     /// Private chats, groups or channels.
     func kind(_ target: String, title: String) async {

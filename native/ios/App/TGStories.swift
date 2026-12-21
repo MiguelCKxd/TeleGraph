@@ -123,6 +123,7 @@ public enum TGStorySheet: Identifiable {
     /// «Clásico»: a group's «⋯» (storyGroupActions) and the viewer's «⋯» (storyActions).
     case groupMenu(Int64)
     case storyMenu
+    case editStory(Int64)
     /// «Viewers» of one of your stories.
     case seers(views: Int, reactions: Int, forwards: Int, rows: [TGStorySeer])
     /// «Report»: Telegram's reasons, then maybe a comment.
@@ -135,6 +136,7 @@ public enum TGStorySheet: Identifiable {
         switch self {
         case .groupMenu(let peer): "group\(peer)"
         case .storyMenu: "story"
+        case .editStory(let id): "editStory\(id)"
         case .seers: "seers"
         case .reportReasons(let peer, let id, _, _): "reasons\(peer)/\(id)"
         case .reportComment(let peer, let id, let option, _): "comment\(peer)/\(id)/" + option
@@ -315,6 +317,22 @@ final class TGStories: ObservableObject {
     var currentStory: TGStory? {
         guard let group = currentGroup, group.stories.indices.contains(position.story) else { return nil }
         return group.stories[position.story]
+    }
+
+    /// An archived or pinned story need not exist in the active feed. Keep
+    /// its viewer separate so leaving the album preserves both lists.
+    func showAlbum(_ route: JSONValue) -> Bool {
+        guard current(), let peer = route["peer"]?.int, let id = route["story"]?.int,
+              let info = route["story_info"], info["id"]?.int == id else { return false }
+        let chat = store.chats.chat(peer)
+        var row = route.object ?? [:]
+        row["name"] = .string(route["name"]?.string ?? chat?.name ?? String(peer))
+        row["kind"] = .string(chat?.kind ?? route["kind"]?.string ?? "user")
+        row["stories"] = .array([info])
+        guard let group = TGStoryGroup(.object(row)), !group.stories.isEmpty else { return false }
+        groups = [group]
+        open(0)
+        return true
     }
 
     /// Opens the viewer at someone's first story not seen yet.

@@ -16,6 +16,10 @@ public struct TGReportReason: Hashable, Sendable {
 /// A sheet raised over the chat by a message's menu or by the outbox.
 public enum TGMessageTool: Identifiable, Hashable, Sendable {
     case selectText(String)
+    case selectQuote(TGMessage, TGChat)
+    case composeQuote(TGChat, [String: JSONValue])
+    case panel(TGCloudEntry, Int64, [String: JSONValue])
+    case savedTags(TGMessage, Int64)
     case languages(TGMessage)
     case result(title: String, text: String)
     case reportReasons(id: Int64, title: String, reasons: [TGReportReason])
@@ -136,6 +140,14 @@ struct TGMessageToolSheet: View {
 
     var body: some View {
         switch tool {
+        case .savedTags(let message, let me):
+            TGSavedTagEditor(store: store, message: message, me: me, modern: modern, close: close)
+        case .selectQuote(let message, let chat):
+            quoteSelection(message, chat: chat)
+        case .composeQuote(let chat, let args):
+            TGPanelDraft(store: store, chat: chat, conversation: conversation, mode: "quote", quote: args)
+        case .panel(let page, let peer, let args):
+            TGCloudPanel(store: store, entry: page, peer: peer, topic: conversation.topic?.id, args: args) { _ in }
         case .selectText(let text):
             reading(store.t("Select text"), text, copyLabel: store.t("Copy text"))
         case .result(let title, let text):
@@ -191,6 +203,30 @@ struct TGMessageToolSheet: View {
     }
 
     // MARK: text to read and copy (selectTextSheet, resultSheet)
+
+    private func quoteSelection(_ message: TGMessage, chat: TGChat) -> some View {
+        let title = store.panelText("Quote selection")
+        let protected = chat.protected || message.protected
+        let args = TGCloudInput.quote(message.body, selection: selection)
+        return NavigationStack {
+            TGSelectableText(text: message.body, font: theme.uiFont(1), color: UIColor(theme.text),
+                             maxHeight: tgWindowHeight() * 0.62, selection: $selection, protected: protected)
+                .padding(16).frame(maxHeight: .infinity, alignment: .top)
+                .background(theme.background).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button(store.t("Cerrar"), action: close) }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(title) {
+                            guard var args, conversation.peer == chat.id else { return }
+                            args["message_id"] = .number(Double(message.id))
+                            then { conversation.tool = .composeQuote(chat, args) }
+                        }.disabled(args == nil)
+                    }
+                }
+        }
+        .tint(theme.controlStrong)
+        .presentationDetents([.medium, .large])
+    }
 
     private func copy(_ text: String) {
         let ns = text as NSString
@@ -315,11 +351,19 @@ struct TGSelectableText: UIViewRepresentable {
     let color: UIColor
     let maxHeight: CGFloat
     @Binding var selection: NSRange
+    var protected = false
+
+    final class ProtectedTextView: UITextView {
+        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            action == #selector(selectAll(_:)) || action == #selector(select(_:))
+        }
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = protected ? ProtectedTextView() : UITextView()
+        if protected { view.textDragInteraction?.isEnabled = false }
         view.isEditable = false
         view.isSelectable = true
         view.backgroundColor = .clear

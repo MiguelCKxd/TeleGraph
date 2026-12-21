@@ -91,9 +91,8 @@ struct TGSettingPaletteSheet: View {
 
     private func swatch(_ colors: [String], _ id: Int?, _ label: String) -> some View {
         let chosen = palette.current == id
-        return Button {
-            let field = palette.field
-            settings.then { [weak settings] in await settings?.setColor(field, id) }
+        return Button { [weak settings, field = palette.field] in
+            settings?.then { [weak settings] in await settings?.setColor(field, id) }
         } label: {
             TGSwatch(colors: colors, side: 38, chosen: chosen, round: modern).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }

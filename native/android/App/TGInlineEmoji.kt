@@ -132,11 +132,13 @@ internal fun TGInlineLabel(
     val glyphSide = if (matchEmojiSize && style.fontSize.isSp) with(LocalDensity.current) { style.fontSize.toDp() } else 48.dp
     val content = mutableMapOf<String, InlineTextContent>()
     val words = buildAnnotatedString {
-        fun glyph(id: String, alt: String) {
-            content[id] = InlineTextContent(Placeholder(1.em, 1.em, PlaceholderVerticalAlign.TextCenter)) { fallback ->
-                TGStickerImage(store, id, fallback, glyphSide, client = client)
+        fun glyph(id: String, alt: String, statusIcon: Boolean = false) {
+            val slot = if (statusIcon) "status/$id" else id
+            content[slot] = InlineTextContent(Placeholder(1.em, 1.em, PlaceholderVerticalAlign.TextCenter)) { fallback ->
+                TGStickerImage(store, id, fallback, glyphSide, client = client,
+                    tint = if (statusIcon) tgStatusColor(store, client, id) else null)
             }
-            appendInlineContent(id, alt)
+            appendInlineContent(slot, alt)
         }
         var start = 0
         for (item in emoji) {
@@ -149,7 +151,7 @@ internal fun TGInlineLabel(
             start = at + item.alt.length
         }
         append(text.subSequence(start, text.length))
-        badge?.let { append(" "); glyph(it.id, "★") }
+        badge?.let { append(" "); glyph(it.id, "★", statusIcon = true) }
     }
     Text(words, style = style, inlineContent = content, modifier = modifier, maxLines = maxLines, minLines = least, overflow = overflow)
 }

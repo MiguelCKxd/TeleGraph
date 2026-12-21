@@ -14,7 +14,20 @@ import tomllib
 import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
-_APPS = tomllib.loads((ROOT / 'pyproject.toml').read_text())['tool']['briefcase']['app']
+_PROJECT = tomllib.loads((ROOT / 'pyproject.toml').read_text())['tool']['briefcase']
+_APPS = _PROJECT['app']
+
+
+def check_runtime_version(source, expected):
+    """Stop packaging if Settings and Telegram would report a stale release."""
+    import ast
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == '__version__' for t in node.targets):
+            if ast.literal_eval(node.value) == expected:
+                return
+            break
+    raise ValueError(f'Update tg_ascii_mobile.__version__ to match pyproject.toml ({expected})')
 
 
 def class_name(formal_name):
@@ -45,4 +58,5 @@ def android_formal_name(app):
 if __name__ == '__main__':
     # tools/*.sh: `python3 tools/app_names.py IOS_PROJECT`
     import sys
+    check_runtime_version((ROOT / 'src/tg_ascii_mobile/__init__.py').read_text(), _PROJECT['version'])
     print(globals()[sys.argv[1]])

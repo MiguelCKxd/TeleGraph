@@ -130,6 +130,19 @@ data class TGState(
     internal val resourceKey: Any? = null,
 )
 
+private val tgToolSpanish = mapOf(
+    "Pattern colors" to "Colores de las siluetas", "Dimming" to "Oscurecimiento",
+    "Quote selection" to "Citar selección", "Quote" to "Citar", "Link preview" to "Vista previa del enlace", "Message effects" to "Efectos de mensaje",
+    "Search with bot" to "Buscar con el bot", "Caption above" to "Texto encima", "Caption below" to "Texto debajo",
+    "Saved GIFs" to "GIF guardados", "Member tags" to "Etiquetas de miembros", "Forum view" to "Vista del foro",
+    "Invite links" to "Enlaces de invitación", "Moderation" to "Moderación",
+    "Restrict saving content" to "Restringir guardar contenido", "Edit story" to "Editar historia",
+    "Close friends" to "Mejores amigos", "Auto-delete messages" to "Autoeliminar mensajes",
+)
+
+internal class TGPanelRequest(val account: String, val revision: Int, val page: String, val peer: Long, val topic: Long?,
+                              val args: JSONObject, val input: TGComposeInput? = null, val reply: Long? = null)
+
 class TGStore(
     val client: TGClient,
     private val scope: CoroutineScope,
@@ -141,6 +154,25 @@ class TGStore(
     val folderLink = MutableStateFlow<String?>(null)
     /** 4.2: the QR code screen shown over everything (a person's or this account's); null: none. */
     val qrCode = MutableStateFlow<TGQRRequest?>(null)
+    /** Only an active Saved Messages pane observes this counter. Never make a request in the event stream. */
+    internal val savedRevision = MutableStateFlow(0L)
+    internal val gifRevision = MutableStateFlow(0L)
+    internal val panel = MutableStateFlow<TGPanelRequest?>(null)
+
+    internal fun openPanel(page: String, peer: Long = 0, topic: Long? = null, args: JSONObject = JSONObject(),
+                           input: TGComposeInput? = null, reply: Long? = null) {
+        val shell = state.value
+        val account = shell.account ?: return
+        if (shell.locked || shell.stage != TGStage.READY || panel.value != null) return
+        panel.value = TGPanelRequest(account, shell.revision, page, peer, topic, args, input, reply)
+    }
+
+    internal fun savedChanged(owner: String?) {
+        val now = state.value
+        if (owner != null && owner == now.account && now.stage == TGStage.READY && !now.locked)
+            savedRevision.update { it + 1 }
+    }
+
     /** A Telegram WebView result can close its own session only. */
     internal val miniAppClosed = MutableStateFlow<String?>(null)
     val state: StateFlow<TGState> = mutable.asStateFlow()
@@ -198,7 +230,8 @@ class TGStore(
     fun launchJob(work: suspend () -> Unit): Job = scope.launch { work() }
 
     /** A text of the app's catalogues, by its key (the same keys as the web interface). */
-    fun t(key: String): String = strings[key] ?: key
+    fun t(key: String): String = strings[key]?.takeUnless { it == key }
+        ?: (if (state.value.language.startsWith("es")) tgToolSpanish[key] else null) ?: key
 
     /** Phase 3w: another app comes to the front (a link, the browser): the core does not lock the app
      *  meanwhile, as app.js keepUnlocked does for its pickers and viewers. */
@@ -314,7 +347,10 @@ class TGStore(
                 if (connection !== client.connectionKey) return
                 if (current.revision != state.value.revision) return@repeat
                 mutable.update { it.copy(started = true, verifying = false) }
-                if (reconnecting) windows.reconnected()
+                if (reconnecting) {
+                    windows.reconnected()
+                    savedChanged(state.value.account)
+                }
                 if (first || reconnecting) launch { notices.route() }
                 return
             } catch (error: Exception) {
@@ -473,6 +509,7 @@ class TGStore(
 
     private suspend fun receive(event: TGEvent) {
         windows.receive(event)
+        if (event.type == "draft") forums.receiveDraft(event)
         when (event.type) {
             "stage" -> {
                 (event.data as? JSONObject)?.let { snapshot ->
@@ -521,6 +558,7 @@ class TGStore(
                 }
             }
             "accounts" -> mutable.update { it.copy(accounts = accounts(event.data)) }
+            "saved_changed" -> savedChanged(event.account)
             "news_settings" -> {
                 val owner = state.value.account ?: return
                 if (event.account != owner || state.value.locked) return
@@ -813,6 +851,116 @@ class TGStore(
     companion object {
         /** The catalogue keys the native screens use (the same list as TGStore.swift). */
         val KEYS = listOf(
+            "Unsupported draft. Changes stay on this device.",
+            "Address (up to 96 characters)",
+            "Next poll",
+            "Unread poll votes",
+            "Mark all poll votes as read",
+            "Search filters",
+            "Chat type",
+            "Video messages",
+            "Archived only",
+            "From date",
+            "To date",
+            "Type at least two characters or choose a media type.",
+            "Birthdays",
+            "Tomorrow",
+            "Telegram sounds",
+            "Your system may use its own sound for some notifications.",
+            "Add sound",
+            "Save for notifications",
+            "Play sound",
+            "Stop playback",
+            "Remove this sound from your account?",
+            "Sound limit reached.",
+            "Choose a shorter or smaller audio file.",
+            "Maximum duration",
+            "Maximum size",
+            "Business hours",
+            "Business location",
+            "Time zone",
+            "Open 24 hours",
+            "Add interval",
+            "Next day",
+            "Opening time",
+            "Closing time",
+            "Address",
+            "Include coordinates",
+            "Latitude",
+            "Longitude",
+            "Remove business hours",
+            "Remove business location",
+            "Telegram Business is unavailable for this account.",
+            "Enter valid coordinates.",
+            "Check the opening and closing times.",
+            "Next poll vote",
+            "GIF",
+            "Archived chats",
+            "Archived chats only",
+            "Clear",
+            "Check the date range.",
+            "Enter two characters or select a media type.",
+            "Today",
+            "Yesterday",
+            "Contacts",
+            "Remove location",
+            "Use both coordinates or leave both blank.",
+            "Check the address and coordinates.",
+            "You need Telegram Business to edit this information.",
+            "Remove interval",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+            "Notification sounds",
+            "Upload sound",
+            "Remove sound",
+            "Remove this notification sound from your Telegram account?",
+            "Sound saved.",
+            "This audio file is too large.",
+            "Could not play this sound.",
+            "Manage sounds",
+            "Use this sound",
+            "No notification sounds yet.",
+            "System notification settings",
+            "Sound settings",
+            "Select a sound",
+            "Choose a time zone",
+            "Notification sound limits",
+            "Saved",
+            "My Notes",
+            "Hidden Author",
+            "No saved messages yet.",
+            "No messages saved from this chat.",
+            "Pin chat",
+            "Unpin chat",
+            "Tags",
+            "Filter by tags",
+            "Edit tag name",
+            "Tag name",
+            "Choose emoji",
+            "Tag names can have up to 12 characters.",
+            "Clear filters",
+            "View as Chats",
+            "View as Messages",
+            "Saved Tags",
+            "Edit tag",
+            "Add tag",
+            "Choose one or more tags to filter.",
+            "Saved message tags require Telegram Premium.",
+            "Remove the old reactions from this message before adding tags.",
+            "Search Saved Messages",
+            "All Messages",
+            "Search by tags",
+            "Edit tags",
+            "Remove the old reactions before adding tags.",
+            "Tags require Telegram Premium.",
+            "Could not save changes.",
+            "All saved chats",
+            "Emoji or custom emoji ID",
             "Default video quality",
             "Default photo quality",
             "Media quality",
@@ -1242,6 +1390,12 @@ class TGStore(
             // 4.3: albums and the writing bar.
             "Preview: not marked as read", "Mark as read", "Reply to photo", "Hide keyboard", "This reaction is from the pack", "Chats you haven't joined", "Save to Photos", "Maximum video size", "Never", "Delete all exceptions", "Delete all exceptions?",
         "Add exception", "Last seen and online", "Forwarded messages", "Peer-to-peer calls", "Groups and channels", "Find me by phone", "Always allow", "Never allow", "Automatic media download", "Other private chats", "Maximum file size",
+            // 5.3.1: Telegram tools.
+            "Quote selection", "Quote", "Link preview", "Message effects", "Search with bot", "Caption above", "Caption below",
+            "Saved GIFs", "Member tags", "Forum view", "Invite links", "Moderation", "Restrict saving content",
+            "Edit story", "Close friends", "Auto-delete messages", "Pattern colors", "Dimming",
+            "Telegram tools", "Mentions", "Mark all mentions as read", "Media calendar", "Send as", "Story albums",
+            "Public posts", "Telegram Business", "Quick replies", "Requests and recent actions", "Statistics", "Next mention",
             // Phase 4b: accessibility.
             "Move to next corner",
             // 4.0.1: strings.NATIVE_LIST_KEYS.

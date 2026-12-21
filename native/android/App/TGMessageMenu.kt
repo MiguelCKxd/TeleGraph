@@ -307,3 +307,28 @@ private fun TGMessageMenuDates(store: TGStore, chat: TGChat, message: TGMessage,
     }
     HorizontalDivider(color = theme.line)
 }
+
+/** Multiple split panes can share one activity. Keep protection while any pane still displays
+ * restricted media, and leave an existing application or device policy intact. */
+private class TGSecureLease(val inherited: Boolean, var owners: Int = 0)
+private val secureWindows = java.util.WeakHashMap<android.view.Window, TGSecureLease>()
+
+@Composable
+internal fun TGProtectedWindow(enabled: Boolean) {
+    if (!enabled) return
+    val view = androidx.compose.ui.platform.LocalView.current
+    val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        ?: generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>().firstOrNull()?.window ?: return
+    DisposableEffect(window) {
+        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        val lease = secureWindows.getOrPut(window) { TGSecureLease((window.attributes.flags and flag) != 0) }
+        if (++lease.owners == 1 && !lease.inherited) window.addFlags(flag)
+        onDispose {
+            if (--lease.owners == 0) {
+                secureWindows.remove(window)
+                if (!lease.inherited) window.clearFlags(flag)
+            }
+        }
+    }
+}

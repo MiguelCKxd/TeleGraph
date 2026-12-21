@@ -7,6 +7,45 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 
+async def _public_card(client, entity):
+    """Only for the contact card explicitly requested on the unlocked phone."""
+    import asyncio
+    from datetime import date, timedelta
+    from telethon import functions as f, types as t
+    from tg_ascii.i18n import tr
+    if not callable(client):
+        return []
+    try:
+        answer = await asyncio.wait_for(client(f.users.GetFullUserRequest(entity)), 4)
+        user = answer.full_user
+        if user.id != entity.id:
+            return []
+        rows = []
+        birthday = getattr(user, 'birthday', None)
+        if isinstance(birthday, t.Birthday):
+            today = date.today()
+            labels = {(d.month, d.day): tr(label) for i, label in enumerate(('Yesterday', 'Today', 'Tomorrow'))
+                      for d in [today + timedelta(days=i - 1)]}
+            value = labels.get((birthday.month, birthday.day), f'{birthday.day:02}/{birthday.month:02}')
+            rows.append(f"{tr('Birthday')} · {value}")
+        place = getattr(user, 'business_location', None)
+        if place and place.address:
+            rows.append(f"{tr('Business location')} · {place.address[:96]}")
+        hours = getattr(user, 'business_work_hours', None)
+        if hours and hours.weekly_open:
+            weekdays = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')
+            def render(minutes):
+                return f'{tr(weekdays[minutes // 1440 % 7])} {minutes // 60 % 24:02}:{minutes % 60:02}'
+            intervals = [f'{render(slot.start_minute)} – {render(slot.end_minute)}' for slot in hours.weekly_open[:14]]
+            if len(hours.weekly_open) > len(intervals):
+                intervals.append('…')
+            rows.append(f"{tr('Business hours')} · {hours.timezone_id}\n" + '\n'.join(intervals))
+        return rows
+    except Exception:
+        # Optional profile details must never prevent an otherwise valid share.
+        return []
+
+
 async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False, include_contact_card=False):
     from tg_ascii.secret_chats import is_secret_peer
     peer = int(peer)
@@ -24,7 +63,10 @@ async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False,
     if chat is None:
         raise ValueError('El chat ya no está disponible.')
     entity = await backend.client.get_entity(peer)
-    if getattr(entity, 'noforwards', False):
+    restrict = getattr(core, 'restriction', None)
+    if (any(getattr(item, 'noforwards', False) or getattr(item, 'protected', False)
+            for item in (entity, chat, getattr(chat, 'entity', None)))
+            or (restrict and restrict(entity, getattr(chat, 'entity', None)) is not None)):
         raise ValueError('Este chat protege su contenido.')
     is_forum = bool(getattr(entity, 'forum', False))
     title = core.text(chat.name)
@@ -40,24 +82,50 @@ async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False,
         history = await backend.forum_history(peer, topic_id, limit=50)
         stream = {'ids': [row.id for row in reversed(history)]}
     messages = []
+    mentions, days = [], {}
     labels = {}
     if is_forum:
         from tg_ascii.forum_topics import message_topic
+    from .shared_poll import shared_poll
     async for message in backend.client.iter_messages(entity, **stream):
-        if (message is not None and message.raw_text and not getattr(message, 'action', None) and not getattr(message, 'noforwards', False)
-                and not message.ttl_period and not getattr(message.media, 'ttl_seconds', None)):
+        origin = (message, getattr(message, 'sender', None), getattr(message, 'chat', None))
+        if (message is not None and not getattr(message, 'action', None)
+                and not any(getattr(item, 'noforwards', False) or getattr(item, 'protected', False) for item in origin)
+                and not getattr(message, 'ttl_period', None) and not getattr(message, 'expires_at', None)
+                and not getattr(message.media, 'ttl_seconds', None)
+                and (not restrict or restrict(message, getattr(message, 'chat', None)) is None)):
             topic = message_topic(message, True) if is_forum else None
             if topic_id is None or topic == topic_id:
-                messages.append((topic, message.raw_text[:1000]))
+                question = shared_poll(message, show_pending=True)
+                text = question or message.raw_text
+                if text:
+                    pending = bool(question and getattr(message.media.results, 'has_unread_votes', False))
+                    # Only index rows already shared. Never fetch extra items or
+                    # send attachment IDs, media, sender IDs or precise times.
+                    index = len(messages)
+                    if (getattr(message, 'mentioned', False) and getattr(message, 'media_unread', False)
+                            and not getattr(message, 'out', False)):
+                        mentions.append(index)
+                    if ((getattr(message, 'photo', None) or getattr(message, 'video', None))
+                            and not getattr(message.media, 'spoiler', False) and getattr(message, 'date', None)):
+                        days[index] = message.date.astimezone().date().isoformat()
+                    messages.append((topic, text[:1000], pending))
     if is_forum and topic_id is None and messages:
         from telethon import functions, types, utils
-        roots = sorted({topic for topic, _ in messages})
+        roots = sorted({topic for topic, _, _ in messages})
         result = await backend.client(functions.messages.GetForumTopicsByIDRequest(entity, roots))
         labels = {row.id: core.text(row.title) for row in result.topics if isinstance(row, types.ForumTopic)
                   and utils.get_peer_id(row.peer) == peer}
     lines = [text if topic is None or topic_id is not None else f"{labels.get(topic) or '#' + str(topic)} · {text}"
-             for topic, text in reversed(messages)]
+             for topic, text, _ in reversed(messages)]
     packet = {'id': peer, 'title': title, 'messages': lines}
+    pending = [index for index, (_, _, unread) in enumerate(reversed(messages)) if unread]
+    if pending:
+        packet['pending_polls'] = pending
+    if mentions:
+        packet['pending_mentions'] = sorted(len(messages)-1-index for index in mentions)
+    if days:
+        packet['media_days'] = [days.get(index) for index in reversed(range(len(messages)))]
     if include_contact_card is True and available() and topic_id is None:
         from tg_ascii.contact_facts import contact_facts, display_rows
         from tg_ascii.i18n import tr
@@ -65,6 +133,8 @@ async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False,
         if isinstance(entity, types.User) and not (entity.is_self or entity.bot or entity.deleted):
             facts = await contact_facts(backend.client, peer, user=entity)
             rows = [f'{label} · {value}' for label, value in display_rows(facts)]
+            if available():
+                rows.extend(await _public_card(backend.client, entity))
             if rows:
                 packet['contact_card'] = {'title': tr('Contact card'), 'rows': rows}
     if not available():

@@ -241,6 +241,7 @@ struct TGDevicesScreen: View {
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        classicSection("") { TGCloudLink(store: store, entry: .websites) }
                         if devices.sessions == nil {
                             if let failed = devices.failed {
                                 // 5.1: why it failed and «Retry», not «Cargando...» for good.
@@ -352,6 +353,8 @@ struct TGDevicesScreen: View {
         // 5.1: the list is there while loading too, so a failure can be pulled to refresh (or retried) instead of
         // leaving «Cargando...» for good.
         List {
+            Section { TGCloudLink(store: store, entry: .websites) }
+                .listRowBackground(theme.panel)
             if devices.sessions == nil {
                 Section { modernStatus }
                     .listRowBackground(Color.clear)

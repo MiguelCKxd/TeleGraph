@@ -1115,9 +1115,11 @@ internal fun TGNotificationsHost(store: TGStore, modern: Boolean) {
                 TGSettingItem(t("Channels")) { model.kind("channels", t("Channels")) },
                 TGSettingItem(t("Exceptions")) { model.exceptions() },
                 TGSettingItem(t("Reactions")) { model.reactions() },
+                TGSettingItem(t("Notification sounds")) { model.sounds() },
                 TGSettingItem(t("Reset all notifications"), danger = true) { model.askReset() },
             ), gone)
         }
+        TGNotifySheet.Sounds -> key(sheet) { TGToneLibrary(store, modern, gone) }
         is TGNotifySheet.Exceptions -> key(sheet) {
             // 4.3 (punto 21): «Add exception», the chats (🔕 when muted) and «Delete all exceptions», as in Telegram.
             TGSettingList(store, modern, t("Exceptions"),
@@ -1148,6 +1150,21 @@ private fun TGNotifyForm(store: TGStore, model: TGNotifications, form: TGNotifyS
     var hideSender by remember { mutableStateOf(current.storiesHideSender) }
     var sound by remember { mutableStateOf("") }
     var storiesSound by remember { mutableStateOf("") }
+    var choices by remember { mutableStateOf(form.ringtones) }
+    var library by remember { mutableStateOf<Boolean?>(null) }
+    library?.let { stories ->
+        TGToneLibrary(store, modern, { library = null },
+            if (stories) storiesSound.ifBlank { current.storiesSound.orEmpty() } else sound.ifBlank { current.sound.orEmpty() },
+            onCatalog = { rows ->
+                choices = rows
+                if (sound.startsWith("ringtone:") && rows.none { it.id == sound }) sound = ""
+                if (storiesSound.startsWith("ringtone:") && rows.none { it.id == storiesSound }) storiesSound = ""
+            }, choose = { id ->
+                if (stories) storiesSound = id.takeUnless { it == current.storiesSound }.orEmpty()
+                else sound = id.takeUnless { it == current.sound }.orEmpty()
+            })
+        return
+    }
     TGComposeForm(store, form.title, store.t("Guardar"), modern, ready = true, {
         val stamp = if (mute == "date") runCatching { format.parse(date.trim())?.time?.div(1000) }.getOrNull() ?: 0L else null
         model.save(form, mapOf("show_previews" to previews, "silent" to silent, "stories_muted" to storiesMuted,
@@ -1160,9 +1177,11 @@ private fun TGNotifyForm(store: TGStore, model: TGNotifications, form: TGNotifyS
         TGComposeToggle(store.t("Silent"), silent, { silent = it }, modern)
         TGComposeToggle(store.t("Mute stories"), storiesMuted, { storiesMuted = it }, modern)
         TGComposeToggle(store.t("Hide sender"), hideSender, { hideSender = it }, modern)
-        TGSettingRadio(store.t("Sound"), model.soundChoices(current.sound, form.ringtones), sound, { sound = it }, modern)
-        TGSettingRadio(store.t("Stories") + " · " + store.t("Sound"), model.soundChoices(current.storiesSound, form.ringtones),
+        TGSettingRadio(store.t("Sound"), model.soundChoices(current.sound, choices), sound, { sound = it }, modern)
+        TGComposeButton(store.t("Manage sounds"), modern, { library = false })
+        TGSettingRadio(store.t("Stories") + " · " + store.t("Sound"), model.soundChoices(current.storiesSound, choices),
             storiesSound, { storiesSound = it }, modern)
+        TGComposeButton(store.t("Manage sounds"), modern, { library = true })
         val peer = form.target as? Long
         if (peer != null) {
             // 4.3 (punto 21): the chat stops being an exception.
@@ -1233,6 +1252,16 @@ private fun TGReactionNotifyForm(store: TGStore, model: TGNotifications, form: T
     var preview by remember { mutableStateOf(current.showPreviews) }
     var sound by remember { mutableStateOf("") }
     var contacts by remember { mutableStateOf(form.contacts) }
+    var choices by remember { mutableStateOf(form.ringtones) }
+    var library by remember { mutableStateOf(false) }
+    if (library) {
+        TGToneLibrary(store, modern, { library = false }, sound.ifBlank { current.sound.orEmpty() },
+            onCatalog = { rows ->
+                choices = rows
+                if (sound.startsWith("ringtone:") && rows.none { it.id == sound }) sound = ""
+            }, choose = { id -> sound = id.takeUnless { it == current.sound }.orEmpty() })
+        return
+    }
     TGComposeForm(store, store.t("Reactions"), store.t("Guardar"), modern, ready = true, {
         model.saveReactions(form, mapOf("messages" to messages, "stories" to stories, "poll_votes" to polls), preview, sound, contacts)
     }, onGone) {
@@ -1240,7 +1269,8 @@ private fun TGReactionNotifyForm(store: TGStore, model: TGNotifications, form: T
         TGSettingRadio(store.t("Stories"), scopes, stories, { stories = it }, modern)
         TGSettingRadio(store.t("Polls"), scopes, polls, { polls = it }, modern)
         TGComposeToggle(store.t("Preview"), preview, { preview = it }, modern)
-        TGSettingRadio(store.t("Sound"), model.soundChoices(current.sound, form.ringtones), sound, { sound = it }, modern)
+        TGSettingRadio(store.t("Sound"), model.soundChoices(current.sound, choices), sound, { sound = it }, modern)
+        TGComposeButton(store.t("Manage sounds"), modern, { library = true })
         TGComposeToggle(store.t("Contact joined Telegram"), contacts, { contacts = it }, modern)
     }
 }

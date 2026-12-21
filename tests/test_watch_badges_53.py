@@ -21,7 +21,7 @@ class WatchTransports(IsolatedAsyncioTestCase):
         self.addCleanup(core.loop.close)
         core.accounts = NS(current='a', services={'a': NS(backend=NS())})
         core.stage = 'ready'
-        core.api_chats = AsyncMock(return_value=[dict(id=7, name='Demo', mentions=3, reactions=4, unread_mark=True),
+        core.api_chats = AsyncMock(return_value=[dict(id=7, name='Demo', mentions=3, reactions=4, poll_votes=6, unread_mark=True),
                                                 dict(id=8, name='Old')])
         core.locked = True
         self.assertIn('error', await core.watch_request(dict(op='chats')))
@@ -29,6 +29,7 @@ class WatchTransports(IsolatedAsyncioTestCase):
         core.locked = False
         rows = await core.watch_request(dict(op='chats'))
         core.api_chats.assert_awaited_once_with()
+        self.assertEqual([r['poll_votes'] for r in rows], [6, 0])
         self.assertEqual([(r['unread_mark'], r['mentions'], r['reactions']) for r in rows],
                          [(True, 3, 4), (False, 0, 0)])
 
@@ -37,7 +38,7 @@ class WatchTransports(IsolatedAsyncioTestCase):
         watch = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(watch)
         self.enterContext(patch.dict(os.environ))
-        raw = NS(unread_mentions_count=3, unread_reactions_count=4, unread_mark=True)
+        raw = NS(unread_mentions_count=3, unread_reactions_count=4, unread_poll_votes_count=6, unread_mark=True)
         dialog = NS(id=7, name='Demo', pinned=False, is_channel=False, is_group=False, entity=NS(),
                     unread_count=0, dialog=raw)
         client = watch._client = NS(_self_id=9, get_dialogs=AsyncMock(return_value=[dialog]))
@@ -47,6 +48,7 @@ class WatchTransports(IsolatedAsyncioTestCase):
         row, = await watch._handle(dict(op='chats'))
         client.get_dialogs.assert_awaited_once_with(limit=40, folder=0)
         self.assertEqual((row['unread_mark'], row['mentions'], row['reactions']), (True, 3, 4))
+        self.assertEqual(row['poll_votes'], 6)
 
         async def change_account(**kwargs):
             watch._client = NS(_self_id=10)
@@ -99,6 +101,13 @@ precondition(fresh.badges.spoken == "3 Unread mentions, 4 Unread reactions")
 let topic = #"{"id":8,"title":"QA","unread_count":1,"unread_reactions":2,"closed":false,"can_send":true}"#
 let decoded = try JSONDecoder().decode(WatchTopic.self, from: Data(topic.utf8))
 precondition(decoded.badges.caption == "♡2")
+let polls = try chat(#","mentions":3,"reactions":4,"poll_votes":6"#)
+precondition(polls.badges.caption == "@3  ♡4  📊6")
+precondition(polls.badges.spoken == "3 Unread mentions, 4 Unread reactions, 6 Unread poll votes")
+let votes = #"{"id":7,"title":"Votes","unread_count":0,"unread_poll_votes":9,"closed":true,"can_send":false}"#
+let pending = try JSONDecoder().decode(WatchTopic.self, from: Data(votes.utf8))
+precondition(pending.badges.caption == "📊9" && pending.badges.spoken == "9 Unread poll votes")
+precondition(WatchBadges(pollVotes: -1).caption.isEmpty && WatchBadges(pollVotes: 0).spoken.isEmpty)
 '''
         with TemporaryDirectory() as work:
             path = Path(work) / 'main.swift'

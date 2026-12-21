@@ -119,6 +119,13 @@ const server = http.createServer(async(req,res)=>{
     assert.equal(last('set_auto_save_exception').peer,14);
     await panel.locator('.item').filter({hasText:'New'}).click();await tap('Remove · New');await tap('Confirm');await sheetReady();
     assert.deepEqual(last('remove_auto_save_exception'),{peer:14,account:'a'});
+    // A status message used to capture taps on the sheet during its 3.2 s lifetime.
+    assert.equal(await page.evaluate(() => {
+      toast('Saved.');
+      const status = document.getElementById('toast'), rect = status.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && status.getAttribute('role') === 'status' &&
+        document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) !== status;
+    }), true);
     await tap('Delete all exceptions');await tap('Cancelar');
     assert.equal(last('clear_auto_save_exceptions'),undefined);
     await tap('Delete all exceptions');await tap('Confirm');await sheetReady();

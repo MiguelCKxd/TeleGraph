@@ -13,6 +13,7 @@ import queue
 import re
 import sys
 import textwrap
+import time
 from datetime import datetime
 
 import toga
@@ -44,7 +45,7 @@ POINT_WIDTH = 0.6 * 96 / 72
 # Unknown (0) until the app has started: the characters per line then follow the font size alone.
 SCREEN = {'width': 0, 'font_scale': 1.0}
 # The chat and the screens opened from it: they keep following the chat's messages.
-CHAT_SCREENS = ('chat', 'message_dates', 'contact_card', 'secret_info', 'voice', 'bot_link', 'edit_message')
+CHAT_SCREENS = ('chat', 'message_dates', 'contact_card', 'secret_info', 'voice', 'bot_link', 'edit_message', 'poll_votes', 'compact')
 # How close to the end a reader must be for a new message to scroll the chat (dp, the composer's height).
 FOLLOW_DISTANCE = 260
 
@@ -55,7 +56,7 @@ def round_wrap(text, size, inset=0):
     from the watch's width and the system text size (small watches and larger text stay inside)."""
     if SCREEN['width'] > 0:
         usable = SCREEN['width'] - 2 * SIDE
-        width = max(6, int(usable / (POINT_WIDTH * size * SCREEN['font_scale'])) - inset)
+        width = max(6 if inset else 2, int(usable / (POINT_WIDTH * size * SCREEN['font_scale'])) - inset)
     else:
         width = max(12 - inset, int(250 / size) - inset)
     return '\n'.join(textwrap.fill(line, width) if line else '' for line in str(text).split('\n'))
@@ -95,7 +96,7 @@ def spoken(text):
     if offline:
         words = words[:-3]
     pending = []
-    for token, label in (('♡', 'Unread reactions'), ('@', 'Unread mentions')):
+    for token, label in (('☑', 'Unread poll votes'), ('♡', 'Unread reactions'), ('@', 'Unread mentions')):
         head, separator, number = words.rpartition('  ' + token)
         if separator and number.isdecimal():
             pending.insert(0, number + ' ' + tr(label))
@@ -184,6 +185,20 @@ def message_clock(message, look):
         return fallback
 
 
+def visible_clock(message, look):
+    """Render expiry in the device's timezone without a per-message timer or further requests."""
+    label = message_clock(message, look)
+    if message.get('protected'):
+        label += '  🔒'
+    stamp = message.get('expires_at')
+    if type(stamp) is int and stamp > 0:
+        try:
+            label += '  ⏳ ' + datetime.fromtimestamp(stamp).strftime('%d/%m %H:%M')
+        except (OSError, OverflowError, ValueError):
+            pass
+    return label
+
+
 def pending_badges(row):
     """Use the chat or forum response as-is. No per-chat queries or read receipts."""
     mentions, reactions = row.get('mentions'), row.get('unread_reactions', row.get('reactions'))
@@ -192,7 +207,685 @@ def pending_badges(row):
         text += f'  @{mentions}'
     if type(reactions) is int and reactions > 0:
         text += f'  ♡{reactions}'
+    votes = row.get('poll_votes')
+    if type(votes) is int and votes > 0:
+        text += f'  ☑{votes}'
     return text
+
+
+def topic_caption(topic):
+    label = topic['title']
+    if topic.get('closed'):
+        label += ' · ' + tr('Tema cerrado')
+    if topic.get('has_draft') or topic.get('draft'):
+        label += ' · ' + tr('Draft')
+    count = topic.get('unread_count', 0)
+    return label + (f'  [{count}]' if count else '') + pending_badges(topic)
+
+
+def watch_timer(loop, delay, callback, *args):
+    """Arm the next timer even when a native touch, scroll or text callback wakes an idle watch.
+
+    Toga Android 0.5.7 schedules its Java Handler on call_soon and after asyncio tasks.
+    call_later alone only queues a Python timer. A final native event can otherwise
+    leave the timer waiting for the next unrelated event. Toga replaces the pending
+    wakeup for this loop, so a sequence of scrolls only schedules one native wakeup.
+    """
+    handle = loop.call_later(delay, callback, *args)
+    wake = getattr(loop, 'enqueue_android_wakeup_for_delayed_tasks', None)
+    if callable(wake):
+        wake()
+    return handle
+
+
+def fit_compact_button(widget, text, *, back=False):
+    """Measure in the actual Android typeface and font scale, including on narrow Legacy watches."""
+    width = int(SCREEN['width']) - 2 * SIDE
+    if width < 48:
+        return widget
+    try:
+        view = widget._impl.native
+        density = view.getResources().getDisplayMetrics().density
+        limit = round(width * density)
+        margin = round(5 * density)
+        minimum = round(48 * density)
+        view.setSingleLine(False)
+        view.setMinHeight(max(minimum, view.getMinHeight()))
+        view.setMinWidth(max(minimum, min(view.getMinWidth(), limit)))
+        view.setMaxWidth(limit)
+        view.setPaddingRelative(margin, view.getPaddingTop(), margin, view.getPaddingBottom())
+        # Toga measures with UNSPECIFIED. Set the width before asking it to measure the wrapped text.
+        # A long chat name can use the entire round viewport for the Back button.
+        # Only this heading may be shortened. The spoken name and actions are complete.
+        view.setMaxLines(2 if back else max(4, len(text)))
+        if back:
+            from android.text import TextUtils
+            view.setEllipsize(TextUtils.TruncateAt.END)
+        view.setText(text)
+        widget.refresh()
+    except Exception:
+        pass  # The ordinary button and accessibility label are still usable.
+    return widget
+
+
+class CompactTelegram:
+    """One watch visit. The current chat, account and topic are never taken from an action."""
+    PAGES = {'calendar', 'day', 'open_media', 'identity', 'shortcuts', 'shortcut', 'quick_send',
+             'gif', 'gif_apply', 'effects', 'forum_view', 'forum_timeline', 'forum_open'}
+    LIMIT = 12
+
+    def __init__(self, app, chat, topic):
+        self.app, self.owner, self.peer = app, app.active_account, chat['id']
+        self.root = (topic or {}).get('id')
+        self.visit = app.navigation
+        self.serial = self.count = 0
+        self.busy = False
+        self.can_choose = chat.get('can_send_as') is True
+        self.forum = chat if not topic and chat.get('forum') else None
+        self.sender = chat.get('sender_name') or ''
+        self.pages = []
+        self.pending = self.card = None
+        self.error = ''
+        self.update(topic or chat)
+
+    def update(self, row):
+        if type(row.get('mentions')) is int and row['mentions'] >= 0:
+            self.count = row['mentions']
+        if 'can_send_as' in row:
+            self.can_choose = row['can_send_as'] is True
+        if 'sender_name' in row:
+            self.sender = row['sender_name'] or ''
+
+    def current(self):
+        app = self.app
+        return (getattr(app, '_compact', None) is self and app.navigation == self.visit and self.owner
+                and self.owner == app.active_account == app.core.account and not getattr(app.core, 'locked', False)
+                and self.peer == app.open_peer and self.root == (app.topic or {}).get('id')
+                and app.open_kind != 'secret' and
+                (self.forum is not None and app.screen in ('topics', 'compact') or
+                 self.forum is None and app.chat_ready and app.screen in ('chat', 'compact')))
+
+    def live(self, serial):
+        return self.current() and not getattr(self.app, '_hidden', False) and serial == self.serial
+
+    def button(self, label, action, color=FG):
+        serial = self.serial
+        widget = self.app.button(label, lambda: self.live(serial) and not self.busy and action(), size=10, color=color)
+        return fit_compact_button(widget, label)
+
+    def window(self, page, offset):
+        if self.current() and not self.busy and self.pages and page is self.pages[-1] and 0 <= offset < len(page['rows']):
+            page['offset'] = offset
+            self.draw()
+
+    def mention_button(self):
+        widget = self.button('@ ' + tr('Next mention') + ' · ' + str(self.count), self.next_mention, STRONG)
+        return self.with_hold(widget, self.ask_all)
+
+    def with_hold(self, widget, action):
+        # Keep a visible menu alternative for TalkBack and older Wear OS releases.
+        try:
+            from java import dynamic_proxy
+            from android.view import View
+            panel, serial = self, self.serial
+            class Hold(dynamic_proxy(View.OnLongClickListener)):
+                def onLongClick(self, view):
+                    if panel.live(serial) and not panel.busy:
+                        action()
+                    return True
+            widget._impl.native.setOnLongClickListener(Hold())
+        except (ImportError, AttributeError, TypeError):
+            pass
+        return widget
+
+    def show_local_reply(self, ident):
+        if not self.current() or self.busy or self.app.screen != 'chat':
+            return
+        original = next((row for row in self.app.messages if row.get('id') == ident), None)
+        if (original is not None and original.get('peer', self.peer) == self.peer
+                and original.get('topic_id', self.root) == self.root and not original.get('service')):
+            self.card = (original, False)
+            self.draw()
+
+    def back(self):
+        if not self.current() or self.app.screen != 'compact':
+            return
+        self.error = ''
+        if self.busy:
+            self.busy = False
+            self.pages.clear()
+        elif self.pending:
+            self.pending = None
+            if self.pages or self.card:
+                return self.draw()
+        elif self.card and self.pages:
+            self.card = None
+            return self.draw()
+        elif len(self.pages) > 1:
+            self.pages.pop()
+            return self.draw()
+        self.pending = self.card = None
+        self.pages.clear()
+        self.serial += 1
+        if self.forum is not None:
+            self.app._compact = None
+            self.app.open_topics(self.forum, show_view=False)
+        else:
+            self.app.show_chat(scroll_to_latest=False)
+
+    def ask_all(self):
+        if self.current() and self.count and not self.busy:
+            self.pending = {'title': tr('Mark all mentions as read'), 'page': 'all'}
+            self.draw()
+
+    def next_mention(self):
+        if self.current() and self.count and not self.busy:
+            self.load({'page': 'next'})
+
+    def choose(self, action, more=False):
+        if not self.current() or self.busy or not isinstance(action, dict):
+            return
+        page = action.get('page')
+        if page not in self.PAGES or page == 'identity' and action.get('args', {}).get('choose'):
+            return
+        if action.get('confirm') or page in ('quick_send', 'gif_apply'):
+            self.pending = action
+            self.draw()
+        else:
+            self.load(action, more)
+
+    def confirm(self):
+        if self.pending and not self.busy and self.current():
+            action, self.pending = self.pending, None
+            if action.get('page') == 'gif_apply':
+                action = {**action, 'args': {**(action.get('args') or {}), 'confirmed': True}}
+            self.load(action)
+
+    def load(self, action, more=False):
+        if not self.current() or self.busy or getattr(self.app, '_hidden', False):
+            return
+        target = action.get('page')
+        mentions = target in ('next', 'all')
+        if not mentions and target not in self.PAGES:
+            return
+        if target == 'gif_apply' and (action.get('args') or {}).get('confirmed') is not True:
+            return
+        if self.forum is not None and target not in ('forum_view', 'forum_timeline', 'forum_open'):
+            return
+        if self.pages and self.pages[-1].get('action') == action and not more:
+            return
+        self.busy, self.card, self.error = True, None, ''
+        self.draw()
+        serial = self.serial
+        before = self.count
+
+        def failed(message):
+            if self.current() and self.serial == serial:
+                self.busy, self.error = False, message
+                self.draw()
+
+        def completed(body):
+            if not self.current() or self.serial != serial:
+                return
+            self.busy = False
+            if not isinstance(body, dict):
+                return failed(tr('Error'))
+            if mentions:
+                if before == self.count:
+                    self.count = self.counter(body)
+                if target == 'all' or not self.count:
+                    return self.back()
+                if before != self.count and self.count != body.get('count'):
+                    return failed(tr('This message is no longer available in this chat.'))
+                if not self.accept_card(body, True):
+                    return failed(tr('This message is no longer available in this chat.'))
+            elif body.get('done'):
+                if self.forum is not None and type(body.get('forum_as_messages')) is bool:
+                    self.forum['forum_as_messages'] = body['forum_as_messages']
+                if body.get('notice'):
+                    self.app.toast(body['notice'])
+                self.pages.clear()
+                return self.back()
+            elif body.get('open'):
+                destination = body['open']
+                if self.forum is not None and isinstance(destination, dict) and target == 'forum_open':
+                    topic = destination.get('topic_id')
+                    message = destination.get('id')
+                    if (destination.get('peer') != self.peer or type(topic) is not int or not 0 < topic < 2**31
+                            or type(message) is not int or message <= 0):
+                        return failed(tr('This message is no longer available in this chat.'))
+                    forum = self.forum
+                    self.app._compact = None
+                    record = next((t for t in self.app.topic_rows if t.get('id') == topic),
+                                  {'id': topic, 'title': destination.get('name') or forum['name']})
+                    return self.app.open_chat(forum, record)
+                if (not isinstance(destination, dict) or destination.get('peer') != self.peer
+                        or destination.get('topic_id') != self.root or not self.accept_card(destination, False)):
+                    return failed(tr('This message is no longer available in this chat.'))
+            else:
+                # No offscreen image data, no widget per item for a long list of shortcuts or a busy month.
+                rows = [{k: row[k] for k in ('title', 'detail', 'action', 'actions', 'selected', 'emoji') if k in row}
+                        for row in body.get('rows') or () if isinstance(row, dict)]
+                if more and self.pages:
+                    old = self.pages[-1]
+                    if rows:
+                        old['offset'] = len(old['rows']) // self.LIMIT * self.LIMIT
+                        old['rows'].extend(rows)
+                    old['more'] = body.get('more')
+                else:
+                    if action.get('replace') and self.pages:
+                        self.pages.pop()
+                    self.pages.append({**body, 'rows': rows, 'offset': 0, 'action': action})
+            self.draw()
+
+        args = dict(peer=self.peer, topic_id=self.root, account=self.owner, done=completed, failed=failed)
+        if mentions:
+            self.app.run('mentions', action=target, include_message=target == 'next', **args)
+        else:
+            self.app.run('telegram_panel', page=target, args={**(action.get('args') or {}), 'compact': True}, **args)
+
+    def counter(self, data):
+        count = data.get('count')
+        if type(count) is int and count >= 0:
+            if self.root is not None:
+                self.app.topic['mentions'] = count
+            return count
+        return self.count
+
+    def accept_card(self, data, mention):
+        ident, item = data.get('id'), data.get('message')
+        if (type(ident) is not int or ident <= 0 or not isinstance(item, dict) or type(item.get('id')) is not int
+                or item['id'] != ident or item.get('topic_id') != self.root or item.get('peer', self.peer) != self.peer):
+            return False
+        self.card = (item, mention)
+        return True
+
+    def acknowledge(self, serial, widget):
+        if not self.live(serial) or self.app.screen != 'compact' or not self.card or not self.card[1]:
+            return
+        item = self.card[0]
+        if (item.get('voice') or item.get('round')) and item.get('media_unread', True):
+            return
+        # A layout pass, a background window, or a label outside the circle is not a read receipt.
+        if not watch_label_visible(widget):
+            return
+        before, ident = self.count, item['id']
+        self.card = (item, False)
+        def received(result):
+            if self.current() and before == self.count and isinstance(result, dict):
+                self.count = self.counter(result)
+                if self.serial == serial and self.app.screen == 'compact':
+                    self.draw()
+        self.app.run('mentions', account=self.owner, peer=self.peer, topic_id=self.root,
+                     action='seen', ids=[ident], done=received, failed=lambda error: None)
+
+    def draw(self):
+        if not self.current():
+            return
+        app = self.app
+        app.screen = 'compact'
+        self.serial += 1
+        serial = self.serial
+        header = '< ' + app.open_name
+        items = [fit_compact_button(app.button(header, lambda: self.live(serial) and self.back(), color=STRONG), header, back=True)]
+        visible, key = None, None
+        if self.busy:
+            items.append(app.label(tr('Cargando...'), 11, MUTED))
+        elif self.pending:
+            items += [app.label(self.pending.get('confirm') or self.pending.get('title') or tr('Confirm'), 11, STRONG),
+                      self.button(tr('Confirm'), self.confirm, STRONG), self.button(tr('Cancelar'), self.back)]
+        else:
+            if self.error:
+                items.append(app.label(self.error, 11, DANGER))
+            if self.card:
+                item, mention = self.card
+                key = ('compact-card', self.visit, self.peer, self.root, item['id'])
+                word = app.message_text(item) or item.get('kind') or tr('Mensaje')
+                label = app.label(word, 11, STRONG)
+                items += [label, app.label(visible_clock(item, app.look), 9, MUTED)]
+                if mention and not getattr(app, '_hidden', False):
+                    visible = label
+            elif self.pages:
+                page = self.pages[-1]
+                items.append(app.label(page.get('title') or tr('Telegram tools'), 12, STRONG))
+                if page.get('info'):
+                    items.append(app.label(page['info'], 10, MUTED))
+                start = page['offset']
+                end = start + self.LIMIT
+                if start:
+                    items.append(self.button(tr('Previous'), lambda: self.window(page, start - self.LIMIT)))
+                for row in page['rows'][start:end]:
+                    label = ('✓ ' if row.get('selected') else '') + ' '.join(filter(None, (row.get('emoji'), row.get('title'))))
+                    if row.get('action') and row['action'].get('page') in self.PAGES:
+                        items.append(self.button(label, lambda a=row['action']: self.choose(a)))
+                    else:
+                        items.append(app.label(label, 11, STRONG))
+                    if row.get('detail'):
+                        items.append(app.label(row['detail'], 10, MUTED))
+                    for action in row.get('actions') or []:
+                        if action.get('page') in self.PAGES:
+                            items.append(self.button(action['title'], lambda a=action: self.choose(a)))
+                if end < len(page['rows']):
+                    items.append(self.button(tr('Next'), lambda: self.window(page, end)))
+                more = page.get('more') if end >= len(page['rows']) else None
+                for action in [*(page.get('buttons') or []), page.get('submit'), more]:
+                    if (action and action.get('page') in self.PAGES
+                            and (action is not page.get('submit') or not page.get('fields'))):
+                        items.append(self.button(action['title'], lambda a=action: self.choose(a, a is page.get('more'))))
+            if self.count and not self.pages:
+                items += [self.mention_button(), self.button(tr('Mark all mentions as read'), self.ask_all)]
+        app.page(*items, key=key)
+        scroll = app.main_window.content
+        if visible is not None:
+            handle = watch_timer(app.loop, .35, self.acknowledge, serial, visible)
+
+            def moved(_widget, **kwargs):
+                nonlocal handle
+                if self.live(serial) and self.card and self.card[1]:
+                    handle.cancel()
+                    handle = watch_timer(app.loop, .35, self.acknowledge, serial, visible)
+
+            if scroll is not None:
+                scroll.on_scroll = moved
+        elif key is not None and scroll is not None:
+            scroll.on_scroll = None
+
+
+def watch_label_visible(widget):
+    try:
+        from android.graphics import Rect
+        native, area = widget._impl.native, Rect()
+        return (native.isShown() and native.hasWindowFocus() and native.getGlobalVisibleRect(area)
+                and area.width() > 0 and area.height() >= min(32, native.getHeight()) > 0)
+    except Exception:
+        return False
+
+
+class PendingPollVotes:
+    """A poll may be older than the watch's history. Use the same response, keeping that history untouched."""
+
+    def __init__(self, app, row):
+        self.app, self.owner, self.peer = app, app.active_account, app.open_peer
+        self.topic = (app.topic or {}).get('id')
+        self.navigation = app.navigation
+        self.count = self.serial = 0
+        self.count_at_request = None
+        self.busy = self.offer = False
+        self.message = None
+        self.error = ''
+        self.update(row)
+
+    def update(self, row):
+        count = row.get('poll_votes')
+        if type(count) is int and count >= 0:
+            self.count = count
+
+    def current(self):
+        app = self.app
+        return (getattr(app, '_polls', None) is self and app.navigation == self.navigation and self.owner
+                and app.active_account == app.core.account == self.owner and not app.core.locked
+                and app.open_peer == self.peer and app.open_kind != 'secret' and app.chat_ready
+                and (app.topic or {}).get('id') == self.topic and app.screen in ('chat', 'poll_votes'))
+
+    def back(self):
+        if self.current() and self.app.screen == 'poll_votes':
+            self.message = None
+            self.offer = False
+            self.app.show_chat(scroll_to_latest=False)
+
+    def menu(self):
+        if self.current() and self.app.screen == 'chat' and self.count and not self.busy:
+            self.message, self.offer, self.error = None, True, ''
+            self.draw()
+
+    def poll_rows(self, message):
+        app, poll = self.app, message['poll']
+        clock = message_clock(message, app.look)
+        try:
+            clock = datetime.fromtimestamp(message['date']).strftime('%x') + '  ' + clock
+        except (KeyError, OSError, TypeError, ValueError, OverflowError):
+            pass
+        yield app.label(clock, 10, MUTED)
+        yield app.label(poll['question'], 12, STRONG, True)
+        for answer in poll.get('answers') or ():
+            if not isinstance(answer, dict) or not answer.get('text'):
+                continue
+            text = ('✓ ' if answer.get('chosen') else '• ') + answer['text']
+            if not poll.get('hidden_results') or poll.get('closed'):
+                text += '  ·  ' + str(answer.get('voters', 0))
+            yield app.label(text, 11)
+
+    def draw(self):
+        app = self.app
+        app.screen = 'poll_votes'
+        self.serial += 1
+        serial = self.serial
+        rows = [app.button('< ' + app.open_name[:22], self.back, color=STRONG),
+                app.label(tr('Unread poll votes') + ' · ' + str(self.count), 11, STRONG)]
+        if self.busy:
+            rows.append(app.label(tr('Cargando...'), 10, MUTED))
+        else:
+            if self.error:
+                rows.append(app.label(self.error, 10, MUTED))
+            if self.message:
+                rows.extend(self.poll_rows(self.message))
+            if self.offer:
+                rows += [app.button(tr('Mark all poll votes as read'), lambda: self.request(True, serial), color=STRONG),
+                         app.button(tr('Cancelar'), self.back, color=MUTED)]
+            if self.count:
+                rows.append(app.button(tr('Next poll'), lambda: self.request(False, serial)))
+        app.page(*rows)
+
+    def request(self, mark=False, serial=None):
+        app = self.app
+        if not self.current() or self.busy or not self.count or getattr(app, '_hidden', False):
+            return
+        if serial is None:
+            if mark or app.screen != 'chat':
+                return
+        elif app.screen != 'poll_votes' or serial != self.serial or (mark and not self.offer):
+            return
+        if not mark:
+            self.message, self.offer = None, False
+        self.busy, self.error = True, ''
+        self.count_at_request = self.count
+        self.draw()
+        app.run('poll_votes', done=lambda result: self.finish(mark, result),
+                failed=lambda error: self.finish(mark, error=error), peer=self.peer, account=self.owner,
+                topic_id=self.topic, action='all' if mark else 'next', include_message=not mark)
+
+    def finish(self, mark, result=None, error=''):
+        self.busy = False
+        if not self.current():
+            return
+        app = self.app
+        count = result.get('count') if isinstance(result, dict) else None
+        if self.count != self.count_at_request:
+            # A live counter supersedes the older request and its "last poll" prompt.
+            self.message, self.offer = None, False
+            if app.screen != 'poll_votes':
+                app.show_chat(scroll_to_latest=False)
+            elif self.count:
+                self.draw()
+            else:
+                self.back()
+            return
+        if type(count) is int and count >= 0:
+            self.count = count
+            if self.topic is not None:
+                app.topic['poll_votes'] = count
+        else:
+            error = error or tr('Error')
+        if app.screen != 'poll_votes':
+            # Back during an in-flight request. Never reopen the poll.
+            app.show_chat(scroll_to_latest=False)
+            return
+        if not self.count:
+            self.back()
+            return
+        if error or mark:
+            self.error = error or tr('Error')
+            self.draw()
+            return
+        ident, message = result.get('id'), result.get('message')
+        # Only offer to mark everything when the exact last poll was successfully located.
+        self.offer, self.message = False, None
+        if (type(ident) is int and ident > 0 and isinstance(message, dict) and type(message.get('id')) is int
+                and message['id'] == ident
+                and message.get('topic_id') == self.topic and isinstance(message.get('poll'), dict)
+                and message['poll'].get('question')):
+            self.message = message
+            self.offer = result.get('last') is True
+        else:
+            self.error = tr('This message is no longer available in this chat.')
+        self.draw()
+
+
+def complex_draft(record):
+    # A single-line text field cannot round-trip spans, attachments, custom emoji, or a reply.
+    return any(record.get(key) for key in ('formats', 'custom', 'files', 'reply', 'unsupported')) or any(
+        c in record.get('text', '') for c in ('\r', '\n'))
+
+
+class TopicDraft:
+    """One visit to a topic, kept across redraws. Never save a programmatic field change."""
+
+    def __init__(self, app):
+        self.app = app
+        self.owner, self.peer, self.root = app.active_account, app.open_peer, app.topic['id']
+        self.timer = self.field = self.saving = None
+        self.protected = self.received = self.dirty = self.sending = False
+        self.saved = ''
+        self.version = 0
+        self.echoes = []
+
+    def current(self):
+        app = self.app
+        return (getattr(app, '_topic_draft', None) is self and app.active_account == self.owner == app.core.account
+                and not app.core.locked
+                and self.owner is not None and app.open_peer == self.peer and (app.topic or {}).get('id') == self.root)
+
+    def cancel(self):
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+
+    def detach(self, save=True):
+        self.cancel()
+        if save:
+            self.flush()
+        self.field = self.app._topic_draft = None
+        self.app.chat_draft = ''
+
+    def edit(self, field):
+        if self.field is not field or not self.current() or self.app.screen != 'chat':
+            return
+        text = field.value or ''
+        if self.app.chat_draft == text:
+            return
+        self.app.chat_draft = text
+        self.version += 1
+        self.dirty = True
+        self.schedule()
+
+    def schedule(self):
+        self.cancel()
+        if not self.sending and not self.protected and self.dirty and self.app.chat_ready:
+            self.timer = watch_timer(self.app.loop, 0.45, self.flush)
+
+    def flush(self):
+        self.cancel()
+        if (not self.current() or self.protected or not self.dirty or not self.app.chat_ready or
+                not self.app.topic.get('can_send') or getattr(self.app.core, 'locked', False)):
+            return
+        text, version = self.app.chat_draft, self.version
+        if self.saving == version or (self.sending and not text):
+            return
+        self.saving = version
+        # The core queues the event before completing a write, but the watch
+        # can drain that queue after the next local edit has already saved.
+        echo = (version, text, time.monotonic())
+        self.echoes.append(echo)
+        del self.echoes[:-8]
+
+        def saved(result):
+            if self.current() and self.version == version and not self.protected:
+                self.saved = text
+                self.dirty = False
+
+        def failed(message):
+            if echo in self.echoes:
+                self.echoes.remove(echo)
+            if self.current() and self.version == version:
+                self.saving = None
+                self.app.toast(message)
+
+        self.app.run('draft', done=saved, failed=failed, peer=self.peer, account=self.owner,
+                     thread_root=self.root, text=text)
+
+    def receive(self, record, initial=False):
+        if not self.current() or (initial and self.received) or not isinstance(record, dict):
+            return False
+        text = record.get('text')
+        if not isinstance(text, str):
+            return False
+        self.received = True
+        protected = complex_draft(record)
+        if not initial and not self.protected and not protected:
+            now = time.monotonic()
+            self.echoes = [echo for echo in self.echoes if now - echo[2] < 15]
+            for echo in self.echoes:
+                if echo[1] == text:
+                    self.echoes.remove(echo)
+                    if echo[0] < self.version:
+                        return False
+                    break
+        # A late opening snapshot or an echo of a previous edit cannot replace local input.
+        clean = not self.dirty and not self.sending and self.app.chat_draft == self.saved
+        was_protected, self.protected = self.protected, protected
+        self.saved = '' if self.protected else text
+        if self.protected:
+            self.cancel()
+            if self.saving is not None:
+                self.version += 1
+                self.saving = None
+        if clean:
+            self.app.chat_draft = self.saved
+            if self.field is not None and self.field.value != self.saved:
+                self.field.value = self.saved
+        elif initial or was_protected:
+            self.schedule()
+        return was_protected != self.protected
+
+    def begin_send(self):
+        self.cancel()
+        self.version += 1
+        self.dirty = False
+        self.sending = True
+
+    def sent(self, result):
+        if self.current():
+            self.sending = False
+            self.saved = ''
+            self.schedule()
+
+    def failed_send(self, text):
+        if not self.current():
+            return
+        self.sending = False
+        if not self.app.chat_draft:
+            self.app.chat_draft = text
+        self.dirty = True
+        self.schedule()
+
+
+def leave_topic(app, save=True):
+    app._polls = None
+    app._compact = None
+    app._opening_topics = None
+    draft = getattr(app, '_topic_draft', None)
+    if draft:
+        draft.detach(save)
 
 
 def chat_rows(chats):
@@ -265,7 +958,7 @@ def restore_chat_scroll(app, position, screen='chat'):
         except (RuntimeError, ValueError):
             pass  # The Android widget has already detached.
 
-    app._scroll_callbacks = (app.loop.call_later(0.25, restore), app.loop.call_later(0.8, restore))
+    app._scroll_callbacks = (watch_timer(app.loop, 0.25, restore), watch_timer(app.loop, 0.8, restore))
     after_layout(app, page, lambda: restore(True))
 
 
@@ -505,6 +1198,8 @@ class TgAsciiWatch(toga.App):
         self.route()
 
     def resync_events(self):
+        leave_topic(self)
+        self._topic_widgets = {}
         self.news_page_data = {}
         self.navigation += 1
         self.open_peer = self.topic = self.forum_chat = self.screen = None
@@ -512,6 +1207,8 @@ class TgAsciiWatch(toga.App):
         self.loop.create_task(self.refresh())
 
     def show_locked(self):
+        leave_topic(self, save=False)
+        self._topic_widgets = {}
         self.news_page_data = {}
         self.navigation += 1
         self.active_account = self.open_peer = self.topic = self.forum_chat = None
@@ -541,6 +1238,42 @@ class TgAsciiWatch(toga.App):
         account = getattr(self, 'active_account', None)
         if account is not None and packet.get('account', account) != account and kind not in ('stage', 'lock'):
             return
+        compact = getattr(self, '_compact', None)
+        if compact and compact.current():
+            if kind in ('chat', 'chat_patch', 'chats'):
+                row = next((c for c in data if c['id'] == compact.peer), None) if kind == 'chats' else data
+                if row and row.get('id') == compact.peer:
+                    old = compact.count, compact.can_choose, compact.sender
+                    compact.update(row if compact.root is None else {k:v for k,v in row.items() if k != 'mentions'})
+                    if old != (compact.count, compact.can_choose, compact.sender) and self.screen == 'chat':
+                        (redraw_chat or self.show_chat)(scroll_to_latest=False)
+            if (self.screen == 'compact' and kind == 'delete' and data.get('peer') == compact.peer
+                    and compact.card and compact.card[0]['id'] in (data.get('ids') or ())):
+                compact.card = compact.pending = None
+                compact.error = tr('This message is no longer available in this chat.')
+                compact.draw()
+        polls = getattr(self, '_polls', None)
+        if polls and polls.current():
+            if polls.topic is None and kind in ('chat', 'chat_patch', 'chats'):
+                row = next((c for c in data if c['id'] == polls.peer), None) if kind == 'chats' else data
+                if row and row.get('id') == polls.peer:
+                    old_count = polls.count
+                    polls.update(row)
+                    if not polls.busy and old_count != polls.count:
+                        if self.screen == 'chat':
+                            (redraw_chat or self.show_chat)(scroll_to_latest=False)
+                        elif not polls.count:
+                            polls.back()
+                        else:
+                            if polls.message:
+                                # A new vote can invalidate the "last poll" prompt while it is visible.
+                                polls.offer = False
+                            polls.draw()
+            if (self.screen == 'poll_votes' and kind == 'delete' and data.get('peer') == polls.peer
+                    and polls.message and polls.message['id'] in (data.get('ids') or ())):
+                polls.message, polls.offer = None, False
+                polls.error = tr('This message is no longer available in this chat.')
+                polls.draw()
         if kind == 'stage':
             if data['stage'] == 'choose_account':
                 if self.screen in ('news', 'news_source'):
@@ -552,6 +1285,8 @@ class TgAsciiWatch(toga.App):
                 return
             changed = data['stage'] != self.stage or data.get('account') != self.active_account
             if changed:
+                leave_topic(self, save=False)
+                self._topic_widgets = {}
                 if getattr(self, 'voice', None) is not None:
                     self.voice = None  # another account or stage: the recording is dropped
                     self.run('voice_cancel', capture=VOICE)
@@ -612,6 +1347,30 @@ class TgAsciiWatch(toga.App):
         elif kind == 'outbox' and self.screen in CHAT_SCREENS and data.get('peer') == self.open_peer:
             if self.set_outbox(data.get('items') or []) and self.screen == 'chat':
                 (redraw_chat or self.show_chat)()
+        elif kind == 'draft' and account and isinstance(data, dict) and data.get('peer') == self.open_peer:
+            root, record = data.get('thread_root'), data.get('record')
+            if (data.get('account', account) != account or type(root) is not int or root <= 0 or
+                    not isinstance(record, dict) or not isinstance(record.get('text'), str)):
+                return
+            draft = getattr(self, '_topic_draft', None)
+            if draft and draft.root == root and self.screen in CHAT_SCREENS:
+                if draft.receive(record) and self.screen == 'chat':
+                    (redraw_chat or self.show_chat)(scroll_to_latest=False)
+            elif self.screen == 'topics' and self.core.account == account:
+                visible = bool(record.get('has_draft') or record['text'] or complex_draft(record))
+                opening = getattr(self, '_opening_topics', None)
+                if opening is not None:
+                    opening[root] = visible
+                if root not in getattr(self, '_topic_widgets', {}):
+                    return
+                topic, button = self._topic_widgets[root]
+                if bool(topic.get('has_draft') or topic.get('draft')) != visible:
+                    topic['has_draft'] = visible
+                    topic['draft'] = ''
+                    label = topic_caption(topic)
+                    button.text = label
+                    self.wrap_button(button, label, 11)
+                    describe(button, spoken(label) or label)
         elif kind == 'forum_topics' and self.screen == 'topics' and self.forum_chat and data.get('peer') == self.open_peer:
             self.open_topics(self.forum_chat)
         elif kind == 'connection' and self.screen == 'chats':
@@ -735,6 +1494,23 @@ class TgAsciiWatch(toga.App):
         self.loop.create_task(take())
 
     # -- layout helpers --------------------------------------------------------------
+    def protect_content(self):
+        """Own only the FLAG_SECURE bit this visit raised. The legacy shell has the same activity API."""
+        try:
+            window = self._impl.native.getWindow()
+            secure = 0x2000
+            active = self.screen not in ('chats', 'accounts', 'login') and self.open_peer is not None
+            protected = active and (any(c.get('protected') and c.get('id') == self.open_peer for c in self.chats)
+                                    or any(m.get('protected') for m in getattr(self, 'messages', ())))
+            if protected and not (window.getAttributes().flags & secure):
+                window.addFlags(secure)
+                self._owns_secure = True
+            elif not protected and getattr(self, '_owns_secure', False):
+                window.clearFlags(secure)
+                self._owns_secure = False
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+
     def page(self, *children, scroll=True, key=None):
         """Show a new page. key names a page that is drawn again (the chat list of an account, one opened
         chat): drawn again, it reuses its scroll view and keeps its place; left for another screen, its
@@ -747,6 +1523,7 @@ class TgAsciiWatch(toga.App):
         self._list_context = None
         self._chat_pictures = {}
         self._chat_header = None
+        self.protect_content()
         previous, previous_key = self.main_window.content, getattr(self, '_page_key', None)
         reuse = scroll and key is not None and key == previous_key and isinstance(previous, toga.ScrollContainer)
         if previous_key is not None and not reuse:
@@ -869,7 +1646,7 @@ class TgAsciiWatch(toga.App):
                 # toga.Button drops everything after a line break, and Wear OS's button style
                 # shows one line: set the wrapped caption natively and let Toga measure it again.
                 # Give badges room on the smallest round screens at larger font sizes.
-                lines = max(4, caption.count('\n') + 1) if re.search(r'  [♡@]\d+$', text) else 4
+                lines = max(4, caption.count('\n') + 1) if re.search(r'  [♡@☑]\d+$', text) else 4
                 widget._impl.native.setMaxLines(lines)
                 widget._impl.native.setText(caption)
                 widget.refresh()
@@ -1439,50 +2216,77 @@ class TgAsciiWatch(toga.App):
                 self.toast(tr('Sin resultados.'))
         self.run('linked_discussion', done=opened, peer=chat['id'], account=self.active_account)
 
-    def open_topics(self, chat, cursor=None):
+    def open_topics(self, chat, cursor=None, *, show_view=True):
+        leave_topic(self)
+        self._topic_widgets = {}
+        pending = self._opening_topics = {}
         if cursor is None:
             self.topic_rows = []
         self.navigation += 1
         navigation = self.navigation
         self.open_peer, self.forum_chat, self.topic = chat['id'], chat, None
+        self.open_name, self.open_kind = chat['name'], chat.get('kind')
+        self._compact = None
         self.screen = 'topics'
+        owner = self.active_account
+
+        def current():
+            return (self.navigation == navigation and self.screen == 'topics' and self.open_peer == chat['id']
+                    and owner is not None and owner == self.active_account == self.core.account and not self.core.locked)
 
         def draw(next_cursor=None, error=None):
-            children = [self.button('< ' + chat['name'][:22], self.close_chat, color=STRONG)]
+            self._opening_topics = None
+            children = [self.button('< ' + chat['name'][:22], lambda: current() and self.close_chat(), color=STRONG)]
+            if chat.get('forum') and self.open_kind == 'group':
+                def panel(page):
+                    if current():
+                        self._compact = CompactTelegram(self, chat, None)
+                        self._compact.choose({'page': page})
+                children.append(self.button(tr('Forum view'), lambda: panel('forum_view')))
+                children.append(self.button(tr('Messages'), lambda: panel('forum_timeline')))
             if chat.get('has_link'):
-                children.append(self.button(tr('Linked discussion / channel'), lambda: self.open_linked(chat)))
+                children.append(self.button(tr('Linked discussion / channel'), lambda: current() and self.open_linked(chat)))
             for topic in self.topic_rows:
-                unread = topic.get('unread_count', 0)
-                label = topic['title']
-                if topic.get('closed'):
-                    label += ' · ' + tr('Tema cerrado')
-                label += (f'  [{unread}]' if unread else '') + pending_badges(topic)
-                children.append(self.button(label, lambda item=topic: self.open_chat(chat, item)))
+                if topic['id'] in pending:
+                    topic.update(has_draft=pending[topic['id']], draft='')
+                button = self.button(topic_caption(topic), lambda item=topic: current() and self.open_chat(chat, item))
+                self._topic_widgets[topic['id']] = (topic, button)
+                children.append(button)
             if error:
-                children += [self.label(error, 10, MUTED), self.button(tr('Reintentar'), lambda: self.open_topics(chat, cursor))]
+                children += [self.label(error, 10, MUTED),
+                             self.button(tr('Reintentar'), lambda: current() and self.open_topics(chat, cursor))]
             elif next_cursor:
-                children.append(self.button(tr('More topics'), lambda: self.open_topics(chat, next_cursor)))
+                children.append(self.button(tr('More topics'), lambda: current() and self.open_topics(chat, next_cursor)))
             elif not self.topic_rows:
                 children.append(self.label(tr('Sin resultados.'), 10, MUTED))
             self.page(*children)
 
         async def load():
             from tg_ascii.auth import error_message
+            if not current():
+                return
             try:
-                page = await self.call('forum_topics', peer=chat['id'], account=self.active_account, cursor=cursor, open_view=True)
+                page = await self.call('forum_topics', peer=chat['id'], account=owner, cursor=cursor, open_view=True)
             except Exception as exc:
-                if self.navigation == navigation:
+                if current():
                     draw(error=error_message(exc))
                 return
-            if self.navigation == navigation:
+            if current():
                 known = {t['id'] for t in self.topic_rows}
                 self.topic_rows.extend(t for t in page['topics'] if t['id'] not in known)
                 draw(page['next_cursor'])
+                if (cursor is None and show_view and chat.get('forum_as_messages') and chat.get('forum')
+                        and self.open_kind == 'group' and current() and not getattr(self, '_hidden', False)):
+                    self._compact = CompactTelegram(self, chat, None)
+                    self._compact.choose({'page': 'forum_timeline'})
 
-        self.page(self.button('< ' + chat['name'][:22], self.close_chat, color=STRONG), self.label(tr('Cargando...')))
+        self.page(self.button('< ' + chat['name'][:22], lambda: current() and self.close_chat(), color=STRONG),
+                  self.label(tr('Cargando...')))
         self.loop.create_task(load())
 
     def open_chat(self, chat, topic=None):
+        leave_topic(self)
+        self._topic_widgets = {}
         if self.screen in ('news', 'news_source'):
             self.run('watch', request={'op': 'news_close', 'visit': self.news_visit, 'account': self.active_account})
             self.news_page_data = {}
@@ -1492,23 +2296,31 @@ class TgAsciiWatch(toga.App):
         self.navigation += 1
         navigation = self.navigation
         self.forum_chat, self.topic = (chat if topic else None), topic
+        owner = self.active_account
         self.open_peer, self.open_name, self.messages = chat['id'], topic['title'] if topic else chat['name'], []
         self.open_kind = chat.get('kind')
+        self._polls = PendingPollVotes(self, topic or chat) if self.open_kind != 'secret' else None
+        self._compact = CompactTelegram(self, chat, topic) if self.open_kind != 'secret' else None
         self._intro, self._intro_image, self._intro_requested, self._intro_busy = None, None, False, False
         self.chat_draft, self.translations, self.outbox = '', {}, []
+        self._topic_draft = TopicDraft(self) if topic else None
         self.chat_ready = self.translating = False
         self.history_loaded, self.chat_error, self.loading_older, self.no_older = False, '', False, False
         self.show_chat()
 
+        def current():
+            return (self.navigation == navigation and self.open_peer == chat['id'] and owner is not None
+                    and owner == self.active_account == self.core.account and not self.core.locked)
+
         def give_up():
             # No answer from Telegram in time (offline, or the read failed before this screen listened).
-            if self.navigation == navigation and self.screen == 'chat' and not self.history_loaded and not self.messages:
+            if current() and self.screen == 'chat' and not self.history_loaded and not self.messages:
                 self.chat_error = tr('Could not load this chat.')
                 self.show_chat()
-        self.loop.call_later(30, give_up)
+        watch_timer(self.loop, 30, give_up)
 
         def opened(data):
-            if self.navigation != navigation:
+            if not current():
                 return
             if data.get('forum'):
                 self.open_topics(data.get('chat') or chat)
@@ -1520,6 +2332,10 @@ class TgAsciiWatch(toga.App):
                 self.open_name = data['chat']['name']  # Opened from a notification: the name it has now.
             if data.get('topic'):
                 self.topic = data['topic']
+            if self._polls:
+                self._polls.update(self.topic or data.get('chat') or {})
+            if self._compact:
+                self._compact.update(self.topic or data.get('chat') or {})
             # A history or live message may already have arrived while opening. The cache
             # must never replace a fresh page or an incoming message with an empty list.
             if not self.history_loaded:
@@ -1528,13 +2344,19 @@ class TgAsciiWatch(toga.App):
                 self.messages = [by_id[mid] for mid in sorted(by_id)[-KEEP:]]
             if isinstance(data.get('outbox'), dict):
                 self.set_outbox(data['outbox'].get('items') or [])
+            elif topic and isinstance(data.get('outbox'), list):
+                self.set_outbox(data['outbox'])
             if topic:
+                if self._topic_draft:
+                    self._topic_draft.receive(data.get('draft'), initial=True)
                 self.history_loaded = True
             self.show_chat()
 
         def failed(error):
             # 5.1: say why at once and offer to try again, instead of «Loading...» for 30 seconds.
-            if self.navigation == navigation and self.screen == 'chat' and not self.messages:
+            if not current():
+                return
+            if self.screen == 'chat' and not self.messages:
                 self.chat_error = error or tr('Could not load this chat.')
                 self.show_chat()
             else:
@@ -1543,7 +2365,7 @@ class TgAsciiWatch(toga.App):
             self.run('forum_open', done=opened, failed=failed, peer=chat['id'], topic_id=topic['id'],
                      account=self.active_account)
         else:
-            self.run('open', done=opened, failed=failed, peer=chat['id'])
+            self.run('open', done=opened, failed=failed, peer=chat['id'], account=owner)
 
     def open_bot_link(self, chat):
         url = bot_link(chat)
@@ -1610,8 +2432,17 @@ class TgAsciiWatch(toga.App):
         text = (message.get('caption') if message.get('visual') else message.get('text')) or ''
         if message.get('visual'):
             kind = {'photo': tr('Foto'), 'image': tr('Foto'), 'video': tr('Vídeo'), 'sticker': 'Sticker'}.get(message.get('kind'), message.get('kind') or '')
-            text = f'[{kind}] {text}'.strip()
-        return text
+            text = (f'{text} [{kind}]' if message.get('caption_above') else f'[{kind}] {text}').strip()
+        preview = message.get('webpage')
+        if isinstance(preview, dict):
+            title = preview.get('title') or preview.get('site')
+            if title and title not in text:
+                text = (f'{title}\n{text}' if message.get('caption_above') else f'{text}\n{title}').strip()
+        quote = message.get('quote_text') or message.get('reply_quote')
+        if quote:
+            text = f'↩ {quote}\n{text}'
+        effect = message.get('effect_emoji')
+        return f'{text} {effect}'.strip() if effect else text
 
     def sender_picture(self, message, pictures):
         """One bitmap and one core lookup per sender on the current page."""
@@ -1738,15 +2569,39 @@ class TgAsciiWatch(toga.App):
         sent_now = bool(newest and newest.get('out') and getattr(self, '_drawn_newest', None) != (key, newest.get('id')))
         self.screen = 'chat'
 
+        draft = getattr(self, '_topic_draft', None)
+        owner, peer, visit = self.active_account, self.open_peer, self.navigation
+        editor = self._composer_token = object()
+
+        def current_editor():
+            return (self._composer_token is editor and self.navigation == visit and self.screen == 'chat'
+                    and self.open_peer == peer and self.active_account == owner == self.core.account
+                    and owner is not None and not getattr(self.core, 'locked', False))
+
         def save_draft(widget):
-            self.chat_draft = widget.value or ''
+            if not current_editor():
+                return
+            if draft:
+                draft.edit(widget)
+            else:
+                self.chat_draft = widget.value or ''
 
         def send(text, from_field=False):
-            text = (text or '').strip()
+            if not current_editor() or draft and (not draft.current() or draft.field is not field or draft.sending):
+                return
+            original = text or ''
+            text = original.strip()
             if not text or not self.chat_ready or (self.topic and not self.topic.get('can_send')):
                 return
             topic_id = self.topic['id'] if self.topic else None
             navigation = self.navigation
+            options = {}
+            if draft:
+                if draft.protected or (not from_field and self.chat_draft):
+                    options['preserve_draft'] = True
+                if from_field:
+                    draft.begin_send()
+                    options['done'] = draft.sent
             if from_field:
                 # 5.1: the field empties at once, as on the phone, so a second tap cannot send it twice;
                 # until Telegram has it, the message waits under the chat (outbox).
@@ -1754,21 +2609,39 @@ class TgAsciiWatch(toga.App):
                 field.value = ''
 
             def failed(error):
+                if (navigation != self.navigation or self.open_peer != peer or owner != self.active_account
+                        or owner != self.core.account or getattr(self.core, 'locked', False)):
+                    return
                 self.toast(error)
-                if from_field and navigation == self.navigation and not self.chat_draft.strip():
-                    self.chat_draft = text  # Not sent: the text comes back to the field.
+                if from_field and draft and draft.current():
+                    draft.failed_send(original)
                     if self.screen == 'chat':
                         self.show_chat(scroll_to_latest=False)
-            self.run('send', failed=failed, peer=self.open_peer, text=text, thread_root=topic_id,
-                     topic_id=topic_id, account=self.active_account)
+                elif from_field and not draft and not self.chat_draft:
+                    self.chat_draft = original  # Preserve whitespace when restoring a failed send.
+                    if self.screen == 'chat':
+                        self.show_chat(scroll_to_latest=False)
+            self.run('send', failed=failed, peer=peer, text=text, thread_root=topic_id,
+                     topic_id=topic_id, account=owner, **options)
 
         field = self.text_input(value=self.chat_draft, placeholder=tr('Escribe un mensaje'),
                                 on_change=save_draft, on_confirm=lambda widget: send(widget.value, True),
                                 size=11, margin_bottom=5)
+        if draft:
+            draft.field = field
         is_secret = getattr(self, 'open_kind', None) == 'secret'
         title = self.chat_title()
         header = self.button(title, self.close_chat, color=STRONG)
         children = [header]
+        compact = getattr(self, '_compact', None)
+        if compact and compact.current():
+            compact.serial += 1
+            children.append(compact.button(tr('Media calendar'), lambda: compact.choose({'page': 'calendar'})))
+            if compact.count:
+                children.append(compact.button(tr('Mark all mentions as read'), compact.ask_all))
+        polls = getattr(self, '_polls', None)
+        if polls and polls.count and polls.current():
+            children.append(self.button(tr('Unread poll votes') + ' · ' + str(polls.count), polls.menu, size=10))
         chat = next((c for c in self.chats if c['id'] == self.open_peer), {})
         if getattr(self, 'open_kind', None) in ('user', 'secret') and not chat.get('self'):
             children.append(self.button(tr('Contact card'), self.show_contact_card))
@@ -1822,6 +2695,7 @@ class TgAsciiWatch(toga.App):
         translatable = []
         pictures = {}
         visible = self.messages
+        loaded = {row.get("id") for row in visible}
         bubbles = self.look.get('bubbles', False)
         def join(first, second):
             if self.open_kind != 'group' or not first or not second or first.get('service') or second.get('service'):
@@ -1836,13 +2710,16 @@ class TgAsciiWatch(toga.App):
             who = tr('Tu') if message.get('out') else (message.get('sender') or '')
             first = index == 0 or not join(visible[index-1], message)
             last = index == len(visible)-1 or not join(message, visible[index+1])
-            clock = message_clock(message, self.look)
+            clock = visible_clock(message, self.look)
             pieces = []
             if first and who:
-                pieces.append(self.label(who, 9, MUTED))
+                bot = message.get('via_username') or message.get('via_bot')
+                pieces.append(self.label(' · '.join(filter(None, [who, message.get('member_tag'),
+                    '@' + bot.lstrip('@') if bot else ''])), 9, MUTED))
             if not bubbles:
                 pieces.append(self.label(clock, 9, MUTED))
-            large = watch_emoji_size(message, self.look) if ident not in self.translations else 0
+            large = watch_emoji_size(message, self.look) if (ident not in self.translations and
+                not message.get('quote_text') and not message.get('reply_quote') and not message.get('effect_emoji')) else 0
             pieces.append(self.label(self.translations.get(ident) or self.message_text(message),
                                      large or 11, STRONG if message.get('out') else FG))
             status_words = [clock] if bubbles else []
@@ -1870,6 +2747,20 @@ class TgAsciiWatch(toga.App):
                     direction='row', align_items='end', background_color=background, margin_bottom=3)))
             else:
                 children.append(column)
+            if compact and compact.current() and not message.get('service'):
+                if ((message.get('gif') or message.get('kind') == 'gif') and not message.get('protected')
+                        and not chat.get('protected')):
+                    def saved_gif(mid=message['id']):
+                        compact.choose({'page': 'gif', 'args': {'message_id': mid}})
+                    compact.with_hold(column, saved_gif)
+                    children.append(compact.button(tr('Saved GIFs'), saved_gif))
+                reply = message.get('reply_to')
+                if (type(reply) is int and reply in loaded and message.get('quote_peer') in (None, self.open_peer)
+                        and (message.get('quote_text') or message.get('reply_quote'))):
+                    children.append(compact.button('↩ ' + tr('Mensaje'), lambda mid=reply: compact.show_local_reply(mid)))
+                if message.get('effect_id'):
+                    children.append(compact.button(tr('Message effects'), lambda mid=message['id']:
+                        compact.choose({'page': 'effects', 'args': {'message_id': mid}})))
             if not is_secret and not message.get('service') and message.get('translatable'):
                 translatable.append(message['id'])
                 label = tr('Show original') if ident in self.translations else tr('Translate')
@@ -1878,14 +2769,28 @@ class TgAsciiWatch(toga.App):
             # 5.1: sent from here or the phone but not in Telegram yet (offline, uploading) or refused.
             state = self.label(('⚠ ' + tr('Not sent')) if item['error'] else ('◷ ' + tr('Pending')), 9,
                                DANGER if item['error'] else MUTED)
-            children.append(toga.Box(children=[self.label(item['text'] or tr('Sending...'), 11, STRONG), state],
+            sender = (item.get('sender_name') or '').strip()
+            caption = (sender + ' · ' if sender else '') + (item['text'] or tr('Sending...'))
+            children.append(toga.Box(children=[self.label(caption, 11, STRONG), state],
                                      style=Pack(direction='column', background_color=self.colour(PANEL if bubbles else BG),
                                                 padding=4)))
         if translatable and not is_secret:
             children.append(self.button(tr('Translate chat'), lambda: self.translate_chat(translatable, chat=True)))
+        if polls and polls.count and polls.current():
+            children.append(self.button(tr('Next poll') + ' · ' + str(polls.count), polls.request, color=STRONG))
+        if compact and compact.current():
+            if compact.count:
+                children.append(compact.mention_button())
+            if compact.can_choose:
+                sender = tr('Send as') + (' · ' + compact.sender if compact.sender else '')
+                children.append(compact.button(sender, lambda: compact.choose({'page': 'identity'})))
+            if self.open_kind == 'user' and not chat.get('self') and not self.topic:
+                children.append(compact.button(tr('Quick replies'), lambda: compact.choose({'page': 'shortcuts'})))
         rows = [toga.Box(children=[self.button(item, lambda item=item: send(item), size=12) for item in QUICK[index:index + 2]],
                          style=Pack(direction='row', background_color=self.colour(BG))) for index in range(0, len(QUICK), 2)]
         if self.chat_ready and (not self.topic or self.topic.get('can_send')):
+            if draft and draft.protected:
+                children.append(self.label(tr('This draft contains content that can only be edited in Telegram.'), 10, MUTED))
             children += [*rows, field, self.button(tr('Enviar'), lambda: send(field.value, True))]
         elif self.chat_ready:
             children.append(self.label(tr('Este chat es de solo lectura.'), 10, MUTED))
@@ -2111,6 +3016,8 @@ class TgAsciiWatch(toga.App):
             self.show_chat(scroll_to_latest=True)
 
     def close_chat(self):
+        leave_topic(self)
+        self._topic_widgets = {}
         self.navigation += 1
         if self.topic and self.forum_chat:
             self.open_topics(self.forum_chat)
@@ -2137,6 +3044,10 @@ class TgAsciiWatch(toga.App):
             self.show_chats()
         elif self.screen == 'chat':
             self.show_chat(scroll_to_latest=False)
+        elif self.screen == 'compact' and self._compact and self._compact.current() and not self._compact.busy:
+            self._compact.draw()
+        elif self.screen == 'poll_votes' and self._polls and self._polls.current():
+            self._polls.draw()
 
     def adapt_chrome(self):
         try:
@@ -2163,6 +3074,8 @@ class TgAsciiWatch(toga.App):
                 self.resume_display()
 
             def hidden(widget=None, **kwargs):
+                if draft := getattr(self, '_topic_draft', None):
+                    draft.flush()
                 self._hidden = True
                 asyncio.run_coroutine_threadsafe(self.core.api_app_hidden(), self.core.loop)
 
@@ -2195,7 +3108,11 @@ class TgAsciiWatch(toga.App):
         class Back(dynamic_proxy(OnBackInvokedCallback)):
             def onBackInvoked(self):
                 def go_back():
-                    if app.screen in ('secret_info', 'contact_card', 'message_dates'):
+                    if app.screen == 'compact' and app._compact:
+                        app._compact.back()
+                    elif app.screen == 'poll_votes' and app._polls:
+                        app._polls.back()
+                    elif app.screen in ('secret_info', 'contact_card', 'message_dates'):
                         app.show_chat(scroll_to_latest=False)
                     elif app.screen == 'accents':
                         app.close_logos()

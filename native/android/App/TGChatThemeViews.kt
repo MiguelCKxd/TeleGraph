@@ -75,9 +75,9 @@ internal fun TGChatThemeSheet(store: TGStore, modern: Boolean, picker: TGThemePi
     var valid by remember { mutableStateOf(true) }
     val draft = editing
     val patterns by produceState<List<TGGalleryWallpaper>?>(null, draft != null) {
-        value = if (draft != null) store.wallpapers.themePatterns() else null
+        value = if (draft != null) store.wallpapers.themeBackgrounds() else null
     }
-    val pattern = remember(patterns, draft?.pattern) { draft?.matchingPattern(patterns.orEmpty()) }
+    val pattern = remember(patterns, draft?.pattern, draft?.photo, draft?.dark) { draft?.matchingPattern(patterns.orEmpty()) }
     val saving by rememberUpdatedState(picker.saving)
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
         it != androidx.compose.material3.SheetValue.Hidden || !saving
@@ -91,14 +91,18 @@ internal fun TGChatThemeSheet(store: TGStore, modern: Boolean, picker: TGThemePi
     }
     val enabled = !picker.saving && records != null && when {
         draft != null -> valid && draft.name.isNotBlank() &&
-            (draft.pattern.isBlank() || pattern != null || draft.keepsBackground(current))
+            (draft.pattern.isBlank() && draft.photo.isBlank() || pattern != null || draft.keepsBackground(current))
         choice.isEmpty() -> installedId.isNotEmpty()
         else -> current?.palette(dark) != null
     }
     val apply: () -> Unit = {
         if (enabled) store.launch {
             if (draft == null) store.wallpapers.applyTheme(choice, dark)
-            else store.wallpapers.saveTheme(draft.copy(pattern = pattern?.id ?: draft.pattern))
+            else store.wallpapers.saveTheme(when {
+                pattern == null || draft.keepsBackground(current) -> draft
+                pattern.pattern -> draft.copy(pattern = pattern.id)
+                else -> draft.copy(photo = pattern.id)
+            })
         }
     }
     val title = store.t(when {
@@ -255,9 +259,9 @@ private fun ThemeTile(title: String, palette: TGChatPalette?, modern: Boolean, d
                     modifier = Modifier.align(Alignment.CenterHorizontally))
             } else {
                 Box(Modifier.fillMaxWidth(0.68f).height(22.dp).clip(bubble)
-                    .background(palette?.incoming?.let(TGTheme::hex) ?: if (dark) Color(0xff182533) else Color.White)
+                    .tgPalette(palette?.incomingColors.orEmpty(), palette?.incoming?.let(TGTheme::hex) ?: if (dark) Color(0xff182533) else Color.White)
                     .padding(6.dp), contentAlignment = Alignment.CenterStart) {
-                    Box(Modifier.fillMaxWidth(0.65f).height(3.dp).background(accent, CircleShape))
+                    Box(Modifier.fillMaxWidth(0.65f).height(3.dp).clip(CircleShape).tgPalette(palette?.accentColors.orEmpty(), accent))
                 }
                 Box(Modifier.fillMaxWidth(0.78f).height(24.dp).align(Alignment.End).clip(bubble)
                     .tgPalette(palette?.outgoing.orEmpty(), theme.bubbleOut ?: theme.strong).padding(6.dp),
@@ -288,7 +292,7 @@ private fun ColumnScope.TGThemeEditor(
         ThemeTabs(store, listOf("Background", "Accent", "Messages"), tab, true) { tab = it }
         ThemePreview(store, draft, pattern, modern, tab == 2) { turn.value }
     }
-    val controls: @Composable ColumnScope.() -> Unit = {
+    val controls: @Composable ColumnScope.() -> Unit = controls@{
         TGComposeField(store.t("Theme name"), draft.name, { change(draft.copy(name = it.take(128))) }, modern)
         val options = when (tab) {
             0 -> draft.colors
@@ -301,19 +305,28 @@ private fun ColumnScope.TGThemeEditor(
         fun replace(values: List<String>) {
             change(when (tab) {
                 0 -> draft.copy(colors = values)
-                1 -> draft.copy(accent = values[0], outbox = values[1])
+                1 -> draft.copy(accent = values[0], outbox = values[1],
+                    accentColors = draft.accentColors.mapIndexed { i, c -> if (i == 0) values[0] else c })
                 else -> draft.copy(outgoing = values)
             })
         }
         if (tab == 0) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    TGComposeToggle(store.t("Pattern"), draft.pattern.isNotBlank(), { on ->
-                        val id = if (on) patterns?.firstOrNull()?.id.orEmpty() else ""
-                        change(draft.copy(pattern = id))
-                    }, modern, enabled = !patterns.isNullOrEmpty() || draft.pattern.isNotBlank())
+            val photo = draft.photo.isNotEmpty()
+            val mode = if (photo) 2 else if (draft.pattern.isNotEmpty()) 1 else 0
+            val records = remember(patterns, draft.dark) { patterns.orEmpty().sortedBy { it.dark != draft.dark } }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Color", "Pattern", "Image").forEachIndexed { at, label ->
+                    val first = records.firstOrNull { it.pattern == (at == 1) }
+                    TGButton(store.t(label), {
+                        if (mode != at) change(when (at) {
+                            1 -> draft.copy(pattern = first!!.id, photo = "", intensity = first.intensity ?: 50, blur = false)
+                            2 -> draft.copy(photo = first!!.id, pattern = "", intensity = first.dimming ?: first.intensity?.coerceIn(0, 100) ?: 0,
+                                motion = first.motion, blur = first.blur)
+                            else -> draft.copy(pattern = "", photo = "", motion = false, blur = false)
+                        })
+                    }, primary = mode == at, enabled = at == 0 || first != null)
                 }
-                if (!theme.reduceMotion && options.size > 1) ThemeButton(store, modern, "Play gradient") {
+                if (!photo && !theme.reduceMotion && options.size > 1) ThemeButton(store, modern, "Play gradient") {
                     scope.launch {
                         turn.snapTo(0f)
                         turn.animateTo(360f, tween(1800, easing = LinearEasing))
@@ -321,29 +334,38 @@ private fun ColumnScope.TGThemeEditor(
                 }
             }
             if (patterns == null) TGSpinner(theme.strong)
-            else if (patterns.isEmpty() || draft.pattern.isNotBlank() && pattern == null) {
+            else if (patterns.isEmpty() || mode != 0 && pattern == null) {
                 Text(store.t("No backgrounds available"), style = theme.small(0.85f, theme.muted))
             }
-            if (draft.pattern.isNotBlank() && !patterns.isNullOrEmpty()) {
+            if (mode != 0) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(patterns, key = { it.id }) { record ->
+                    items(records.filter { it.pattern != photo }, key = { it.id }) { record ->
                         val selectedPattern = record.id == pattern?.id
                         Box(Modifier.width(56.dp).border(if (selectedPattern) 3.dp else 1.dp,
                             if (selectedPattern) theme.strong else theme.line, RoundedCornerShape(if (modern) 10.dp else 2.dp))
                             .semantics { selected = selectedPattern }.padding(3.dp)) {
-                            TGGalleryTile(store, record, modern) { change(draft.copy(pattern = record.id)) }
+                            TGGalleryTile(store, record, modern) {
+                                if (photo) change(draft.copy(photo = record.id, intensity = record.dimming ?: record.intensity?.coerceIn(0, 100) ?: 0,
+                                    blur = record.blur, motion = record.motion))
+                                else change(draft.copy(pattern = record.id))
+                            }
                         }
                     }
                 }
-                TGComposeToggle(store.t("Colored silhouettes"), draft.intensity < 0, { on ->
+                if (photo) TGComposeToggle(store.t("Blur"), draft.blur, { change(draft.copy(blur = it)) }, modern)
+                else TGComposeToggle(store.t("Colored silhouettes"), draft.intensity < 0, { on ->
                     change(draft.copy(intensity = tgPatternSign(draft.intensity, on)))
                 }, modern)
-                TGWallpaperSlider(store.t("Intensity"), "${draft.intensity}%", draft.intensity.toFloat(), -100f..100f,
-                    steps = 19, modern) { change(draft.copy(intensity = it.toInt())) }
+                val intensity = draft.intensity.coerceIn(if (photo) 0 else -100, 100)
+                TGWallpaperSlider(store.t(if (photo) "Dimming" else "Intensity"), "$intensity%", intensity.toFloat(),
+                    if (photo) 0f..100f else -100f..100f, steps = 0, modern) {
+                    change(draft.copy(intensity = kotlin.math.round(it).toInt()))
+                }
+                TGComposeToggle(store.t("Motion"), draft.motion, { change(draft.copy(motion = it)) }, modern)
             }
-            if (options.size == 2 || options.size > 2 && draft.pattern.isNotEmpty())
+            if (!photo && (options.size == 2 || options.size > 2 && draft.pattern.isNotEmpty()))
                 TGWallpaperSlider(store.t("Rotation"), "${draft.rotation}°", draft.rotation.toFloat(),
-                0f..315f, steps = 6, modern) { change(draft.copy(rotation = it.toInt())) }
+                0f..315f, steps = 6, modern) { change(draft.copy(rotation = kotlin.math.round(it / 45f).toInt() * 45)) }
         } else if (tab == 1) {
             val labels = listOf(store.t("Accent color"), store.t("Color de burbujas enviadas") + " · " + store.t("Accent"))
             HorizontalPager(pager, Modifier.fillMaxWidth()) { page ->
@@ -367,6 +389,10 @@ private fun ColumnScope.TGThemeEditor(
             TGComposeToggle(store.t("Animated"), draft.animated && options.size > 1, {
                 change(draft.copy(animated = it))
             }, modern, enabled = options.size > 1)
+        }
+        if (tab == 0 && draft.photo.isNotEmpty()) {
+            LaunchedEffect(Unit) { valid(true) }
+            return@controls
         }
         if (tab != 1) {
             Text(store.t("Colors"), style = theme.small(0.88f, theme.secondary))
@@ -392,6 +418,15 @@ private fun ColumnScope.TGThemeEditor(
             TGColourSpectrum(options[index], Color.Gray, modern, store.t("Color") + " ${index + 1}",
                 brightnessLabel = store.t("Brightness"), clearLabel = store.t("Delete"), onValid = valid) { value ->
                 replace(options.toMutableList().also { it[index] = value })
+            }
+        }
+        if (tab == 1 && index == 0) {
+            TGLocalPalette(store, modern, "Color / gradient", draft.accentColors, listOf(draft.accent, draft.outbox)) { colors ->
+                change(draft.copy(accentColors = colors, accent = colors.firstOrNull() ?: draft.accent))
+            }
+        } else if (tab == 2) {
+            TGLocalPalette(store, modern, "Color de burbujas recibidas", draft.incomingColors, listOf(draft.incoming)) { colors ->
+                change(draft.copy(incomingColors = colors))
             }
         }
     }
@@ -434,9 +469,10 @@ private fun ThemePreview(
     val colors = remember(draft.colors) { draft.colors.map(TGTheme::hex) }
     val incoming = TGTheme.hex(draft.incoming)
     val outgoing = remember(draft.outgoing) { draft.outgoing.map(TGTheme::hex) }
-    val incomingInk = remember(incoming) { TGTheme.gradientInk(listOf(incoming)) }
+    val incomingStops = remember(incoming, draft.incomingColors) { draft.incomingColors.map(TGTheme::hex).ifEmpty { listOf(incoming) } }
+    val incomingInk = remember(incomingStops) { TGTheme.gradientInk(incomingStops) }
     val outgoingInk = remember(outgoing) { TGTheme.gradientInk(outgoing) }
-    val accent = TGTheme.hex(draft.accent).takeIf { it.readableOver(incoming) } ?: incomingInk
+    val accent = TGTheme.hex(draft.accent).takeIf { shade -> incomingStops.all { shade.readableOver(it) } } ?: incomingInk
     val outbox = TGTheme.hex(draft.outbox).takeIf { outgoing.all { fill -> it.readableOver(fill) } } ?: outgoingInk
     val phase = if (draft.animated && outgoing.size > 1 && showMotion && !theme.reduceMotion) {
         rememberInfiniteTransition(label = "bubble").animateFloat(0f, 1f,
@@ -453,11 +489,24 @@ private fun ThemePreview(
     }) {
         // Measure the two sample messages first. A full-size drawing must not consume the controls' height.
         if (pattern != null) key(pattern.id) {
-            Box(Modifier.matchParentSize()) { TGThemePattern(store, pattern.id, draft.intensity, colors, draft.rotation) }
+            Box(Modifier.matchParentSize()) {
+                if (pattern.pattern) TGThemePattern(store, pattern.id, draft.intensity, colors, draft.rotation)
+                else {
+                    val file by produceState<String?>(null, pattern.id, draft.intensity, draft.blur) {
+                        kotlinx.coroutines.delay(275)
+                        value = store.wallpapers.themePhoto(pattern.id, draft.intensity, draft.blur).orEmpty()
+                    }
+                    if (file == null) TGSpinner(theme.strong)
+                    else if (file.isNullOrEmpty()) Text(store.t("No backgrounds available"), style = theme.small(0.8f, theme.danger))
+                    else TGWallpaperPicture(store.wallpaperUrl(file.orEmpty(), preview = true), false, draft.motion, Modifier.fillMaxSize())
+                }
+            }
         }
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.clip(shape).background(incoming).padding(horizontal = 12.dp, vertical = 7.dp),
+            Row(Modifier.clip(shape).tgPalette(draft.incomingColors, incoming).padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically) {
+                if (draft.accentColors.isNotEmpty()) Box(Modifier.padding(end = 5.dp).size(12.dp).clip(CircleShape)
+                    .tgPalette(draft.accentColors, accent))
                 Text("TeleGraph", style = theme.small(0.88f, accent, bold = true))
                 Text(" · " + store.t("Mensaje"), style = theme.small(0.88f, incomingInk))
             }

@@ -87,6 +87,9 @@ public final class TGContacts: ObservableObject {
     /// Sorted by name, as the core lists them; nil until they arrive.
     @Published public private(set) var items: [TGContact]? { didSet { shown = nil } }
     @Published public private(set) var failed: String?
+    @Published private(set) var birthdays: [TGUpcomingBirthday] = []
+    private var birthdayCheck: Date?
+    private var birthdayToken: UUID?
     @Published public var query = "" { didSet { if query != oldValue { shown = nil } } }
     /// The contacts chosen for a group or a card; an empty set while «Nuevo grupo» waits for them.
     @Published public private(set) var selection: Set<Int64>?
@@ -118,6 +121,9 @@ public final class TGContacts: ObservableObject {
         guard owner != store.account || ownerRevision != store.revision else { return }
         items = nil
         failed = nil
+        birthdays = []
+        birthdayToken = nil
+        birthdayCheck = nil
         // 5.1: the same account going on (its saved chats, then ready) keeps a form being filled in: «Nuevo grupo»
         // opened during a start from the saved chats closed on its own, with what was typed, when the account was ready.
         let sameAccount = owner != nil && owner == store.account && !store.locked
@@ -142,6 +148,24 @@ public final class TGContacts: ObservableObject {
         guard live(account, revision), !Task.isCancelled else { return }
         store.toast = store.failureText(error) ?? store.toast
         TGHaptics.error()
+    }
+
+    /// Birthdays have a much longer update interval than the contacts list.
+    /// A failed optional fetch never hides contacts or blocks their navigation.
+    func loadBirthdays() async {
+        follow()
+        guard let account = store.account, !store.locked, birthdayToken == nil else { return }
+        if let checked = birthdayCheck, Date().timeIntervalSince(checked) < 6 * 3600,
+           Calendar.current.isDateInToday(checked) { return }
+        let token = UUID(), revision = store.revision
+        birthdayToken = token
+        defer { if token == birthdayToken { birthdayToken = nil } }
+        guard let rows = try? await store.client.bound(to: account).birthdays(account: .string(account)).array,
+              live(account, revision), token == birthdayToken, !Task.isCancelled else { return }
+        var seen = Set<Int64>()
+        let records = rows.compactMap(TGUpcomingBirthday.init).filter { seen.insert($0.id).inserted }
+        birthdays = [0, 1, -1].flatMap { day in records.filter { $0.when == day } }
+        birthdayCheck = Date()
     }
 
     public func load() async {
@@ -277,24 +301,39 @@ public final class TGContacts: ObservableObject {
 // MARK: navigation
 
 /// 5.0: the closure in a box that compares equal: the homes make a new closure on every redraw, and a closure
-/// never compares equal, so every screen that reads it was redrawn with them. All of them call the same router.
+/// never compares equal, so every screen that reads it was redrawn with them. The router is the same
+/// in both columns, but the list replaces the detail stack and the detail column pushes onto it.
 @available(iOS 17.0, *)
 private struct TGNavigation: Equatable {
+    let owner: ObjectIdentifier?
+    let detail: Bool
     let go: (TGRoute) -> Void
-    static func == (lhs: TGNavigation, rhs: TGNavigation) -> Bool { true }
+
+    static func == (lhs: TGNavigation, rhs: TGNavigation) -> Bool {
+        lhs.owner == rhs.owner && lhs.detail == rhs.detail
+    }
 }
 
 @available(iOS 17.0, *)
 private struct TGNavigateKey: EnvironmentKey {
-    static var defaultValue: TGNavigation { TGNavigation { _ in } }
+    static var defaultValue: TGNavigation { TGNavigation(owner: nil, detail: false) { _ in } }
 }
 
 @available(iOS 17.0, *)
 extension EnvironmentValues {
-    /// Pushes a screen onto the home's stack (set by both homes).
-    var tgNavigate: (TGRoute) -> Void {
-        get { self[TGNavigateKey.self].go }
-        set { self[TGNavigateKey.self] = TGNavigation(go: newValue) }
+    fileprivate var tgNavigation: TGNavigation {
+        get { self[TGNavigateKey.self] }
+        set { self[TGNavigateKey.self] = newValue }
+    }
+    var tgNavigate: (TGRoute) -> Void { tgNavigation.go }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    @MainActor func tgNavigation(_ router: TGHomeRouter, detail: Bool = false) -> some View {
+        environment(\.tgNavigation, TGNavigation(owner: ObjectIdentifier(router), detail: detail) {
+            router.go($0, fromMain: detail)
+        })
     }
 }
 
@@ -350,6 +389,8 @@ struct TGContactsScreen: View {
         // 5.1: once for the screen, so another account (or a lock) emptied the contacts and an answer still on its
         // way was dropped, leaving «Cargando...» for good. Now asked again for each account and session.
         .task(id: TGContacts.session(store)) { await contacts.load() }
+        .task(id: TGContacts.session(store)) { await contacts.loadBirthdays() }
+        .tgOnScenePhase(initial: false) { if $0 == .active { Task { await contacts.loadBirthdays() } } }
         .confirmationDialog(question?.text ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
                             titleVisibility: .visible, presenting: question) { asked in
             Button(store.t("Confirm")) { Task { await asked.action() } }
@@ -480,6 +521,11 @@ struct TGContactsScreen: View {
                     .frame(minHeight: 120)
                     .contactRow()
             }
+            if contacts.selection == nil && contacts.query.isEmpty && !contacts.birthdays.isEmpty {
+                TGBirthdays(store: store, birthdays: contacts.birthdays)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             ForEach(rows) { contact in row(contact) }
         }
         .listStyle(.plain)
@@ -579,6 +625,11 @@ struct TGModernContactsScreen: View {
                 }
                 .listRowBackground(Color.clear)
             }
+            if contacts.selection == nil && contacts.query.isEmpty && !contacts.birthdays.isEmpty {
+                TGBirthdays(store: store, birthdays: contacts.birthdays)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             ForEach(rows) { contact in row(contact) }
         }
         .listStyle(.plain)
@@ -598,6 +649,8 @@ struct TGModernContactsScreen: View {
         .refreshable { await contacts.load() }
         // 5.1: asked again for each account and session (see TGContactsScreen).
         .task(id: TGContacts.session(store)) { await contacts.load() }
+        .task(id: TGContacts.session(store)) { await contacts.loadBirthdays() }
+        .tgOnScenePhase(initial: false) { if $0 == .active { Task { await contacts.loadBirthdays() } } }
         .confirmationDialog(question?.text ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
                             titleVisibility: .visible, presenting: question) { asked in
             Button(store.t("Confirm")) { Task { await asked.action() } }

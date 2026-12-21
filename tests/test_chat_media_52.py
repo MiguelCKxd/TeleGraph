@@ -27,8 +27,9 @@ class Editing(TestCase):
 
     def test_telegram_limit_and_exceptions(self):
         item = message(raw_text='abc')
-        self.assertEqual(chat_media.edit_policy(self.backend, item, 4)['edit_text'], 'abc')
-        expired = NOW.timestamp() + 101
+        # Collection and execution can be minutes apart on CI or after sleep.
+        expired = int(NOW.timestamp()) + 100
+        self.assertEqual(chat_media.edit_policy(self.backend, item, 4, now=expired - 1)['edit_text'], 'abc')
         self.assertIsNone(chat_media.edit_policy(self.backend, item, 4, now=expired)['edit_text'])
         self.assertEqual(chat_media.edit_policy(self.backend, item, 1, now=expired)['edit_text'], 'abc')
         broadcast = t.Channel(5, 'Channel', t.ChatPhotoEmpty(), NOW, broadcast=True, creator=True)

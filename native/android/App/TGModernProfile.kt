@@ -94,6 +94,7 @@ private fun sharedIcon(kind: String): ImageVector = when (kind) {
     "links" -> TGModernIcons.Link
     "gifs" -> TGModernIcons.Gif
     "polls" -> TGModernIcons.Poll
+    "saved" -> TGModernIcons.Bookmark
     else -> TGModernIcons.Photos
 }
 
@@ -158,6 +159,15 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
                                 TGProfileActions(store, model, profile, tools, true, !fromChat && !chat.isSelf,
                                     message = { open(TGModernRoute.Chat(chat)) }, settings = { open(TGModernRoute.Settings(it)) },
                                     manage = { selected = "settings" }) {
+                                    if (chat.kind != "secret") ProfileButton(store, "Story albums", true) {
+                                        store.openPanel(if (chat.isSelf) "stories" else "albums", if (chat.isSelf) 0L else chat.id)
+                                    }
+                                    chat.managementItems().forEach { (page, label) ->
+                                        ProfileButton(store, label, true) { store.openManagement(chat, page) }
+                                    }
+                                    if (profile.manage?.canViewStats == true) ProfileButton(store, "Statistics", true) {
+                                        store.openPanel("stats", chat.id)
+                                    }
                                     ProfileButton(store, if (chat.muted) "Activar sonido" else "Silenciar", true) {
                                         if (chat.muted) scope.launch { store.chats.mute(chat, false) } else muting = true
                                     }
@@ -171,7 +181,7 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
                                 if (currentIndex >= 0) ScrollableTabRow(currentIndex, edgePadding = 0.dp,
                                     containerColor = theme.panel, contentColor = theme.strong) {
                                     sections.forEach { (key, label) -> Tab(section == key, {
-                                        if (TGSharedModel.KINDS.any { it.first == key }) open(TGModernRoute.Shared(chat, key)) else selected = key
+                                        if (TGSharedModel.KINDS.any { it.first == key }) open(TGModernRoute.Shared(chat, key, TGSharedModel.tabs(sections))) else selected = key
                                     }, text = { Text(store.t(label)) }) }
                                 }
                             }
@@ -449,7 +459,7 @@ private fun TGModernMuteSheet(store: TGStore, chat: TGChat, name: String, onDism
  *  thumbnails a row as Telegram's, or a list of files, songs and links. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, close: () -> Unit) {
+internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, tabs: List<Pair<String, String>>, close: () -> Unit) {
     val theme = LocalTGTheme.current
     val model = remember(chat.id) { TGSharedModel(store, chat.id, kind) }
     val scope = rememberCoroutineScope()
@@ -458,7 +468,7 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, cl
     val name = if (chat.isSelf) store.t("Saved Messages") else chat.name
     LaunchedEffect(model) { if (model.items == null) model.select(model.kind) }
     viewer?.let { request -> TGViewer(store, request, modern = true) { viewer = null } }
-    val selected = TGSharedModel.KINDS.indexOfFirst { (it.first == model.kind) || (it.first == "photos" && model.visual) }.coerceAtLeast(0)
+    val selected = tabs.indexOfFirst { (it.first == model.kind) || (it.first == "photos" && model.visual) }.coerceAtLeast(0)
     TGModernMaterial {
         Column(Modifier.fillMaxSize().background(theme.background)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
@@ -469,6 +479,9 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, cl
                     Text(if (chat.isSelf) store.t("Saved Messages") else chat.name, style = theme.style(TGTextStyle.CAPTION, color = theme.secondary),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (chat.kind != "secret") IconButton({ store.openPanel("calendar", chat.id) }) {
+                    Icon(TGModernIcons.Calendar, store.t("Media calendar"), tint = theme.controlStrong)
+                }
             }
             ScrollableTabRow(selected, containerColor = theme.fill(theme.bar), contentColor = theme.strong, edgePadding = 8.dp,
                 indicator = { positions ->
@@ -476,7 +489,7 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, cl
                         width = 36.dp, color = theme.strong)
                 },
                 divider = { Box(Modifier.fillMaxWidth().height(0.5.dp).background(theme.line)) }) {
-                TGSharedModel.KINDS.forEachIndexed { index, (kind, label) ->
+                tabs.forEachIndexed { index, (kind, label) ->
                     val on = index == selected
                     Tab(on, {
                         if (!on) {
@@ -505,6 +518,7 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, cl
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val items = model.items
                 when {
+                    model.kind == "saved" -> TGSavedProfileHistory(store, chat.id, modern = true)
                     items == null -> CircularProgressIndicator(color = theme.muted, modifier = Modifier.align(Alignment.Center).size(36.dp))
                     items.isEmpty() && model.failed -> TextButton({ scope.launch { model.select(model.kind) } }, Modifier.align(Alignment.Center)) {
                         Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))

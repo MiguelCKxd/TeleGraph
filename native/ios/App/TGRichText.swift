@@ -663,6 +663,20 @@ struct TGRichTextView: View {
 
 /// What the composer's words look like while they have formatting (iOS's field draws plain text).
 @available(iOS 17.0, *)
+struct TGDraftNotice: View {
+    let store: TGStore
+
+    var body: some View {
+        Label(store.t("Unsupported draft. Changes stay on this device."), systemImage: "icloud.slash")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("draft.localOnly")
+    }
+}
+
+@available(iOS 17.0, *)
 struct TGComposerPreview: View {
     @ObservedObject var store: TGStore
     @ObservedObject var conversation: TGConversation
@@ -670,6 +684,7 @@ struct TGComposerPreview: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
+        if conversation.unsupportedDraft && conversation.editing == nil { TGDraftNotice(store: store) }
         if !conversation.composerFormats.isEmpty, !store.asciiText {
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "textformat").font(.caption).foregroundStyle(theme.muted).accessibilityHidden(true)
@@ -1094,6 +1109,7 @@ struct TGReplyPreview: View {
     let store: TGStore
     let chat: TGChat
     let original: TGMessage?
+    @Environment(\.tgNavigate) private var navigate
     let reply: TGMessage
     let modern: Bool
     let fallback: Color
@@ -1102,6 +1118,7 @@ struct TGReplyPreview: View {
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
+        let original = reply.quotePeer.map { $0 == chat.id } == false ? nil : self.original
         let source = original?.authorStyle(in: chat) ?? TGPeerStyle()
         let style = store.peerPalette.apply(source.isEmpty ? reply.replyStyle : source)
         let name = original?.who(store, chat) ?? reply.replySender ?? "↩"
@@ -1113,7 +1130,7 @@ struct TGReplyPreview: View {
                     Text(name).font(theme.font(.footnote, bold: true)).foregroundStyle(accent).tgReadableLines()
                     if let original {
                         TGInlineLabel(store: store, text: reply.replyQuote ?? original.quote(store),
-                                      emoji: reply.replyQuote == nil ? original.emoji : [])
+                                      emoji: quotedEmoji(original))
                             .font(theme.font(.footnote)).foregroundStyle(textColor).tgReadableLines()
                     } else if let line = reply.replyLine(store) {
                         // 5.1: an original that is not loaded still says what it was.
@@ -1124,15 +1141,37 @@ struct TGReplyPreview: View {
                 // 5.1: the words it quoted (Telegram's quote reply) first; an original that is not loaded still
                 // says what it was.
                 let line = reply.replyQuote ?? original?.quote(store) ?? reply.replyLine(store)
-                TGInlineLabel(store: store, text: line ?? "", emoji: reply.replyQuote == nil ? original?.emoji ?? [] : [],
+                TGInlineLabel(store: store, text: line ?? "", emoji: original.map(quotedEmoji) ?? [],
                               prefix: Text(name + (line == nil ? "" : ": ")).foregroundColor(accent))
                     .font(theme.ems(0.82)).foregroundStyle(textColor).tgReadableLines()
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { jump?() }
+        .onTapGesture {
+            if let peer = reply.quotePeer, peer != 0, peer != chat.id, let message = reply.replyTo, message > 0 {
+                guard !store.locked, let owner = store.account else { return }
+                let target = store.chats.chat(peer) ?? TGChat(id: peer, name: reply.replySender ?? "")
+                navigate(.chat(target))
+                Task {
+                    guard !store.locked, store.account == owner else { return }
+                    await store.conversation.jumpWhenOpen(peer, message)
+                }
+            } else { jump?() }
+        }
         .accessibilityAddTraits(jump == nil ? [] : .isButton)
         .accessibilityHint(store.t("Go to message"))
+    }
+
+    private func quotedEmoji(_ original: TGMessage) -> [TGDraftEmoji] {
+        guard let quote = reply.replyQuote else { return original.emoji }
+        guard let offset = reply.quoteOffset, offset >= 0, offset <= original.body.utf16.count,
+              quote.utf16.count <= original.body.utf16.count - offset else { return [] }
+        let range = NSRange(location: offset, length: quote.utf16.count)
+        guard (original.body as NSString).substring(with: range) == quote else { return [] }
+        return original.emoji.compactMap { item in
+            guard item.at >= offset, item.at <= NSMaxRange(range) - item.alt.utf16.count else { return nil }
+            return TGDraftEmoji(id: item.id, alt: item.alt, at: item.at - offset)
+        }
     }
 }
 
@@ -1200,7 +1239,7 @@ struct TGLinkPreviewCard: View {
         let url = store.client.resource("/media", ["peer": String(chat.id), "id": String(message.id), "thumb": "1"])
         // 5.1 (C3-M17): a square picture beside the words, small, as Telegram's; a wide one under them, in a box of
         // its own proportions from the start (the core's size), so nothing resizes when it comes.
-        let side = pictured && page.sideThumbnail
+        let side = pictured && (message.previewSize == "small" || (message.previewSize != "large" && page.sideThumbnail))
         TGPeerBlock(store: store, style: author, fallback: custom ? theme.strong : fallback, modern: modern, panel: custom) { accent in
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .top, spacing: 8) {

@@ -127,7 +127,11 @@ precondition(TGStickerEmoji.clean("x19 😂👩🏽‍🚀🇪🇸1️⃣❤️�
             self.assertIn('TGStickerRequest(store: store, chat: chat, message: message)', commands)
             self.assertIn('TGPhotoEditor(store: store, sticker: request)', chat)
             self.assertIn('"Create sticker"', commands)
-            self.assertIn('covered: profile || viewer != nil || stickerPhoto != nil', chat)
+            if name == 'TGModernChatView.swift':
+                self.assertIn('profile || profileIDs?.contains(seed.id) == true', chat)
+                self.assertIn('covered: showingProfile || viewer != nil || stickerPhoto != nil', chat)
+            else:
+                self.assertIn('covered: profile || viewer != nil || stickerPhoto != nil', chat)
         self.assertIn('photo.kind == "image", chat.forwards([photo])', STICKER)
         self.assertIn('TGAlbumTile.pressed', STICKER)
         self.assertIn('store.client.bound(to: account).resource("/media"', STICKER)

@@ -13,7 +13,7 @@ enum TGRoute: Hashable {
     case chat(TGChat)
     case archive
     /// A chat's profile, straight from the list (the swipe action «Profile»), a contact or a search.
-    case profile(TGChat)
+    case profile(TGChat, fromChat: Bool = false)
     /// The contacts (phase 3b).
     case contacts
     /// A forum's topic (phase 3e); a forum itself is a `.chat` that shows its topics.
@@ -38,7 +38,7 @@ enum TGRoute: Hashable {
         switch self {
         case .chat(let chat): "chat|\(chat.id)"
         case .archive: "archive"
-        case .profile(let chat): "profile|\(chat.id)"
+        case .profile(let chat, _): "profile|\(chat.id)"
         case .contacts: "contacts"
         case .topic(let chat, let topic): "topic|\(chat.id)|\(topic.id)"
         case .comments(let chat, let post): "comments|\(chat.id)|\(post)"
@@ -160,7 +160,7 @@ struct TGHomeView: View {
             case .archive:
                 TGChatListView(store: store, chats: chats, archive: true, path: router.listPath, searchFocused: .constant(false),
                                compose: { composing = true })
-            case .profile(let chat): TGProfileScreen(store: store, chats: chats, seed: chat)
+            case .profile(let chat, let fromChat): TGProfileScreen(store: store, chats: chats, seed: chat, fromChat: fromChat)
             case .contacts: TGContactsScreen(store: store, chats: chats)
             case .settings(let tab): TGSettingsScreen(store: store, tab: tab)
             case .devices: TGDevicesScreen(store: store, modern: false)
@@ -188,7 +188,7 @@ struct TGHomeView: View {
         // 4.2: the QR code screen; a person «Scan QR code» finds opens their card.
         .modifier(TGQRPresenter(store: store, modern: false) { chat in router.go(.profile(chat)) })
         // The floating windows push on the list's stack (the stacks set their own inside).
-        .environment(\.tgNavigate) { route in router.go(route) }
+        .tgNavigation(router)
         // Phase 3w: a tapped notice opens its chat in place of what was on screen (app.js openChat).
         .onReceive(store.notices.$opening) { chat in
             guard let chat else { return }
@@ -327,12 +327,12 @@ struct TGChatListView: View {
     @State private var editingFolders = false
     @State private var foldersHeld = false
     private var scope: String { archive ? "archived" : "chats" }
-    private var showingHistory: Bool { focused && query.isEmpty }
+    private var showingHistory: Bool { (focused || searchFocused) && query.isEmpty && (archive || !chats.globalFilter.active) }
     private var query: String { archive ? archiveQuery : chats.query }
     /// 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is searched or chosen.
     private var showsArchiveRow: Bool {
         !archive && chats.folder == nil && chats.archiveSummary.shown && theme.presentation.archiveRow && chats.selection.isEmpty
-            && query.trimmingCharacters(in: .whitespaces).isEmpty
+            && !searching
     }
     private func search(_ text: String) {
         if archive { archiveQuery = text } else { chats.search(text) }
@@ -344,12 +344,13 @@ struct TGChatListView: View {
     /// Where a sheet's choice leads once the sheet has gone.
     @State private var pending: TGRoute?
     @FocusState private var focused: Bool
+    @FocusState private var activeField: Bool
     @Namespace private var tabs
 
     /// 4.3 (punto 18): the open shared folder's chats you are not in.
     @StateObject private var unjoined = TGFolderUnjoinedModel()
-    private var rows: [TGChat] { chats.rows(archive: archive, search: query) }
-    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var rows: [TGChat] { !archive && chats.globalFilter.active ? [] : chats.rows(archive: archive, search: query) }
+    private var searching: Bool { (!archive && chats.globalFilter.active) || !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         ZStack {
@@ -362,6 +363,13 @@ struct TGChatListView: View {
                     TGChatSelectionBar(store: store, chats: chats, visible: rows, modern: false)
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .zIndex(2)
+                }
+                // A pinned List header can resign first responder as its rows
+                // change. Host the active search independently of those rows.
+                if searchFocused {
+                    searchBox
+                        .transition(.identity)
+                        .task { activeField = true }
                 }
                 list
                     .background(alignment: .top) { if showPins { TGPinUnderlay(edge: pinEdge.start) } }
@@ -420,8 +428,16 @@ struct TGChatListView: View {
             }
         }
         .onChange(of: focused) { _, value in
-            searchFocused = value
-            if value { searchRevision = store.revision } else { remember(); searchRevision = nil }
+            // The pinned section may briefly resign its field when the folders
+            // retract or the filter sheet opens. Keep the search session until
+            // Cancel so a media-only query also works with the keyboard hidden.
+            if value {
+                searchFocused = true
+                searchRevision = store.revision
+            } else if archive || !searchFocused {
+                remember()
+                searchRevision = nil
+            }
         }
         // On an iPad the menu is a popover on its row (see `row`); here, the iPhone's sheet.
         .sheet(item: Binding(get: { popovers ? nil : menu }, set: { menu = $0 }), onDismiss: go) { request in
@@ -469,7 +485,11 @@ struct TGChatListView: View {
         remember()
         if item.message != 0 {
             let conversation = store.conversation
-            Task { await conversation.jumpWhenOpen(item.peer, item.message) }
+            Task { await conversation.jumpWhenOpen(item.peer, item.message, topicID: item.topicID) }
+        }
+        if let root = item.topicID {
+            path.append(.topic(chat, TGForumTopic(id: root, title: chat.name)))
+            return
         }
         path.append(.chat(chat))
     }
@@ -502,7 +522,7 @@ struct TGChatListView: View {
     }
 
     /// 5.1: a search under way: the field focused or something typed in it.
-    private var searchActive: Bool { focused || searching }
+    private var searchActive: Bool { focused || searchFocused || searching }
     private var showPins: Bool { store.listOptions.pinnedBackground && !searchActive }
 
     /// 5.1: what an empty list says: what is happening (loading, offline, a failed archive) or why it is empty.
@@ -515,7 +535,7 @@ struct TGChatListView: View {
     }
 
     /// Telegram is asked as well: it says what it found (or that it found nothing) below.
-    private var asksTelegram: Bool { !archive && chats.query.trimmingCharacters(in: .whitespaces).count >= 2 }
+    private var asksTelegram: Bool { !archive && chats.globalFilter.accepts(chats.query) }
 
     // MARK: bar and search
 
@@ -551,9 +571,14 @@ struct TGChatListView: View {
         HStack(spacing: theme.emLength(0.5)) {
             field
             // 5.1: as the system's search: a way to leave it that also puts the keyboard away.
-            if focused || searching {
+            if searchActive {
                 TGButton(store.t("Cancelar")) {
+                    remember()
+                    searchRevision = nil
+                    activeField = false
+                    searchFocused = false
                     search("")
+                    if !archive { chats.filterGlobal(TGGlobalFilter()) }
                     focused = false
                 }
                 .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -569,7 +594,7 @@ struct TGChatListView: View {
         HStack(spacing: 0) {
             TextField("", text: Binding(get: { query }, set: search),
                       prompt: TGPrompt(store.t("Buscar"), theme))
-                .focused($focused)
+                .focused(searchFocused ? $activeField : $focused)
                 .submitLabel(.search)
                 .onSubmit { remember() }
             if !query.isEmpty {
@@ -584,7 +609,7 @@ struct TGChatListView: View {
                 .accessibilityLabel(store.t("Cerrar"))
             }
         }
-        .tgField(focused: focused)
+        .tgField(focused: focused || activeField)
     }
 
     /// The folders (`.tabs`): the chosen one is framed in the text colour, and the frame slides to the
@@ -659,6 +684,12 @@ struct TGChatListView: View {
             Color.clear.frame(height: 0).plainRow(theme).id(TGListTop.id).accessibilityHidden(true)
                 .onAppear { topShown = true; syncHold() }
                 .onDisappear { topShown = false; syncHold() }
+            if !archive && searchActive {
+                TGGlobalFilters(chats: chats)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             if showingHistory {
                 TGChatSearchHistory(store: store, history: history, scope: scope, choose: { value in
                     search(value); remember(value)
@@ -668,7 +699,7 @@ struct TGChatListView: View {
             if rows.isEmpty && loading && !searching && !showingHistory {
                 // 5.1: rows shaped like chats from the first frame, not an empty screen.
                 TGChatListSkeleton(label: emptyText, modern: false).plainRow(theme)
-            } else if rows.isEmpty && !(searching && asksTelegram) && !(showingHistory && !history.isEmpty) {
+            } else if rows.isEmpty && (archive || !chats.globalFilter.active) && !(searching && asksTelegram) && !(showingHistory && !history.isEmpty) {
                 VStack(spacing: 0) {
                     TGEmpty(text: emptyText, busy: loading)
                     if archive && chats.archiveFailed {
@@ -706,7 +737,7 @@ struct TGChatListView: View {
                 }
             }
             .onMove(perform: mover)
-            if !archive && query.trimmingCharacters(in: .whitespaces).isEmpty {
+            if !archive && !searching {
                 TGFolderUnjoined(store: store, chats: chats, model: unjoined, modern: false) { path.append(.chat($0.chat)) }
             }
             if asksTelegram { globalResults }
@@ -714,7 +745,7 @@ struct TGChatListView: View {
             Color.clear.frame(height: 80).plainRow(theme)
         } header: {
             VStack(spacing: 0) {
-                searchBox
+                if !searchFocused { searchBox }
                 if !archive && !chats.folders.isEmpty && !searchActive {
                     folderTabs.transition(.move(edge: .top).combined(with: .opacity))
                 }
@@ -909,6 +940,7 @@ struct TGChatListView: View {
             // 5.1: the answer for the last words stays, dimmed, until the new one comes.
             .opacity(chats.searching ? 0.45 : 1)
             .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.2), value: chats.searching)
+            TGGlobalNext(chats: chats, page: found).plainRow(theme)
         } else {
             TGEmpty(text: "", busy: true).plainRow(theme)
         }
@@ -1079,6 +1111,7 @@ struct TGChatRow: View {
                                 .accessibilityHidden(true)
                         }
                         // 5.1: unread reactions and @-mentions before the counter, as in Telegram.
+                        if look.listBadges, chat.pollVotes > 0 { TGPollBadge(store: store, count: chat.pollVotes) }
                         if look.listBadges, chat.reactions > 0 {
                             Text("♥").font(theme.ems(0.85, bold: true)).foregroundStyle(theme.background)
                                 .padding(.horizontal, theme.emLength(0.4))
