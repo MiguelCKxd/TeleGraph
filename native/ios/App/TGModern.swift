@@ -623,6 +623,9 @@ struct TGModernChatListView: View {
     /// 5.1: the times change at midnight (or with the clock or the time zone) without waiting for news.
     @State private var clockTick = 0
     @StateObject private var peek = TGPeekPresentation()
+    @AppStorage(TGChatListMenuStyle.preference) private var chatListMenu: TGChatListMenuStyle = .telegraph
+    @State private var systemMenu: (chat: Int64, token: UUID, revision: Int)?
+    @State private var menuFallback: TGChat?
     /// A direct swipe on «Silenciar» still uses its single-purpose system menu.
     @State private var muteMenu: (chat: Int64, token: UUID)?
     /// Phase 3j: «Clear history», «Leave» or «Delete chat», asked before it happens.
@@ -886,7 +889,8 @@ struct TGModernChatListView: View {
                                   openChat: { push(.chat($0)) }).id(store.revision)
             }
         }
-        .onChange(of: store.revision) { storyPicker = false }
+        .onChange(of: store.revision) { storyPicker = false; systemMenu = nil; menuFallback = nil }
+        .onChange(of: chatListMenu) { systemMenu = nil; menuFallback = nil }
         .task(id: showingHistory ? store.revision : nil) { await history.load(store, scope: scope, active: showingHistory) }
         .task { if archive { await chats.loadArchived() } }
         // 5.1: the archive is only forgotten when it leaves the path. Opening one of its chats covers it, and
@@ -910,6 +914,11 @@ struct TGModernChatListView: View {
             TGChatPeekOverlay(store: store, chats: chats, presentation: peek, target: target) { chat in
                 menu(chat, nested: true)
             }
+        }
+        .confirmationDialog(menuFallback?.name ?? "",
+                            isPresented: Binding(get: { menuFallback != nil }, set: { if !$0 { menuFallback = nil } }),
+                            titleVisibility: .visible, presenting: menuFallback) { chat in
+            menu(chat)
         }
         // Only where the row's own menu cannot open (before iOS 17.4).
         .confirmationDialog(muting.map { store.t("Silenciar") + ": " + $0.name } ?? "",
@@ -986,6 +995,21 @@ struct TGModernChatListView: View {
 
     // MARK: rows
 
+    /// Only one long-press recognizer should own the row. Both presentations
+    /// use the same commands and the same read-only transcript.
+    @ViewBuilder
+    private func chatMenuRow<Content: View>(_ content: Content, chat: TGChat) -> some View {
+        if chatListMenu == .system {
+            content.contextMenu {
+                if !editingList { TGDeferred { menu(chat, nested: true) } }
+            } preview: {
+                TGReadOnlyChatPeek(store: store, chat: chat)
+            }
+        } else {
+            content.modifier(TGPeekGesture { if !editingList { peek.show(chat, in: store) } })
+        }
+    }
+
     /// A fallback avatar contains text too, so UIKit's first-text heuristic chose its initials.
     /// Always measure the avatar column, including the space for selection if it is active.
     private var separatorStart: CGFloat {
@@ -1004,7 +1028,7 @@ struct TGModernChatListView: View {
         let pinned = showPins && chat.pinned
         let fill = pinned ? theme.pinnedFill : rowFill
         let insets = EdgeInsets(top: room, leading: 16, bottom: room, trailing: 14)
-        return Button {
+        let button = Button {
             guard !peek.blocking else { return }
             if editingList || !chats.selection.isEmpty { chats.toggleSelection(chat.id) }
             else if path.isEmpty || archive && path.count == 1 { remember(); opened = chat.id; path.append(.chat(chat)) }
@@ -1022,7 +1046,7 @@ struct TGModernChatListView: View {
             }
         }
         .contentShape(Rectangle())
-        .modifier(TGPeekGesture { if !editingList { peek.show(chat, in: store) } })
+        return chatMenuRow(button, chat: chat)
         .padding(.trailing, chat.botHasMainApp && !editing.isEditing && chats.selection.isEmpty ? 80 : 0)
         .overlay(alignment: .leading) {
             if !archive && theme.presentation.listAvatars && !editingList && chats.selection.isEmpty {
@@ -1044,6 +1068,23 @@ struct TGModernChatListView: View {
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+            } else if let systemMenu, systemMenu.chat == chat.id, systemMenu.revision == store.revision,
+                      chatListMenu == .system {
+                Menu {
+                    menu(chat, nested: true)
+                } label: {
+                    TGMenuOpener(token: systemMenu.token) {
+                        guard self.systemMenu?.token == systemMenu.token,
+                              systemMenu.revision == store.revision, !store.locked else { return }
+                        menuFallback = chat
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .onDisappear {
+                    if self.systemMenu?.token == systemMenu.token { self.systemMenu = nil }
+                }
             }
         }
         .accessibilityAddTraits(chats.selection.contains(chat.id) ? .isSelected : [])
@@ -1087,6 +1128,7 @@ struct TGModernChatListView: View {
             case "mute":
                 Button {
                     TGHaptics.tap()
+                    systemMenu = nil
                     if chat.muted { Task { await chats.mute(chat, false) } } else { muteMenu = (chat.id, UUID()) }
                 } label: {
                     Label(store.t(chat.muted ? "Activar sonido" : "Silenciar"), systemImage: chat.muted ? "bell.fill" : "bell.slash.fill")
@@ -1103,10 +1145,20 @@ struct TGModernChatListView: View {
                 }
                 .tint(theme.strong)
             default:  // menu; folders: the chat's actions have «Add to folder», as in Clásico
-                Button { peek.show(chat, in: store) } label: {
-                    Label(store.t("Menú del chat"), systemImage: "ellipsis.circle.fill")
+                if chatListMenu == .system {
+                    Button {
+                        muteMenu = nil
+                        systemMenu = (chat.id, UUID(), store.revision)
+                    } label: {
+                        Label(store.t("Menú del chat"), systemImage: "ellipsis.circle.fill")
+                    }
+                    .tint(theme.selected)
+                } else {
+                    Button { peek.show(chat, in: store) } label: {
+                        Label(store.t("Menú del chat"), systemImage: "ellipsis.circle.fill")
+                    }
+                    .tint(theme.selected)
                 }
-                .tint(theme.selected)
             }
         }
     }

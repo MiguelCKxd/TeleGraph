@@ -191,6 +191,166 @@ extension TGStore {
     }
 }
 
+/// The field is shared by the transcript, including the long-press preview. The
+/// image is prepared by the local core, never fetched by an individual row.
+@available(iOS 17.0, *)
+private struct TGIncomingField: Sendable {
+    let image: UIImage?
+    let dim: Color
+    let vector: Bool
+    let tilt: TGTilt?
+    let space: Namespace.ID
+    let viewport: CGRect
+}
+
+@available(iOS 17.0, *)
+private extension EnvironmentValues {
+    @Entry var tgIncomingField: TGIncomingField?
+    @Entry var tgSharedTilt: TGTilt?
+}
+
+@available(iOS 17.0, *)
+private struct TGIncomingSurface: ViewModifier {
+    @ObservedObject var wallpapers: TGWallpapers
+    let peer: Int64
+    let visible: Bool
+    let extend: Bool
+    var sample: String?
+    var sampleEnabled: Bool?
+    @Environment(\.tgTheme) private var theme
+    @Namespace private var space
+    @State private var tilt = TGTilt()
+    @State private var viewport: CGRect = .zero
+    @State private var loaded: (key: NSString, image: UIImage)?
+
+    private var store: TGStore { wallpapers.store }
+
+    func body(content: Content) -> some View {
+        let active = visible && !store.locked && store.account != nil && theme.bubbles
+            && (sampleEnabled ?? wallpapers.look.adapts(peer, dark: theme.dark))
+        let backdrop = sample.map { TGChatBackdrop.wallpaper(file: $0, motion: false) } ?? wallpapers.backdrop(peer)
+        let url = active ? resource(backdrop) : nil
+        let coordinate = space
+        let moving = !theme.reduceMotion && backdrop.moves
+        content
+            .environment(\.tgSharedTilt, moving ? tilt : nil)
+            .environment(\.tgIncomingField, active ? field(url, backdrop, moving: moving) : nil)
+            .background {
+                if active, url != nil {
+                    Color.clear
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(coordinate)) } action: { viewport = $0 }
+                        .ignoresSafeArea(edges: extend ? .all : [])
+                        .allowsHitTesting(false)
+                }
+            }
+            .coordinateSpace(name: space)
+            .task(id: url) {
+                guard let url else { loaded = nil; return }
+                let key = TGWallpaperCache.asset(url)
+                if loaded?.key == key { return }
+                loaded = nil
+                for attempt in 0..<3 {
+                    if attempt > 0 { try? await Task.sleep(for: .milliseconds(350 * attempt)) }
+                    guard !Task.isCancelled else { return }
+                    let result = await TGWallpaperCache.fetch(url, vector: false, pixels: 200)
+                    guard !Task.isCancelled else { return }
+                    switch result {
+                    case .photo(let image): loaded = (key, image); return
+                    case .retry: continue
+                    default: return
+                    }
+                }
+            }
+    }
+
+    private func resource(_ backdrop: TGChatBackdrop) -> URL? {
+        let name: String
+        switch backdrop {
+        case .wallpaper(let file, _):
+            return store.wallpaperURL(file, preview: sample != nil).appending(queryItems: [.init(name: "bubble", value: "1")])
+        case .interface: name = theme.picture
+        case .picture(let picture): name = picture
+        }
+        guard !name.isEmpty else { return nil }
+        return store.client.resource("/background", ["name": name, "account": store.account ?? "", "bubble": "1"])
+    }
+
+    private func field(_ url: URL?, _ backdrop: TGChatBackdrop, moving: Bool) -> TGIncomingField {
+        let image: UIImage? = url.flatMap {
+            let key = TGWallpaperCache.asset($0)
+            return loaded?.key == key ? loaded?.image : TGWallpaperCache.pictures.object(forKey: key)
+        }
+        let dim: Color
+        let vector: Bool
+        if case .wallpaper(let file, _) = backdrop {
+            dim = .clear
+            vector = file.hasSuffix(".svg")
+        } else {
+            dim = theme.background.opacity(Double(theme.dim) / 100)
+            vector = false
+        }
+        return TGIncomingField(image: image, dim: dim, vector: vector, tilt: moving ? tilt : nil,
+                               space: space, viewport: viewport)
+    }
+}
+
+private extension TGChatBackdrop {
+    var moves: Bool { if case .wallpaper(_, let motion) = self { return motion }; return false }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    func tgIncomingSurface(_ wallpapers: TGWallpapers, peer: Int64, visible: Bool = true, extend: Bool = true) -> some View {
+        modifier(TGIncomingSurface(wallpapers: wallpapers, peer: peer, visible: visible, extend: extend))
+    }
+
+    func tgSampleSurface(_ wallpapers: TGWallpapers, file: String?, enabled: Bool) -> some View {
+        modifier(TGIncomingSurface(wallpapers: wallpapers, peer: 0, visible: file != nil, extend: false,
+                                   sample: file, sampleEnabled: enabled))
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGIncomingFill: View {
+    let theme: TGTheme
+    let fill: Color
+    @Environment(\.tgIncomingField) private var field
+
+    @ViewBuilder private var paint: some View {
+        if let gradient = theme.incomingPaint { gradient.style }
+        else { fill }
+    }
+
+    var body: some View {
+        if let field {
+            theme.background.overlay(alignment: .topLeading) {
+                if let image = field.image, field.viewport.width > 0, field.viewport.height > 0 {
+                    let rect = field.viewport
+                    let space = field.space
+                    // Like Telegram's contentsRect, sample the same position in the
+                    // stationary wallpaper on every scroll, without state writes.
+                    layer(field, image, rect.size)
+                        .visualEffect { view, geometry in
+                            let origin = geometry.frame(in: .named(space)).origin
+                            return view.offset(x: rect.minX - origin.x, y: rect.minY - origin.y)
+                        }
+                }
+            }
+            .overlay { paint.opacity(0.9) }
+        } else { paint }
+    }
+
+    @ViewBuilder private func layer(_ field: TGIncomingField, _ image: UIImage, _ size: CGSize) -> some View {
+        let result = Image(uiImage: image).resizable()
+            .aspectRatio(field.vector ? size.width / size.height : nil, contentMode: .fill)
+            .frame(width: size.width, height: size.height)
+            .overlay(field.dim)
+        if let tilt = field.tilt {
+            TGTiltLayer(tilt: tilt, size: size, moving: true) { result }
+        } else { result }
+    }
+}
+
 /// What `peer`'s screen shows behind its messages (wallpapers.js paintChatWallpaper): its background, or the
 /// interface's picture. Telegram's background is asked for when the chat follows Telegram's.
 @available(iOS 17.0, *)
@@ -235,7 +395,9 @@ struct TGWallpaperPicture: View {
     @State private var drawn: UIImage?
     @State private var drawnKey: NSString?
     /// 5.1: kept, not observed: only the tilt's own layer follows the sensor, not the whole picture 30 times a second.
-    @State private var tilt = TGTilt()
+    @State private var ownTilt = TGTilt()
+    @Environment(\.tgSharedTilt) private var sharedTilt
+    private var tilt: TGTilt { sharedTilt ?? ownTilt }
     @Environment(\.tgShareChatArt) private var shareHeader
 
     private var moving: Bool { motion && !theme.reduceMotion }
@@ -599,7 +761,7 @@ private struct TGWallpaperSheets: ViewModifier {
                 switch sheet {
                 case .menu, .restore:
                     if let menu = choices(sheet) {
-                        TGWallpaperChoices(store: store, wallpapers: wallpapers, title: menu.title, modern: modern, items: menu.items)
+                        TGWallpaperChoices(store: store, wallpapers: wallpapers, title: menu.title, modern: modern, items: menu.items, source: sheet)
                     }
                 case .themes(let chat):
                     TGChatThemeViews(store: store, wallpapers: wallpapers, chat: chat, modern: modern)
@@ -783,7 +945,144 @@ struct TGGalleryTile: View {
     }
 }
 
-/// A list of choices in a sheet; a choice closes it, then starts its work.
+/// Keep all three choices visible when the translated segments fit.
+@available(iOS 17.0, *)
+struct TGIncomingChoice: View {
+    let store: TGStore
+    let dark: Bool
+    @Binding var value: Bool?
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    // UIKit gives each segment the same width, even when one translation is much longer.
+    private var minimumWidth: CGFloat {
+        let font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        let widest = ["Default", "Always", "Never"].map {
+            (store.t($0) as NSString).size(withAttributes: [.font: font]).width
+        }.max() ?? 0
+        return 3 * (ceil(widest) + 10)
+    }
+
+    private func picker(_ label: String) -> some View {
+        Picker(label, selection: $value) {
+            Text(store.t("Default")).tag(Bool?.none)
+            Text(store.t("Always")).tag(Bool?.some(true))
+            Text(store.t("Never")).tag(Bool?.some(false))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            let label = store.t("Adapt incoming bubbles to wallpaper")
+            Text(label).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                if !typeSize.isAccessibilitySize {
+                    picker(label).pickerStyle(.segmented).frame(minWidth: minimumWidth)
+                }
+                picker(label).pickerStyle(.menu).labelsHidden().accessibilityLabel(label)
+            }
+            Text(store.t(dark ? "Only on this device" : "Light themes keep incoming bubbles opaque."))
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGIncomingSourcePicker: View {
+    let store: TGStore
+    let inherited: TGIncomingSource?
+    @Binding var selection: TGIncomingSource?
+
+    var body: some View {
+        let title = store.t("Incoming bubble color source")
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            Picker(title, selection: $selection) {
+                if let inherited {
+                    Text(store.t("Default") + " · " + inherited.label(store)).tag(TGIncomingSource?.none)
+                }
+                ForEach(TGIncomingSource.allCases, id: \.self) { source in
+                    Text(source.label(store)).tag(TGIncomingSource?.some(source))
+                }
+            }
+            .pickerStyle(.menu).labelsHidden().accessibilityLabel(title)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGIncomingPreference: View {
+    @ObservedObject var wallpapers: TGWallpapers
+    let chat: TGChat
+    var themeID: String?
+    var night: Bool?
+    @Environment(\.tgTheme) private var theme
+    @State private var changing = false
+    @State private var error: String?
+
+    private var store: TGStore { wallpapers.store }
+    private var peer: String? { themeID == nil && !chat.isAll ? chat.target : nil }
+    private var selected: Bool? {
+        if let themeID { return wallpapers.look.adaptiveThemes[themeID] }
+        if let peer { return wallpapers.look.adaptiveChats[peer] }
+        return wallpapers.look.adaptiveIncoming
+    }
+
+    private var inherited: TGIncomingSource? {
+        let look = wallpapers.look
+        if themeID != nil { return look.incomingSource }
+        if peer != nil {
+            if let key = look.palette(chat.id, dark: true)?.id, let value = look.sourceThemes[key] { return value }
+            return look.incomingSource
+        }
+        return nil
+    }
+
+    private var selectedSource: TGIncomingSource? {
+        if let themeID { return wallpapers.look.sourceThemes[themeID] }
+        if let peer { return wallpapers.look.sourceChats[peer] }
+        return wallpapers.look.incomingSource
+    }
+
+    private func change(_ value: Bool?, source: TGIncomingSource? = nil, changeSource: Bool = false) {
+        guard !changing, changeSource ? selectedSource != source : selected != value else { return }
+        changing = true
+        error = nil
+        let key = themeID, target = peer
+        Task {
+            defer { changing = false }
+            do {
+                try await wallpapers.adapt(value, peer: target, theme: key, changeToggle: !changeSource,
+                                           source: source, changeSource: changeSource)
+            }
+            catch { self.error = store.failureText(error) }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if peer == nil && themeID == nil {
+                Toggle(store.t("Adapt incoming bubbles to wallpaper"),
+                       isOn: Binding(get: { selected == true }, set: { change($0) }))
+                if !(night ?? theme.dark) {
+                    Text(store.t("Light themes keep incoming bubbles opaque.")).font(.footnote).foregroundStyle(.secondary)
+                }
+            } else {
+                TGIncomingChoice(store: store, dark: night ?? theme.dark,
+                                 value: Binding(get: { selected }, set: { change($0) }))
+            }
+            if selected != false {
+                TGIncomingSourcePicker(store: store, inherited: inherited, selection: Binding(
+                    get: { selectedSource }, set: { change(selected, source: $0, changeSource: true) }))
+            }
+            if let error { Text(error).font(.footnote).foregroundStyle(theme.danger) }
+        }
+        .foregroundStyle(theme.text)
+        .tint(theme.controlStrong)
+        .disabled(changing)
+    }
+}
+
 @available(iOS 17.0, *)
 private struct TGWallpaperChoices: View {
     @ObservedObject var store: TGStore
@@ -791,6 +1090,13 @@ private struct TGWallpaperChoices: View {
     let title: String
     let modern: Bool
     let items: [TGSettingItem]
+    let source: TGWallpaperSheet
+
+    @ViewBuilder private var adaptation: some View {
+        if case .menu(let chat) = source {
+            TGIncomingPreference(wallpapers: wallpapers, chat: chat)
+        }
+    }
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
@@ -801,6 +1107,7 @@ private struct TGWallpaperChoices: View {
                         Button(item.text) { wallpapers.then(item.work) }.foregroundStyle(theme.text)
                     }
                     .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
+                    adaptation.listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
                 }
                 .scrollContentBackground(.hidden)
                 .background(theme.fill(theme.background))
@@ -822,6 +1129,7 @@ private struct TGWallpaperChoices: View {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                         TGSheetItem(item.text) { wallpapers.then(item.work) }
                     }
+                    adaptation.padding(.vertical, 8)
                 }
                 TGSheetItem(store.t("Cancelar")) { wallpapers.sheet = nil }
             }
@@ -860,6 +1168,19 @@ private struct TGWallpaperEditorSheet: View {
             }
         }
         .frame(width: 150, height: 200)
+        .overlay(alignment: .bottomLeading) {
+            if editor.preview != nil, theme.bubbles {
+                let palette = store.theme.conversation(wallpapers.look.palette(editor.chat.id, dark: theme.dark),
+                                                       source: wallpapers.look.source(editor.chat.id, dark: theme.dark))
+                Text(store.t("Preview")).font(.caption).lineLimit(2)
+                    .foregroundStyle(palette.bubbleInk(out: false) ?? palette.text)
+                    .padding(9)
+                    .tgChatBubble(palette, out: false, fill: palette.bubbleIn ?? palette.panel,
+                                  shape: RoundedRectangle(cornerRadius: modern ? 12 : theme.bubbleRadius))
+                    .padding(9)
+            }
+        }
+        .tgSampleSurface(wallpapers, file: editor.preview, enabled: wallpapers.look.adapts(editor.chat.id, dark: theme.dark))
         .clipShape(RoundedRectangle(cornerRadius: corner))
         .overlay(RoundedRectangle(cornerRadius: corner).stroke(theme.line, lineWidth: 1))
         .frame(maxWidth: .infinity)
@@ -1000,6 +1321,7 @@ private struct TGWallpaperEditorSheet: View {
             TGSheetScroll(maxHeight: tgWindowHeight() * 0.7) {
                 VStack(alignment: .leading, spacing: theme.emLength(0.6)) {
                     preview(editor)
+                    TGIncomingPreference(wallpapers: wallpapers, chat: editor.chat)
                     if editor.editableColors {
                         Text(store.t("Color")).font(theme.ems(0.85)).foregroundStyle(theme.muted)
                         colors(editor)
@@ -1050,6 +1372,8 @@ private struct TGWallpaperEditorSheet: View {
                 Section {
                     preview(editor)
                         .listRowBackground(Color.clear)
+                    TGIncomingPreference(wallpapers: wallpapers, chat: editor.chat)
+                        .listRowBackground(theme.text.opacity(0.06))
                 }
                 if editor.editableColors {
                     Section {

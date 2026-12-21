@@ -36,6 +36,19 @@ struct TGChatPreviewLine: View {
 @available(iOS 17.0, *)
 struct TGReadOnlyChatPeek: View {
     @ObservedObject var store: TGStore
+    @ObservedObject private var wallpapers: TGWallpapers
+    @State private var loadingFirst = true
+    @State private var partialIDs: Set<Int64> = []
+    @State private var loadNotice: String?
+
+    init(store: TGStore, chat: TGChat, classic: Bool = false, viewport: CGSize? = nil) {
+        self.store = store
+        self.wallpapers = store.wallpapers
+        self.chat = chat
+        self.classic = classic
+        self.viewport = viewport
+    }
+
     let chat: TGChat
     var classic = false
     var viewport: CGSize?
@@ -56,7 +69,8 @@ struct TGReadOnlyChatPeek: View {
     @Environment(\.horizontalSizeClass) private var widthClass
 
     private var theme: TGTheme {
-        themeMemo.theme(store.theme, store.wallpapers.look.palette(chat.id, dark: store.theme.dark))
+        themeMemo.theme(store.theme, store.wallpapers.look.palette(chat.id, dark: store.theme.dark),
+                        source: store.wallpapers.look.source(chat.id, dark: store.theme.dark))
     }
     private var visible: Bool {
         !store.locked && account != nil && account == store.account
@@ -76,7 +90,7 @@ struct TGReadOnlyChatPeek: View {
         ZStack(alignment: .bottom) {
             theme.background
             if visible {
-                TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id)
+                TGChatBackdropView(store: store, wallpapers: wallpapers, peer: chat.id)
             }
         }
         .frame(width: classic ? nil : size.width, height: classic ? min(226, size.height) : size.height, alignment: .bottom)
@@ -86,6 +100,11 @@ struct TGReadOnlyChatPeek: View {
                     VStack(spacing: 0) {
                         if !unavailable && !chat.protected && (nextBefore > 0 || loadingFailed) {
                             pageControl
+                        }
+                        if let notice = loadNotice, !unavailable {
+                            Text(verbatim: notice)
+                                .font(.footnote).multilineTextAlignment(.center).lineLimit(3)
+                                .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                         }
                         transcript.allowsHitTesting(false)
                     }
@@ -110,14 +129,25 @@ struct TGReadOnlyChatPeek: View {
             }
         }
         .clipped()
+        .overlay {
+            if loadingFirst && messages.isEmpty && !chat.protected && chat.kind != "secret" {
+                ProgressView().padding(12).background(.regularMaterial, in: Circle())
+            }
+        }
         .overlay(alignment: .top) {
             if visible && !classic { header.allowsHitTesting(false) }
         }
+        .tgIncomingSurface(wallpapers, peer: chat.id, visible: visible, extend: false)
         .clipShape(RoundedRectangle(cornerRadius: classic ? 12 : 26, style: .continuous))
         .environment(\.tgTheme, theme)
         .environment(\.tgMenuPreview, true)
         .environment(\.colorScheme, theme.dark ? .dark : .light)
         .task(id: initialAttempt) { await load() }
+        .onChange(of: store.connection) { _, state in
+            guard state == "online", visible, !unavailable, loadingFailed, !loadingFirst,
+                  requestedBefore == nil else { return }
+            if nextBefore == 0 { initialAttempt += 1 } else { requestOlder() }
+        }
         .onChange(of: chat.protected) { _, protected in if protected { discard() } }
     }
 
@@ -176,7 +206,7 @@ struct TGReadOnlyChatPeek: View {
             if nextBefore == 0 { initialAttempt += 1 } else { requestOlder() }
         } label: {
             Group {
-                if requestedBefore != nil { ProgressView() }
+                if requestedBefore != nil || loadingFirst { ProgressView() }
                 else if loadingFailed { Text(store.t("Reintentar")) }
                 else { Image(systemName: "chevron.up") }
             }
@@ -184,7 +214,7 @@ struct TGReadOnlyChatPeek: View {
             .background(.regularMaterial, in: Capsule())
         }
         .buttonStyle(.plain)
-        .disabled(requestedBefore != nil)
+        .disabled(requestedBefore != nil || loadingFirst)
         .accessibilityLabel(store.t(loadingFailed ? "Reintentar" : "Mensajes anteriores"))
     }
 
@@ -205,6 +235,9 @@ struct TGReadOnlyChatPeek: View {
 
     private func discard() {
         unavailable = true
+        partialIDs = []
+        loadingFirst = false
+        loadNotice = nil
         nextBefore = 0
         requestedBefore = nil
         pinned = nil
@@ -215,18 +248,31 @@ struct TGReadOnlyChatPeek: View {
     @MainActor private func loadOlder(_ before: Int64) async {
         guard visible, let owner = account, !unavailable, !chat.protected, chat.kind != "secret" else { return }
         let client = store.client.bound(to: owner)
-        let result = try? await client.telegramPanel(account: .string(owner), page: "chat_preview",
-            peer: .number(Double(chat.id)), args: ["before": .number(Double(before))])
+        let result: JSONValue
+        do {
+            result = try await client.telegramPanel(account: .string(owner), page: "chat_preview",
+                peer: .number(Double(chat.id)), args: ["before": .number(Double(before))])
+        } catch {
+            guard !Task.isCancelled, visible, requestedBefore == before, !unavailable else { return }
+            requestedBefore = nil
+            loadingFailed = true
+            loadNotice = store.t("No se pudo completar esta acción. Vuelve a intentarlo.")
+            return
+        }
         guard !Task.isCancelled, store.account == owner, !store.locked,
               requestedBefore == before, !unavailable else { return }
         defer { requestedBefore = nil }
-        guard let result else { loadingFailed = true; return }
         guard result["unavailable"]?.bool != true else { discard(); return }
-        loadingFailed = false
+        loadNotice = nil
+        loadingFailed = result["partial"]?.bool == true
         let cursor = result["next_before"]?.int ?? 0
-        nextBefore = cursor > 0 && cursor < before ? cursor : 0
+        nextBefore = loadingFailed ? before : (cursor > 0 && cursor < before ? cursor : 0)
+        // A sparse local page is provisional. Replace it, including any removed or edited rows,
+        // with the authoritative result from the SAME cursor before allowing another page.
+        if !partialIDs.isEmpty { messages.removeAll { partialIDs.contains($0.id) } }
         var known = Set(messages.map(\.id))
         let earlier = TGMessage.list(result["messages"]).filter { $0.id < before && known.insert($0.id).inserted }
+        partialIDs = loadingFailed ? Set(earlier.map(\.id)) : []
         // The bottom anchor keeps the same messages under the finger when a page is prepended.
         // Never chain requests through filtered pages without another explicit gesture.
         messages.insert(contentsOf: earlier, at: 0)
@@ -237,8 +283,10 @@ struct TGReadOnlyChatPeek: View {
         let rows = TGChatRows(messages: messages, pending: [])
         return VStack(spacing: 4) {
             if messages.isEmpty {
-                if !unavailable && !chat.protected && chat.kind != "secret" && !chat.preview.isEmpty {
-                    TGChatPreviewMessage(store: store, chat: chat)
+                if !loadingFirst && !loadingFailed && !unavailable && nextBefore == 0 &&
+                   !chat.protected && chat.kind != "secret" {
+                    Text(store.t("No hay mensajes en este chat.")).font(.footnote)
+                        .padding(8).background(.regularMaterial, in: Capsule())
                 }
             } else {
                 // Materialize the visible tail so that photo heights are known at first layout.
@@ -280,28 +328,43 @@ struct TGReadOnlyChatPeek: View {
     }
 
     @MainActor private func load() async {
-        unavailable = false
-        loadingFailed = false
-        nextBefore = 0
-        messages = []
-        pinned = nil
-        subtitle = chat.online ? store.t("Online") : ""
-        guard let owner = store.account, !store.locked else { return }
+        guard let owner = store.account, !store.locked, account == nil || account == owner else {
+            discard(); return
+        }
         account = owner
-        guard !chat.protected, chat.kind != "secret" else { return }
+        guard !chat.protected, chat.kind != "secret", !unavailable else { discard(); return }
+        loadingFirst = true
+        loadNotice = nil
+        readingBack = false
+        nextBefore = 0
+        partialIDs = []
+        subtitle = chat.online ? store.t("Online") : ""
         let client = store.client.bound(to: owner)
-        let result = try? await client.telegramPanel(account: .string(owner), page: "chat_preview",
-            peer: .number(Double(chat.id)), args: classic ? [:] : ["header": .bool(true)])
+        let result: JSONValue
+        do {
+            result = try await client.telegramPanel(account: .string(owner), page: "chat_preview",
+                peer: .number(Double(chat.id)), args: classic ? [:] : ["header": .bool(true)])
+        } catch {
+            guard !Task.isCancelled, visible, !unavailable else { return }
+            loadingFirst = false
+            loadingFailed = true
+            loadNotice = store.t("No se pudo completar esta acción. Vuelve a intentarlo.")
+            messages = []
+            pinned = nil
+            return
+        }
         guard !Task.isCancelled, store.account == owner, !store.locked else { return }
-        guard !unavailable, result?["unavailable"]?.bool != true else { discard(); return }
-        loadingFailed = result == nil
-        messages = TGMessage.list(result?["messages"])
-        nextBefore = result?["next_before"]?.int ?? 0
+        guard !unavailable, result["unavailable"]?.bool != true else { discard(); return }
+        loadingFirst = false
+        loadingFailed = result["partial"]?.bool == true
+        pinned = nil
+        messages = TGMessage.list(result["messages"])
+        nextBefore = result["next_before"]?.int ?? 0
         guard !classic else { return }
-        if let status = result?["status"]?.string, !status.isEmpty { subtitle = status }
-        adoptPin(result?["pinned"])
+        if let status = result["status"]?.string, !status.isEmpty { subtitle = status }
+        adoptPin(result["pinned"])
         // Delay the one-row pinned lookup until the preview has actually stayed open.
-        guard pinned == nil, !messages.isEmpty, result?["check_pin"]?.bool == true else { return }
+        guard pinned == nil, !messages.isEmpty, result["check_pin"]?.bool == true else { return }
         try? await Task.sleep(for: .milliseconds(260))
         guard !Task.isCancelled, store.account == owner, !store.locked else { return }
         let detail = try? await client.telegramPanel(account: .string(owner), page: "chat_preview_pin",

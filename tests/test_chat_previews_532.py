@@ -46,6 +46,18 @@ class Preview(unittest.IsolatedAsyncioTestCase):
     def message(ident):
         return Message(ident, 'M', str(ident), '10:55')
 
+    async def test_dialog_entity_works_without_a_populated_peer_cache(self):
+        self.core.chats[0].entity = t.User(17,access_hash=700)
+        page = await self.page()
+        self.assertTrue(page['messages'])
+        self.client.get_messages.assert_awaited_once_with(t.InputPeerUser(17,700),limit=12)
+        for entity in (t.User(17,min=True),t.User(81,access_hash=80),None):
+            self.core.chats[0].entity = entity
+            await self.page()
+            self.client.get_messages.assert_awaited_with(17,limit=12)
+        self.assertEqual(self.core.open_peer,900)
+        self.assertEqual(self.core.histories,{})
+
     async def test_paging_is_exclusive_ordered_and_does_not_open_or_read(self):
         client = self.client
         ids = list(range(75, 0, -3))
@@ -116,6 +128,97 @@ class Preview(unittest.IsolatedAsyncioTestCase):
         page = await self.page()
         self.assertEqual(len(page['messages']), 12)
         self.assertEqual(page['next_before'], 0)
+
+    async def test_partial_header_retries_the_original_page_without_reading_or_skipping(self):
+        import json
+        from tg_ascii_mobile.server import Server
+        core = self.core
+        local = [self.message(i) for i in range(2, 39, 2)]
+        core.histories[17] = local
+        core.remember_preview(17, local[-1])
+        core.stage = 'ready'
+        self.client.get_messages.side_effect = [TimeoutError(), [self.message(i) for i in range(38, 26, -1)]]
+        # Exercise the actual iOS endpoint and its serialization, not only the
+        # method behind the bridge. No socket or Telegram connection is used.
+        writer = Mock(tg_keep=False, drain=AsyncMock())
+        await Server(core).dispatch(writer, 'POST', '/api/telegram_panel',
+            {'x-tg-token':core.token, 'x-tg-window-account':'a'}, {},
+            json.dumps(dict(account='a', page='chat_preview', peer=17, args={'header':True})).encode())
+        answer = json.loads(writer.write.call_args.args[0])
+        self.assertTrue(answer['ok'])
+        partial = answer['result']
+        self.assertTrue(partial['partial'])
+        self.assertEqual(partial['next_before'], 0)
+        self.assertEqual([r['id'] for r in partial['messages']], list(range(16, 39, 2)))
+        self.assertNotIn('check_pin', partial)
+        fresh = await self.page()
+        self.assertNotIn('partial', fresh)
+        self.assertEqual([r['id'] for r in fresh['messages']], list(range(27, 39)))
+        self.assertEqual(fresh['next_before'], 27)
+        self.assertEqual(core.open_peer, 900)
+        self.assertEqual(core.chats[0].unread, 3)
+        self.assertTrue(core.chats[0].unread_mark)
+        self.assertEqual(self.client.get_messages.await_count, 2)
+        self.assertFalse(core.history_requests)
+        core.emit.assert_not_called()
+
+    async def test_older_partial_rechecks_latest_rows_and_applies_deletions_and_edits(self):
+        core = self.core
+        core.histories[17] = [self.message(i) for i in (2, 4, 6, 8, 10, 12)]
+        async def offline(peer, **kwargs):
+            core.histories[17] = [self.message(i) for i in (4, 6, 8, 10, 12)]
+            core.record_history_change(peer, 'delete', {6})
+            core.record_history_change(peer, 'edit', Message(4, 'M', 'updated', ''))
+            core.record_history_change(peer, 'edit', Message(8, 'M', 'hidden', '', protected=True))
+            raise ConnectionResetError()
+        self.client.get_messages.side_effect = offline
+        partial = await self.page(10)
+        self.assertTrue(partial['partial'])
+        self.assertEqual(partial['next_before'], 10)
+        self.assertEqual([(r['id'], r['text']) for r in partial['messages']], [(4, 'updated')])
+        self.client.get_messages.assert_awaited_once_with(17, limit=12, offset_id=10)
+        self.assertFalse(core.history_requests)
+        self.assertFalse(core._peek_jobs)
+        core.emit.assert_not_called()
+
+    async def test_partial_never_exposes_unavailable_or_expired_rows_or_crosses_accounts(self):
+        core = self.core
+        core.histories[17] = [self.message(1), self.message(3)]
+        core.histories[17][0].ttl_period = 1
+        core.histories[17][1].media = NS(spoiler=True)
+        self.client.get_messages.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            await self.page()
+        core.histories[17] = [self.message(1), self.message(3)]
+        async def blocked(peer, **kwargs):
+            core.chats[0].protected = True
+            raise TimeoutError()
+        self.client.get_messages.side_effect = blocked
+        self.assertEqual(await self.page(), {'unavailable': True, 'messages': [], 'next_before': 0})
+        core.chats[0].protected = False
+        async def switch(peer, **kwargs):
+            core.accounts.current = 'b'
+            raise TimeoutError()
+        self.client.get_messages.side_effect = switch
+        with self.assertRaises(ValueError):
+            await self.page()
+        self.assertFalse(core.history_requests)
+
+    async def test_cache_fallback_is_only_for_paged_transient_failures(self):
+        from telethon import errors
+        self.core.histories[17] = [self.message(1), self.message(3)]
+        for error in (PermissionError(), errors.ChannelPrivateError(request=None), ValueError(), TypeError()):
+            self.client.get_messages.side_effect = error
+            with self.assertRaises(type(error)):
+                await self.page()
+        self.client.get_messages.side_effect = errors.FloodWaitError(request=None, capture=5)
+        self.assertTrue((await self.page())['partial'])
+        self.client.get_messages.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            await self.peek()
+        with self.assertRaises(TimeoutError):
+            await self.core.api_telegram_panel('a', 'chat_preview_pin', 17)
+        self.assertFalse(self.core.history_requests)
 
     async def test_telegram_messages_exclude_temporary_and_protected_content(self):
         from datetime import datetime, timezone

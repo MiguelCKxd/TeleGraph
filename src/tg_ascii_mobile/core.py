@@ -5574,7 +5574,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     APPEARANCE = {'background': '', 'dim': 55, 'chats': {}, 'icon': 'default', 'font': '',
                   'layout': 'auto', 'side_width': 0, 'windows': [], 'watch_own': False,
                   'swipe_right': 'read', 'swipe_left': 'menu',
-                  'keep_connected': False, 'background_sync': False, 'chat_sync': {}, 'effects': {},
+                  'adaptive_incoming': False, 'incoming_source': 'auto', 'keep_connected': False, 'background_sync': False, 'chat_sync': {}, 'effects': {},
                   'brand_logo': {}, 'brand_photo': '', 'official_logo': '', 'presentation': {},
                   'native_dialogs': False, 'native': {}}
     LAYOUTS = ('auto', 'single', 'double')
@@ -5625,6 +5625,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             values['chats'] = values['chat_sync'] = {}
         values['chat_wallpapers'] = self.chat_wallpapers(self.account)
         values['chat_themes'] = self.saved_chat_themes(self.account)
+        from .incoming_settings import exceptions, SOURCES, update_palettes
+        if values['incoming_source'] not in SOURCES:
+            values['incoming_source'] = 'auto'
+        update_palettes(values['chat_themes'])
+        values.update(exceptions(self.wallpaper_dir(self.account)))
         suspended = values['chat_wallpapers'].pop('_under_theme', {})
         if 'all' in suspended:
             values['chat_wallpapers']['fallback'] = suspended['all']
@@ -5669,6 +5674,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         saved = {**values, 'windows': other_windows + values['windows']}
         saved.pop('chat_wallpapers', None)
         saved.pop('chat_themes', None)
+        saved.pop('adaptive_incoming_chats', None)
+        saved.pop('adaptive_incoming_themes', None)
+        saved.pop('incoming_source_chats', None)
+        saved.pop('incoming_source_themes', None)
         entries, fallback = self.account_backgrounds(self.stored_appearance())
         if self.account in entries or values['background_sync'] or values['background'] != fallback:
             entries[self.account] = {'name': values['background'], 'sync': bool(values['background_sync'])}
@@ -5958,6 +5967,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                                    if get_language().startswith('es') else
                                    'Logo applied in TeleGraph. macOS kept the system icon.')
                     self.emit('toast', {'text': explanation})
+            if any(k in values for k in ('adaptive_incoming', 'adaptive_incoming_chat', 'adaptive_incoming_theme',
+                                           'incoming_source', 'incoming_source_chat', 'incoming_source_theme')):
+                from .incoming_settings import apply_changes
+                if not account or account != self.account or self.locked:
+                    raise ValueError('The active account changed.')
+                apply_changes(self.wallpaper_dir(account), current, values)
             if 'windows' in values and account != self.account:
                 raise ValueError('The active account changed.')
             self.save_appearance(current)

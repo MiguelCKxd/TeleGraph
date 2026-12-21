@@ -39,6 +39,80 @@ fun main(args: Array<String>) = runBlocking {
         archiveStep("release_archive")
         refresh.join()
         check(store.chats.state.value.archiveSummary.total == 7)
+        // Local incoming colours are opt-in. A chat's explicit false wins over its palette's true.
+        val appearance = TGSettings(store)
+        fun incomingToggle() = appearance.sections(TGSettingsTab.APPEARANCE).flatMap { it.rows }
+            .single { it.key == "l:adaptive_incoming" } as TGSettingRow.Toggle
+        fun adaptive() = store.wallpapers.state.value.look.incoming
+        fun sourceChoice() = appearance.sections(TGSettingsTab.APPEARANCE).flatMap { it.rows }
+            .singleOrNull { it.key == "l:incoming_source" } as? TGSettingRow.Choice
+        check(!incomingToggle().on && !adaptive().active(true, "-44", "tone"))
+        check(sourceChoice() == null && adaptive().source == TGIncomingMode.AUTO)
+        check(appearance.matches(incomingToggle().label).any { match ->
+            match.section.rows.any { it.key == "l:adaptive_incoming" }
+        })
+        check(appearance.flip(incomingToggle()) && incomingToggle().on)
+        check(adaptive().active(true, null, null) && !adaptive().active(false, null, null))
+        val auto = TGIncomingMode.AUTO
+        val official = TGIncomingMode.TELEGRAM
+        val app = TGIncomingMode.TELEGRAPH
+        check(auto.official(false) && !auto.official(true))
+        check(official.official(true) && !app.official(false))
+        val row = requireNotNull(sourceChoice())
+        check(row.value == "auto" && row.options.map { it.value } == listOf("telegraph","auto","telegram"))
+        check(appearance.matches(row.label).any { hit -> hit.section.rows.any { it.key == row.key } })
+        check(appearance.set(row.key, "telegraph") && adaptive().source == app)
+        check(appearance.setIncomingSource(null, "tone", official))
+        check(appearance.setIncomingSource("-44", null, auto))
+        check(adaptive().sourceFor("-44", "tone") == auto && adaptive().sourceFor("-45", "tone") == official)
+        check(adaptive().sourceFor("-45", "other") == app)
+        check(appearance.setIncoming(null, "tone", false))
+        check(adaptive().sourceFor("-44", "tone") == auto && adaptive().sourceFor(null, "tone") == official)
+        check(appearance.setIncomingSource("-44", null, null) && adaptive().sourceFor("-44", "tone") == official)
+        check(appearance.setIncomingSource(null, "tone", null) && adaptive().sourceFor("-44", "tone") == app)
+        check(!appearance.setIncomingSource(" ", null, auto) && !appearance.setIncomingSource(null, null, null))
+        check(appearance.setIncomingSource(null, null, auto))
+        check(!adaptive().active(true, "-44", "tone") && adaptive().active(true, "-44", "other"))
+        check(appearance.setIncoming("-44", null, true))
+        check(adaptive().active(true, "-44", "tone") && !adaptive().active(false, "-44", "tone"))
+        check(!adaptive().active(true, "-45", "tone"))
+        check(appearance.setIncoming("-44", null, null))
+        check(!adaptive().active(true, "-44", "tone") && adaptive().chats.isEmpty())
+        check(appearance.setIncoming(null, "tone", true) && appearance.setIncoming("-44", null, false))
+        check(!adaptive().active(true, "-44", "tone") && adaptive().active(true, "-45", "tone"))
+        check(appearance.setIncoming("-44", null, null) && appearance.setIncoming(null, "tone", null))
+        check(appearance.setIncoming(null, null, false) && adaptive() == TGIncomingOptions())
+        appearance.reflectIncoming(true, official)
+        check(incomingToggle().on && !adaptive().enabled && sourceChoice()?.value == "telegram")
+        appearance.reflectIncoming(false)
+        check(!incomingToggle().on)
+        check(TGIncomingOptions.from(JSONObject("""{"adaptive_incoming":"true","adaptive_incoming_themes":{"a":1,"b":null}}""")) == TGIncomingOptions())
+        val malformed = JSONObject("""{"incoming_source":"unknown","incoming_source_themes":{"tone":null,"q":4},"incoming_source_chats":{"-1":"x"}}""")
+        check(TGIncomingOptions.from(malformed) == TGIncomingOptions())
+        fun palette(value: String) = requireNotNull(TGChatPalette.from(JSONObject(value), "sample"))
+        check(!palette("""{"incoming":"#182533"}""").incomingCustom)
+        check(!palette("""{"incoming":"#25354A"}""").incomingCustom)
+        check(palette("""{"incoming":"#606090"}""").incomingCustom)
+        check(palette("""{"incoming_colors":["#f00000"]}""").incomingCustom)
+        check(!palette("""{"incoming_custom":false,"incoming":"#606090","incoming_telegram":"bad"}""").incomingCustom)
+        check(palette("""{"incoming_telegram":"bad"}""").incomingTelegram == "#1d1d1d")
+        check(tgTintedIncoming("#0088FF") == "#213040" && tgTintedIncoming("#007aff") == "#1a2940")
+        check(tgTintedIncoming("#000000") == "#0b0b0b" && tgTintedIncoming("#ffffff") == "#404040")
+        check(tgTintedIncoming("#ff0010") == "#401a1a" && tgTintedIncoming("#8367F2") == "#2e283d")
+        val tinted = TGChatTheme.from(JSONObject("""{"id":"t","name":"test","creator":true,"dark":{"accent":"#0088ff",
+            "incoming":"#25354a","incoming_tinted":true,"incoming_telegram":"#213040"}}"""))
+        val tintDraft = TGThemeDraft.start(requireNotNull(tinted), true, true)
+        check(!tintDraft.customIncomingBase && tintDraft.settings().getJSONArray("incoming_colors").length() == 0)
+        check(tintDraft.officialIncoming() == "#213040")
+        check(tintDraft.copy(accent="#A92810").officialIncoming() == "#2a1714")
+        check(tintDraft.copy(sourceChanged=true, incomingSource=official).settings().toString() == tintDraft.settings().toString())
+        val crop = tgIncomingRect(-30f, -70f, 300f, 600f, 100, 100, false, false, 0f, 0f)
+        val shifted = tgIncomingRect(-30f, -95f, 300f, 600f, 100, 100, false, false, 0f, 0f)
+        check(crop == TGIncomingRect(-180f, -70f, 600f, 600f) && shifted == crop.copy(top = -95f))
+        val stretched = tgIncomingRect(-30f, -70f, 600f, 300f, 100, 100, true, false, 0f, 0f)
+        check(stretched == TGIncomingRect(-30f, -70f, 600f, 300f))
+        val tilt = tgIncomingRect(0f, 0f, 600f, 300f, 100, 100, true, true, 1f, -1f)
+        check(tilt == TGIncomingRect(-3f, -43.5f, 690f, 345f))
         // A premium account elsewhere in the switcher must not grant access here.
         val otherKey = account + "-other"
         val ownerInfo = JSONObject().put("key", account)
@@ -166,6 +240,7 @@ fun main(args: Array<String>) = runBlocking {
         check(draft.keepsBackground(source) && !draft.copy(blur=false).keepsBackground(source))
         check(draft.matchingPattern(listOf(photo)) == photo)
         val setup = draft.settings()
+        check(draft.copy(adaptiveIncoming = true, incomingChanged = true).settings().toString() == setup.toString())
         check(setup.getString("photo") == "photo-d2" && setup.getBoolean("motion") && setup.getBoolean("blur"))
         check(setup.getJSONArray("incoming_colors").length() == 2 && setup.getString("accent") == "#aaeebb")
         val notices = mutableListOf<String>()
@@ -391,8 +466,35 @@ class AndroidTelegramPanel(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         held, pending, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        incoming = dict(adaptive_incoming=False, adaptive_incoming_chats={}, adaptive_incoming_themes={},
+                        incoming_source='auto', incoming_source_chats={}, incoming_source_themes={})
 
         async def panel(name, params):
+            if name == 'appearance' and any(k.startswith(('adaptive_incoming', 'incoming_source')) for k in params.get('values', {})):
+                self.assertEqual(params['account'], backend.account)
+                for key, choice in params['values'].items():
+                    source = key.startswith('incoming_source')
+                    setting, field = ('incoming_source', 'source') if source else ('adaptive_incoming', 'enabled')
+                    if key == setting:
+                        target = None
+                        value = choice
+                    else:
+                        self.assertIn(key, (setting + '_chat', setting + '_theme'))
+                        self.assertEqual(set(choice), {'target', field})
+                        target, value = choice['target'], choice[field]
+                        self.assertIsInstance(target, str)
+                        if value is None:
+                            incoming[key + 's'].pop(target)
+                            continue
+                    if source:
+                        self.assertIn(value, ('telegraph', 'auto', 'telegram'))
+                    else:
+                        self.assertIs(type(value), bool)
+                    if target is None:
+                        incoming[key] = value
+                    else:
+                        incoming[key + 's'][target] = value
+                return {**backend.appearance_record(), **incoming}
             if name == 'archived_unread' and held.is_set():
                 pending.set()
                 await asyncio.wait_for(release.wait(), 5)

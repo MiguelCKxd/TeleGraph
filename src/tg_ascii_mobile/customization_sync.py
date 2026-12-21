@@ -47,6 +47,7 @@ def _palette(item, dark):
     from telethon import types
     from .wallpapers import COLOR_FIELDS
     # ThemeSettings specifies outgoing colours. Received messages use the base theme.
+    from .incoming_settings import official_color
     tinted = isinstance(item.base_theme, types.BaseThemeTinted)
     incoming = ('#25354a' if tinted else '#182533') if dark else '#ffffff'
     if getattr(item, 'file_incoming', None) is not None:
@@ -55,6 +56,8 @@ def _palette(item, dark):
     outbox = item.outbox_accent_color if item.outbox_accent_color is not None else item.accent_color
     settings = getattr(item.wallpaper, 'settings', None)
     return dict(accent=_hex(item.accent_color), outbox=_hex(outbox), incoming=incoming,
+                incoming_tinted=tinted, incoming_custom=getattr(item, 'file_incoming', None) is not None,
+                incoming_telegram=official_color(_hex(item.accent_color), tinted) if dark else '#ffffff',
                 outgoing=[_hex(color) for color in (item.message_colors or [default])],
                 colors=[_hex(getattr(settings, key)) for key in COLOR_FIELDS if getattr(settings, key, None) is not None],
                 motion=bool(getattr(settings, 'motion', False)), animated=bool(item.message_colors_animated),
@@ -92,6 +95,7 @@ def _describe(theme, overrides=None):
         palette = data[mode] = _palette(item, mode == 'dark')
         local = (overrides or {}).get(data['id'] + '/' + mode, {})
         if local.get('incoming_colors'):
+            palette['incoming_custom'] = True
             palette['incoming_colors'] = local['incoming_colors']
             palette['incoming'] = local['incoming_colors'][0]
         if local.get('accent_colors'):

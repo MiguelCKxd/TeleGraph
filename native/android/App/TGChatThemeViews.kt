@@ -120,9 +120,10 @@ internal fun TGChatThemeSheet(store: TGStore, modern: Boolean, picker: TGThemePi
     val content: @Composable ColumnScope.() -> Unit = {
         picker.error?.let { Text(it, style = theme.small(0.9f, theme.danger), modifier = Modifier.padding(12.dp)) }
         if (draft != null) {
-            TGThemeEditor(store, modern, draft, patterns, pattern, { valid = it }) { if (!picker.saving) editing = it }
+            val paletteId = draft.id.takeIf { it.isNotBlank() }?.let { current?.palette(draft.dark)?.id ?: it }
+            TGThemeEditor(store, modern, draft, paletteId, patterns, pattern, { valid = it }) { if (!picker.saving) editing = it }
         } else if (records != null) {
-            TGThemeCatalogue(store, modern, general, records, current, choice, dark, !picker.saving,
+            TGThemeCatalogue(store, modern, picker.chat, records, current, choice, dark, !picker.saving,
                 changeMode = { night ->
                     dark = night
                     if (general && !(current?.creator == true && current.palette(night) == null)) {
@@ -183,18 +184,24 @@ private fun ThemeButton(store: TGStore, modern: Boolean, key: String, enabled: B
 
 @Composable
 private fun ColumnScope.TGThemeCatalogue(
-    store: TGStore, modern: Boolean, general: Boolean, records: List<TGChatTheme>, current: TGChatTheme?,
+    store: TGStore, modern: Boolean, chat: TGChat, records: List<TGChatTheme>, current: TGChatTheme?,
     choice: String, dark: Boolean, enabled: Boolean, changeMode: (Boolean) -> Unit,
     select: (TGChatTheme?) -> Unit, edit: (TGChatTheme?) -> Unit,
 ) {
     val theme = LocalTGTheme.current
     val context = LocalContext.current
+    val general = chat.isAll
+    val wallpapers by store.wallpapers.state.collectAsState()
     val saved = remember(records, general) { records.filter { general && it.saved } }
     val shared = remember(records, general, dark) { records.filter { (!general || !it.saved) && it.palette(dark) != null } }
+    val options = wallpapers.look.incoming
+    val peer = chat.target.takeUnless { general }
+    fun modeFor(id: String?) = if (options.active(dark, peer, id)) options.sourceFor(peer, id) else null
     val tile: @Composable (TGChatTheme) -> Unit = { record ->
         val label = listOf(record.emoticon, record.name).filter(String::isNotBlank).distinct().joinToString(" ")
         ThemeTile(label.ifBlank { record.id }, record.palette(dark) ?: record.palette(!dark), modern, dark,
-            choice == record.id, enabled, record.document) { select(record) }
+            choice == record.id, enabled, record.document,
+            mode = modeFor(record.palette(dark)?.id ?: record.id)) { select(record) }
     }
     Column(Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 12.dp)) {
         ThemeTabs(store, listOf("Light", "Dark"), if (dark) 1 else 0, enabled) { changeMode(it == 1) }
@@ -222,6 +229,10 @@ private fun ColumnScope.TGThemeCatalogue(
         LazyVerticalGrid(GridCells.Adaptive(97.dp), Modifier.fillMaxWidth().tgSheetCap(0.58f),
             contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                TGIncomingControl(store, modern, chat, palette = current?.palette(dark)?.id ?: current?.id,
+                    dark = dark, enabled = enabled)
+            }
             if (saved.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(store.t("My themes"), style = theme.small(0.95f, theme.text, bold = true))
@@ -231,7 +242,8 @@ private fun ColumnScope.TGThemeCatalogue(
                     Text(store.t("Telegram chat themes"), style = theme.small(0.95f, theme.text, bold = true))
                 }
             }
-            item(key = "") { ThemeTile(store.t("Default"), null, modern, dark, choice.isEmpty(), enabled) { select(null) } }
+            item(key = "") { ThemeTile(store.t("Default"), null, modern, dark, choice.isEmpty(), enabled,
+                mode = modeFor(null)) { select(null) } }
             items(shared, key = { it.id }) { tile(it) }
         }
     }
@@ -240,8 +252,9 @@ private fun ColumnScope.TGThemeCatalogue(
 /** Miniatures are entirely local. Opening the catalogue should never trigger a download for each theme. */
 @Composable
 private fun ThemeTile(title: String, palette: TGChatPalette?, modern: Boolean, dark: Boolean, chosen: Boolean,
-                      enabled: Boolean, document: Boolean = false, action: () -> Unit) {
+                      enabled: Boolean, document: Boolean = false, mode: TGIncomingMode?, action: () -> Unit) {
     val theme = LocalTGTheme.current
+    val adapted = remember(theme, palette, mode) { mode?.let { theme.chatPalette(palette, it, 1f) } }
     val shape = RoundedCornerShape(if (modern) 14.dp else theme.buttonRadius.dp)
     val bubble = RoundedCornerShape(if (modern) 8.dp else theme.bubbleRadius.dp)
     val accent = palette?.accent?.let(TGTheme::hex) ?: theme.strong
@@ -259,7 +272,12 @@ private fun ThemeTile(title: String, palette: TGChatPalette?, modern: Boolean, d
                     modifier = Modifier.align(Alignment.CenterHorizontally))
             } else {
                 Box(Modifier.fillMaxWidth(0.68f).height(22.dp).clip(bubble)
-                    .tgPalette(palette?.incomingColors.orEmpty(), palette?.incoming?.let(TGTheme::hex) ?: if (dark) Color(0xff182533) else Color.White)
+                    .then(when {
+                        adapted == null -> Modifier.tgPalette(palette?.incomingColors.orEmpty(),
+                            palette?.incoming?.let(TGTheme::hex) ?: if (dark) Color(0xff182533) else Color.White)
+                        adapted.incomingPaint != null -> Modifier.background(adapted.incomingPaint.brush, alpha = .9f)
+                        else -> Modifier.background(adapted.adaptiveFill.copy(alpha = .9f))
+                    })
                     .padding(6.dp), contentAlignment = Alignment.CenterStart) {
                     Box(Modifier.fillMaxWidth(0.65f).height(3.dp).clip(CircleShape).tgPalette(palette?.accentColors.orEmpty(), accent))
                 }
@@ -279,7 +297,8 @@ private fun ThemeTile(title: String, palette: TGChatPalette?, modern: Boolean, d
 
 @Composable
 private fun ColumnScope.TGThemeEditor(
-    store: TGStore, modern: Boolean, draft: TGThemeDraft, patterns: List<TGGalleryWallpaper>?, pattern: TGGalleryWallpaper?,
+    store: TGStore, modern: Boolean, draft: TGThemeDraft, paletteId: String?,
+    patterns: List<TGGalleryWallpaper>?, pattern: TGGalleryWallpaper?,
     valid: (Boolean) -> Unit, change: (TGThemeDraft) -> Unit,
 ) {
     val theme = LocalTGTheme.current
@@ -290,7 +309,7 @@ private fun ColumnScope.TGThemeEditor(
     val short = LocalConfiguration.current.screenHeightDp < 560 || WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val header: @Composable () -> Unit = {
         ThemeTabs(store, listOf("Background", "Accent", "Messages"), tab, true) { tab = it }
-        ThemePreview(store, draft, pattern, modern, tab == 2) { turn.value }
+        ThemePreview(store, draft, paletteId, pattern, modern, tab == 2) { turn.value }
     }
     val controls: @Composable ColumnScope.() -> Unit = controls@{
         TGComposeField(store.t("Theme name"), draft.name, { change(draft.copy(name = it.take(128))) }, modern)
@@ -425,6 +444,12 @@ private fun ColumnScope.TGThemeEditor(
                 change(draft.copy(accentColors = colors, accent = colors.firstOrNull() ?: draft.accent))
             }
         } else if (tab == 2) {
+            val wallpapers by store.wallpapers.state.collectAsState()
+            val option = if (draft.incomingChanged) draft.adaptiveIncoming else wallpapers.look.incoming.themes[paletteId]
+            val source = if (draft.sourceChanged) draft.incomingSource else wallpapers.look.incoming.themeSources[paletteId]
+            TGIncomingChoice(store, draft.dark, option, wallpapers.picker?.saving == false,
+                change = { change(draft.copy(incomingChanged = true, adaptiveIncoming = it)) },
+                source = source, onSource = { change(draft.copy(sourceChanged = true, incomingSource = it)) })
             TGLocalPalette(store, modern, "Color de burbujas recibidas", draft.incomingColors, listOf(draft.incoming)) { colors ->
                 change(draft.copy(incomingColors = colors))
             }
@@ -462,14 +487,35 @@ private fun DrawScope.drawThemeCorners(colors: List<Color>, turn: Float) {
 /** A local chat sample reacts immediately, even while the selected pattern is still downloading. */
 @Composable
 private fun ThemePreview(
-    store: TGStore, draft: TGThemeDraft, pattern: TGGalleryWallpaper?, modern: Boolean, showMotion: Boolean, rotation: () -> Float,
+    store: TGStore, draft: TGThemeDraft, paletteId: String?, pattern: TGGalleryWallpaper?, modern: Boolean,
+    showMotion: Boolean, rotation: () -> Float,
 ) {
     val theme = LocalTGTheme.current
+    val wallpapers by store.wallpapers.state.collectAsState()
+    val active = if (draft.incomingChanged) draft.dark && (draft.adaptiveIncoming ?: wallpapers.look.incoming.enabled)
+        else wallpapers.look.incoming.active(draft.dark, null, paletteId)
+    val layer = if (active)
+        remember(draft.photo, theme.background) { TGIncomingLayer(theme.background) } else null
     val shape = RoundedCornerShape(if (modern) 14.dp else theme.bubbleRadius.dp)
     val colors = remember(draft.colors) { draft.colors.map(TGTheme::hex) }
-    val incoming = TGTheme.hex(draft.incoming)
+    val mode = if (draft.sourceChanged) draft.incomingSource ?: wallpapers.look.incoming.source
+        else wallpapers.look.incoming.sourceFor(null, paletteId)
+    val manual = draft.incomingColors.isNotEmpty() || draft.customIncomingBase
+    val official = active && mode.official(manual || theme.bubbleIn != null || theme.incomingPaint != null)
+    val own = active && !official && (theme.incomingPaint != null || mode == TGIncomingMode.AUTO && !manual && theme.bubbleIn != null)
+    val incoming = when {
+        official -> remember(draft) { TGTheme.hex(draft.officialIncoming()) }
+        own -> theme.adaptiveFill
+        else -> TGTheme.hex(draft.incoming)
+    }
     val outgoing = remember(draft.outgoing) { draft.outgoing.map(TGTheme::hex) }
-    val incomingStops = remember(incoming, draft.incomingColors) { draft.incomingColors.map(TGTheme::hex).ifEmpty { listOf(incoming) } }
+    val incomingStops = remember(incoming, draft.incomingColors, official, own, theme.incomingPaint) {
+        when {
+            official -> listOf(incoming)
+            own -> theme.incomingPaint?.stops ?: listOf(incoming)
+            else -> draft.incomingColors.map(TGTheme::hex).ifEmpty { listOf(incoming) }
+        }
+    }
     val incomingInk = remember(incomingStops) { TGTheme.gradientInk(incomingStops) }
     val outgoingInk = remember(outgoing) { TGTheme.gradientInk(outgoing) }
     val accent = TGTheme.hex(draft.accent).takeIf { shade -> incomingStops.all { shade.readableOver(it) } } ?: incomingInk
@@ -478,7 +524,7 @@ private fun ThemePreview(
         rememberInfiniteTransition(label = "bubble").animateFloat(0f, 1f,
             infiniteRepeatable(tween(1900), RepeatMode.Reverse), label = "scroll")
     } else null
-    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(shape).drawBehind {
+    val field: DrawScope.() -> Unit = {
         if (colors.size == 1) drawRect(colors.first())
         else if (colors.size >= 3 && draft.pattern.isEmpty()) drawThemeCorners(colors, rotation())
         else {
@@ -486,7 +532,9 @@ private fun ThemePreview(
             val axis = Offset(-sin(angle).toFloat() * size.width / 2f, cos(angle).toFloat() * size.height / 2f)
             drawRect(Brush.linearGradient(colors, center - axis, center + axis))
         }
-    }) {
+    }
+    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(shape).drawBehind(field)
+        .tgIncomingBackdrop(layer?.takeIf { draft.photo.isEmpty() })) {
         // Measure the two sample messages first. A full-size drawing must not consume the controls' height.
         if (pattern != null) key(pattern.id) {
             Box(Modifier.matchParentSize()) {
@@ -498,12 +546,15 @@ private fun ThemePreview(
                     }
                     if (file == null) TGSpinner(theme.strong)
                     else if (file.isNullOrEmpty()) Text(store.t("No backgrounds available"), style = theme.small(0.8f, theme.danger))
-                    else TGWallpaperPicture(store.wallpaperUrl(file.orEmpty(), preview = true), false, draft.motion, Modifier.fillMaxSize())
+                    else TGWallpaperPicture(store.wallpaperUrl(file.orEmpty(), preview = true), false, draft.motion, Modifier.fillMaxSize(), layer)
                 }
             }
         }
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.clip(shape).tgPalette(draft.incomingColors, incoming).padding(horizontal = 12.dp, vertical = 7.dp),
+            val fill = if (layer == null) Modifier.tgPalette(draft.incomingColors, incoming)
+                else Modifier.tgIncomingBubble(layer, incomingStops.first(),
+                    remember(incomingStops) { if (incomingStops.size > 1) Brush.linearGradient(incomingStops) else null }, field)
+            Row(Modifier.clip(shape).then(fill).padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (draft.accentColors.isNotEmpty()) Box(Modifier.padding(end = 5.dp).size(12.dp).clip(CircleShape)
                     .tgPalette(draft.accentColors, accent))

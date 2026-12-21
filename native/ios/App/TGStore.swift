@@ -11,6 +11,7 @@ public struct TGAccount: Identifiable, Hashable, Sendable {
     public let alias: String
     public let userID: Int64?
     public let current: Bool
+    public let premium: Bool
     public let failure: String
     public let emojiStatus: TGEmojiStatus?
     public var id: String { key }
@@ -22,6 +23,7 @@ public struct TGAccount: Identifiable, Hashable, Sendable {
         alias = value["alias"]?.string ?? ""
         userID = value["user_id"]?.int
         current = value["current"]?.bool ?? false
+        premium = value["premium"]?.bool == true
         failure = value["failure"]?.string ?? ""
         emojiStatus = TGEmojiStatus(value)
     }
@@ -777,6 +779,8 @@ public final class TGStore: ObservableObject {
         "Mark all reactions as read",
         "Accent gradient end",
         "Incoming bubble gradient end",
+        "Adapt incoming bubbles to wallpaper", "Light themes keep incoming bubbles opaque.",
+        "Incoming bubble color source", "Original Telegram",
         "Outgoing bubble gradient end",
         "Chat separator intensity (%)",
         "Add music",

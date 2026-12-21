@@ -274,6 +274,8 @@ class Server:
             asset = self.core.chat_wallpaper_file(query.get('account'), query.get('name'), query.get('preview') == '1')
             if asset is None:
                 return await self.respond(writer, 404, b'')
+            if query.get('bubble') == '1':
+                return await self.bubble_background(writer, asset)
             return await self.send_file(writer, headers, asset, 'Cache-Control: no-store', guard=self.account_guard())
         if path == '/background' and method == 'GET':
             return await self.background(writer, headers, query)
@@ -805,10 +807,26 @@ class Server:
         path = self.core.background_file(query.get('name', ''))
         if path is None:
             return await self.respond(writer, 404, b'')
+        if query.get('bubble') == '1':
+            return await self.bubble_background(writer, path)
         data = await asyncio.to_thread(path.read_bytes)
         if self.core.locked:
             return await self.respond(writer, 403, b'token')
         return await self.respond(writer, 200, data, 'image/jpeg')
+
+    async def bubble_background(self, writer, path):
+        """A tiny clean layer for incoming bubbles, with the original route's access checks."""
+        from .incoming_field import incoming_field
+        current = self.account_guard()
+        try:
+            current()
+            data = await asyncio.to_thread(incoming_field, path)
+            current()
+        except PermissionError:
+            return await self.respond(writer, 403, b'account')
+        except (OSError, ValueError):
+            return await self.respond(writer, 404, b'')
+        return await self.respond(writer, 200, data, 'image/png', ('Cache-Control: no-store', FILE_CONTENT_POLICY))
 
     async def events(self, writer, headers, query):
         if not self.authorised(headers, query):

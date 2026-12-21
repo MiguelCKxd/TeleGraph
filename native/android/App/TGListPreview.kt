@@ -110,32 +110,49 @@ internal fun TGListMenuPreview(store: TGStore, chat: TGChat, modern: Boolean, fa
         }
         loaded
     }
-    val theme = LocalTGTheme.current
     val short = LocalConfiguration.current.screenHeightDp < 480
     if (rows.isEmpty() && chat.previewFormats.isEmpty() && chat.previewMedia.isBlank()) {
         fallback()
         return
     }
     val visible = if (rows.isEmpty()) listOf(chat) else rows.takeLast(if (short) 1 else 3)
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)
-        .background(theme.panel.copy(alpha = 1f), RoundedCornerShape(if (modern) 16.dp else 2.dp))
-        .padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val theme = LocalTGTheme.current
+    TGChatThemeProvider(store, chat.id) {
+        val incoming = LocalTGIncoming.current
+        val shape = RoundedCornerShape(if (modern) 16.dp else 2.dp)
+        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(shape).background(theme.panel.copy(alpha = 1f))) {
+            if (incoming != null) Box(Modifier.matchParentSize().background(theme.background)) {
+                TGChatBackdropView(store, chat.id, preview = true)
+            }
+            TGListPreviewRows(store, visible, theme, modern, short)
+        }
+    }
+}
+
+@Composable
+private fun TGListPreviewRows(store: TGStore, visible: List<TGChat>, theme: TGTheme, modern: Boolean, short: Boolean) {
+    val palette = LocalTGTheme.current
+    val incoming = LocalTGIncoming.current
+    Column(Modifier.fillMaxWidth().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (row in visible) {
             val filled = row.out && theme.bubbles
-            val ink = if (filled && modern) theme.background else theme.text
+            val adapted = !row.out && (incoming != null || LocalTGOpaqueIncoming.current)
+            val ink = if (adapted) palette.bubbleInk(false) ?: palette.text else if (filled && modern) theme.background else theme.text
             val color = when {
                 !theme.bubbles -> Color.Transparent
                 filled -> if (modern) theme.strong else theme.selected
                 else -> theme.text.copy(alpha = 0.06f)
             }
             val excerpt = remember(row) { row.excerpt() }
+            val shape = RoundedCornerShape(if (modern) 15.dp else theme.bubbleRadius.dp)
             Row(Modifier.align(if (row.out) Alignment.End else Alignment.Start).widthIn(max = 330.dp)
-                .background(color, RoundedCornerShape(if (modern) 15.dp else theme.bubbleRadius.dp))
+                .then(if (adapted) Modifier.clip(shape).tgChatBubble(palette, false, palette.bubbleIn ?: palette.panel)
+                    else Modifier.background(color, shape))
                 .padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 TGListThumbnail(store, row, 32.dp)
                 val label = buildAnnotatedString {
                     row.previewAuthor?.let { append("$it: ") }
-                    append(excerpt.styled(ink, if (filled) ink else theme.controlStrong))
+                    append(excerpt.styled(ink, if (filled || adapted) ink else theme.controlStrong))
                 }
                 TGInlineLabel(store, label, excerpt.emoji, style = theme.style(TGTextStyle.SUBHEADLINE, color = ink),
                     modifier = Modifier.weight(1f, fill = false), maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)

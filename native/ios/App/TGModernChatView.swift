@@ -20,7 +20,10 @@ struct TGModernChatScreen: View {
     @ObservedObject private var conversation: TGConversation
     @ObservedObject private var wallpapers: TGWallpapers
     @Environment(\.tgTheme) private var baseTheme
-    private var theme: TGTheme { themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
+    private var theme: TGTheme {
+        themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark),
+                        source: wallpapers.look.source(chat.id, dark: baseTheme.dark))
+    }
     /// 5.1: the chat's theme made once, not on each of the many times the screen reads it while drawing.
     @State private var themeMemo = TGChatThemeMemo()
     @Environment(\.tgNavigate) private var navigate
@@ -324,6 +327,7 @@ struct TGModernChatScreen: View {
                     .environment(\.tgShareChatArt, theme.presentation.chatTopGradient)
             }.ignoresSafeArea()
         }
+        .tgIncomingSurface(store.wallpapers, peer: chat.id)
         .overlayPreferenceValue(TGChatHeaderArt.self) { art in
             if theme.presentation.chatTopGradient { TGChatTopFade(art: art) }
         }

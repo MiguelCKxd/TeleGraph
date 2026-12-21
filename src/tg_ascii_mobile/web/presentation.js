@@ -360,6 +360,9 @@
       h('div', {class:'head'}, h('span', {class:'who'}, t(out ? 'Tú' : 'Ejemplo'))),
       h('div', {class:'text'}, t(text)),
       h('div', {class:'meta message-footer'}, h('time', {class:'bubble-clock'}, out ? '12:46' : '12:45'), out ? '✓✓' : ''));
+    const bubbles = h('div', {class:'messages bubbles'}, message(false, 'Así se verá un mensaje recibido con tus ajustes.'),
+      message(true, 'Y así se verá tu respuesta.'));
+    if (state.settings?.bubbles !== false && adaptiveIncoming('all')) paintChatWallpaper(bubbles, 'all');
     return h('div', {class:'presentation-preview', 'aria-label':t('Vista previa del aspecto')},
       h('div', {class:'bar'}, h('div', {class:'title'}, t('Conversación de ejemplo'))),
       h('div', {class:'presentation-preview-list'}, h('div', {class:'row'},
@@ -367,8 +370,7 @@
         h('div', {class:'body'}, h('div', {class:'top'}, h('span', {class:'name'}, t('Conversación de ejemplo')), h('span', {class:'when'}, '12:45')),
           h('div', {class:'bottom'}, h('span', {class:'preview'}, t('Esta previsualización permite comprobar el tamaño y las líneas antes de volver a tus chats.')),
             h('span', {class:'badge'}, '3'))))),
-      h('div', {class:'messages bubbles'}, message(false, 'Así se verá un mensaje recibido con tus ajustes.'),
-        message(true, 'Y así se verá tu respuesta.')));
+      bubbles);
   }
   let groupsContext = '', openGroups = new Set(['preview', 'type']);
   function settings() {

@@ -217,18 +217,21 @@ def web_pattern(source, target, settings):
 GALLERY_PREVIEW = (180, 320)
 
 
-def gallery_preview(record, source, destination, size=GALLERY_PREVIEW):
+def gallery_preview(record, source, destination, size=GALLERY_PREVIEW, *, quality=85):
     """4.1: a «Fondos de Telegram» entry as its small picture: the photo, or the colours with the pattern over them
     as Telegram draws it (a negative intensity is the dark way: the pattern shows the colours through black)."""
     from PIL import Image, ImageOps
     from tg_ascii.wallpaper_render import fill_image
     settings = getattr(record, 'settings', None)
+    jpeg = {}
     if source and not getattr(record, 'pattern', False):
         with Image.open(source) as picture:
             image = ImageOps.fit(ImageOps.exif_transpose(picture).convert('RGB'), size)
     else:
+        from .incoming_field import fill_comment
         from .pattern_colors import compose, gradient
         colors = [getattr(settings, key) for key in COLOR_FIELDS if getattr(settings, key, None) is not None] or [0xd6e2d1]
+        jpeg['comment'] = fill_comment(colors, getattr(settings, 'rotation', None))
         image = gradient(colors).resize(size, Image.Resampling.BICUBIC) if len(colors) >= 3 else fill_image(settings, size)
         if source:
             with Image.open(source) as picture:
@@ -249,7 +252,7 @@ def gallery_preview(record, source, destination, size=GALLERY_PREVIEW):
                 image = compose(image, mask, colors, intensity)
     if source and not getattr(record,'pattern',False) and image_dimming(settings):
         image = image.point(lambda x:round(x*(100-image_dimming(settings))/100))
-    image.save(destination, format='JPEG', quality=85)
+    image.save(destination, format='JPEG', quality=quality, **jpeg)
     return Path(destination)
 
 
@@ -432,8 +435,10 @@ class ChatWallpapers(ChatThemes):
                         shade_factor = (100-image_dimming(settings))/100
                         resized.point(lambda x:round(x*shade_factor)).save(target,format='JPEG',quality=90)
                 await asyncio.to_thread(shade)
-            elif not source and getattr(settings,'third_background_color',None) is not None:
-                await asyncio.to_thread(gallery_preview,record,None,target,(900,1200))
+            elif not doc and not source:
+                # Retain the original JPEG quality while saving the clean color stops.
+                quality = 85 if getattr(settings, 'third_background_color', None) is not None else 90
+                await asyncio.to_thread(gallery_preview, record, None, target, (900, 1200), quality=quality)
             else:
                 await asyncio.to_thread(render_wallpaper, record, source, target)
         return target
