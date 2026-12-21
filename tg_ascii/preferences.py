@@ -67,13 +67,14 @@ DEFAULTS['native_file_preview'] = False
 DEFAULTS['history_retention_days'] = 90
 # 5.1.1: the search window of earlier versions instead of the search bar in the chat header.
 DEFAULTS['classic_chat_search'] = False
-DEFAULTS.update(list_title='', list_status=True, chat_top_gradient=False)
+DEFAULTS.update(list_title='', list_status=True, chat_top_gradient=False, header_stories=False)
 DEFAULTS.update(large_emoji=True, suggest_animated_emoji=True, dynamic_pack_order=False)
 # 1.4.1/1.5 choice settings: value must be one of the listed options.
 CHOICES = {
     'default_photo_quality': ('sd', ('sd', 'hd', 'original')),
     'default_video_quality': ('original', ('original', '480', '720', '1080')),
     'list_title_mode': ('app', ('app', 'chats', 'account', 'custom')),
+    'account_menu_status': ('badge', ('badge', 'unicode', 'photo')),
     'format_position': ('below', ('menu', 'above', 'below')),
     'format_visibility': ('selection', ('always', 'keyboard', 'typing', 'selection')),
     'sticker_suggestions': ('all', ('all', 'installed', 'none')),

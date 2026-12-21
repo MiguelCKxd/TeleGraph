@@ -133,12 +133,15 @@ def popup_menu(parent, entries, anchor=None, event=None):
             return custom_menus.run('context_menu', lambda: rich_popup_menu(parent, entries, anchor, event, kind='context_menu'),
                                     parent, entries, anchor, event)
         return rich_popup_menu(parent, entries, anchor, event)  # 1.5.1 Settings › Menus
-    native_entries = []
+    native_entries, pictures = [], {}
     for entry in entries:
         if entry is None:
             native_entries.append(None); continue
         label = entry[0]
         if hasattr(label, 'build_menu'):
+            picture = getattr(label, 'native_menu_image', None)
+            if picture is not None:
+                pictures[len(native_entries)] = picture
             label = getattr(label, 'native_menu_label', lambda:None)()
             if label is None: return rich_popup_menu(parent, entries, anchor, event)
         native_entries.append((str(label), *entry[1:]))
@@ -149,6 +152,7 @@ def popup_menu(parent, entries, anchor=None, event=None):
             try: getattr(previous, '_dismiss', previous.destroy)()
             except tk.TclError: pass
     menu = tk.Menu(owner, tearoff=False)
+    menu.pictures = pictures
     root._context_menu = menu
     chosen = [None]; closed = [False]; disposed = [False]; queued = [False]
 
@@ -184,11 +188,12 @@ def popup_menu(parent, entries, anchor=None, event=None):
         menu.unpost(); queue_finish()
 
     menu._dismiss = dismiss
-    for entry in native_entries:
+    for index, entry in enumerate(native_entries):
         if entry is None: menu.add_separator(); continue
         label, callback = entry[:2]
         enabled = entry[2] if len(entry) > 2 else True
-        menu.add_command(label=label, command=lambda fn=callback:invoke(fn), state='normal' if enabled else 'disabled')
+        image = dict(image=pictures[index], compound='left') if index in pictures else {}
+        menu.add_command(label=label, command=lambda fn=callback:invoke(fn), state='normal' if enabled else 'disabled', **image)
     menu.bind('<Unmap>', queue_finish, add='+')
     menu.bind('<Destroy>', queue_finish, add='+')
     if event: x, y = event.x_root, event.y_root

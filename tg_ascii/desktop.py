@@ -985,6 +985,14 @@ class Desktop(DesktopFeatures):
         term = self.search.get().casefold()
         rows=[]
         self._chat_by_id={chat.id:chat for chat in self.chats}
+        if getattr(self, 'notebook', None) and hasattr(self, 'chat_page'):
+            pending = sum(bool(chat.unread or getattr(chat, 'unread_mark', False)) for chat in self.chats
+                          if not getattr(chat, 'archived', False) and not getattr(chat, 'muted', False))
+            label = tr('Chats') + (f' ({pending})' if pending else '')
+            if self.notebook.tab(self.chat_page, 'text') != label:
+                self.notebook.tab(self.chat_page, text=label)
+        if getattr(self, 'story_shelf', None):
+            self.story_shelf.sync()
         if hasattr(self, 'reaction_nav'):
             self.reaction_nav.sync()
         if hasattr(self, 'poll_nav'):
@@ -1330,14 +1338,17 @@ class Desktop(DesktopFeatures):
         backend = getattr(getattr(self, 'service', None), 'backend', None)
         if backend is None or getattr(message, 'service', False) and not getattr(message, 'text', ''):
             return False
-        from .chat_list_size import known_previews, message_preview
+        from .chat_list_size import known_previews
+        from .desktop_list_preview import fragment, store
         previews = known_previews(backend, create=True)
         if previews is None:
             return False
         chat = next((item for item in self.chats if item.id == chat_id), None)
-        text = message_preview(message, group=getattr(chat, 'kind', '') == 'group', you=tr('Tu'))
-        if previews.get(chat_id) == text:
+        text, detail = fragment(message, getattr(chat, 'kind', '') == 'group', protected=getattr(chat, 'protected', False))
+        fragments = vars(backend).setdefault('chat_fragments', {})
+        if previews.get(chat_id) == text and fragments.get(chat_id) == detail:
             return False
+        store(fragments, chat_id, detail)
         previews[chat_id] = text
         return True
 

@@ -425,12 +425,15 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
     async def chats(self):
         chats = self.secret_chats.chats() if hasattr(self, 'secret_chats') else []
         from .capability_cache import remember
-        from .chat_list_size import raw_preview
-        previews, you = {}, tr('Tu')
+        from .desktop_list_preview import fragment
+        previews, fragments = {}, {}
         async for d in self.client.iter_dialogs(limit=None):
             try:
                 # 5.1.1: the last message under each name in the chat list (Telegram's own copy, not converted).
-                previews[d.id] = raw_preview(d.message, group=bool(d.is_group), you=you)
+                previews[d.id], detail = fragment(d.message, bool(d.is_group), raw=True,
+                                                  protected=bool(getattr(d.entity, 'noforwards', False)))
+                if detail and len(fragments) < 512:
+                    fragments[d.id] = detail
             except Exception:
                 previews[d.id] = ''
             remember(self, d.entity, notify=False)
@@ -457,6 +460,7 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
                               unread_reactions=getattr(d.dialog, 'unread_reactions_count', 0) or 0,
                               has_link=bool(getattr(d.entity, 'has_link', False))))
         self.chat_previews = {**getattr(self, 'chat_previews', {}), **previews}
+        self.chat_fragments = fragments
         return chats
 
     async def history(self, chat_id):

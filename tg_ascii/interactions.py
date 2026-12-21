@@ -104,7 +104,10 @@ class DesktopInteractions:
             def single_chat(peer):
                 press=getattr(self,'_chat_press_column',None)
                 # 3.2: the chat's picture opens its settings menu, not the chat.
-                on_picture=getattr(self,'_chat_press_element',None)=='image'
+                on_picture=str(getattr(self,'_chat_press_element','')).endswith('image')
+                if on_picture and getattr(self, '_story_hit', False) and self.selection_kind != 'chats':
+                    self.story_shelf.open(peer)
+                    return
                 if (press=='#1' or on_picture) and self.selection_kind!='chats':self.chat_actions(peer)
                 else:open_chat(peer)
             self.chat_gesture=ContextGesture(self.chat_list,target_chat,self.chat_actions,single_chat,scope=lambda:self.ui_account,consume=True)
@@ -113,6 +116,9 @@ class DesktopInteractions:
                 self._chat_press_column=self.chat_list.identify_column(event.x)
                 try:self._chat_press_element=self.chat_list.identify_element(event.x,event.y)
                 except tk.TclError:self._chat_press_element=None
+                shelf = getattr(self, 'story_shelf', None)
+                self._story_hit = bool(shelf and str(self._chat_press_element).endswith('image')
+                                       and shelf.hit(target_chat(event), event.x, event.y))
                 return original(event)
             self.chat_list.bind('<ButtonPress-1>',press)
         self.classic_gesture=ContextGesture(self.history,self.message_at,self.message_actions,

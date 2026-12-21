@@ -280,6 +280,11 @@ class DesktopSettings:
                    {'sd':'SD · Standard','hd':'HD · High quality','original':'Original as file'})
         option_row(chats, 'default_video_quality', 'Default video quality', ('original','480','720','1080'),
                    {'original':'Original','480':'480p','720':'720p','1080':'1080p'})
+        portrait, status = tr('Profile photo'), tr('Emoji status')
+        option_row(appearance, 'account_menu_status',
+                   caption('Account menu', 'Menú de cuentas') if get_language().startswith(('en','es'))
+                   else tr('Account name') + ' · ' + status, ('badge','unicode','photo'),
+                   {'badge': portrait + ' + ' + status, 'unicode': tr('Account name') + ' + Unicode', 'photo': portrait})
         title_mode = option_row(appearance, 'list_title_mode', 'Chat list title',
             ('app', 'chats', 'account', 'custom'),
             {'app': 'App name', 'chats': 'Chats', 'account': 'Account name', 'custom': 'Custom text'})
@@ -291,10 +296,13 @@ class DesktopSettings:
         title_mode.bind('<<ComboboxSelected>>', sync_title, add='+')
         sync_title()
         for key, label, initial in [('list_status', 'Show my emoji status in the chat list header', True),
+                                    ('header_stories', 'Stories in the chat list header', False),
                                     ('chat_top_gradient', 'Chat header gradient', False)]:
             flags[key] = tk.BooleanVar(value=self.preferences.values.get(key, initial))
             ttk.Checkbutton(appearance, text=tr(label), variable=flags[key],
                             style='Settings.TCheckbutton').pack(fill='x', pady=4)
+        flags['header_stories'].trace_add('write', lambda *_: flags['header_stories'].get() and advanced_flags['stories'].set(True))
+        advanced_flags['stories'].trace_add('write', lambda *_: not advanced_flags['stories'].get() and flags['header_stories'].set(False))
         format_position = option_row(chats, 'format_position', 'Format bar position',
             ('below', 'above', 'menu'), {'below':'Below the message field', 'above':'Above the message field',
                                         'menu':'Selection menu only'})

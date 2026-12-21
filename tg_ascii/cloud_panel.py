@@ -132,10 +132,24 @@ class Context:
         return not self.restricted(msg, (entities or {}).get(peer), peer)
 
 
+def public_posts_enabled(backend):
+    """Use the verified profile of this session, never another window's cached plan."""
+    profile = getattr(backend, 'account_profile', None)
+    if not callable(getattr(profile, 'snapshot', None)):
+        return False
+    info = profile.snapshot()
+    owner = info.get('user_id')
+    session = getattr(backend.client, '_self_id', None)
+    return (info.get('verified') is True and info.get('premium') is True
+            and type(owner) is int and owner > 0 and session in (None, owner))
+
+
 def home(c):
     if not c.peer:
-        items = [('privacy',s('Privacy','Privacidad')), ('posts',s('Public posts','Publicaciones públicas')),
-                 ('stories',s('Story albums','Álbumes de historias')),('business','Telegram Business')]
+        items = [('privacy',s('Privacy','Privacidad'))]
+        if public_posts_enabled(c.backend):
+            items.append(('posts',s('Public posts','Publicaciones públicas')))
+        items.extend([('stories',s('Story albums','Álbumes de historias')),('business','Telegram Business')])
     else:
         items = [('calendar',s('Media calendar','Calendario multimedia'))]
         entity = getattr(c.backend,'_capability_entities',{}).get(c.peer)
@@ -319,6 +333,9 @@ async def identity(c):
 
 
 async def posts(c,page):
+    # Cover stale tools windows, pagination and payment confirmations too.
+    if not public_posts_enabled(c.backend):
+        raise PermissionError(s('Telegram Premium', 'Telegram Premium'))
     a=c.args
     title=s('Public posts','Publicaciones públicas')
     find=s('Search for free','Buscar gratis')
@@ -350,6 +367,8 @@ async def posts(c,page):
             buttons=[] if amount<=0 or cursor else [act(label,'post_paid',{'token':c.token('post_paid',(query,amount))},
                               confirm=label+' · '+query+'?',replace=True)]
             return view(title,info=s('No free searches left.','No quedan búsquedas gratuitas.')+' '+wait,buttons=buttons)
+    if not public_posts_enabled(c.backend):
+        raise PermissionError(s('Telegram Premium', 'Telegram Premium'))
     result=await c.rpc(f.channels.SearchPostsRequest(rate,peer,offset,c.size,query=query,allow_paid_stars=paid))
     entities=people(result)
     rows=[]

@@ -214,6 +214,9 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
             else:
                 label.itemconfigure('picture',image=label.image)
             label.coords('picture',pan[0]-shown_pan[0],pan[1]-shown_pan[1])
+            first_frame = vars(window).pop('_first_frame', None)
+            if first_frame and window.winfo_viewable():
+                first_frame()
             if timer is None and renderer.count>1:
                 timer=window.after(max(40,duration),advance)
         except Exception as error:
