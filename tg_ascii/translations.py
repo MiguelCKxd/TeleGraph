@@ -629,3 +629,6 @@ install_cloud_controls(CATALOGUES)
 
 from .translations_tools_531 import install as install_telegram_tools
 install_telegram_tools(CATALOGUES)
+
+from .translations_incoming import install as install_incoming_controls
+install_incoming_controls(CATALOGUES)

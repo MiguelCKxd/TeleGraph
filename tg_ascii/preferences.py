@@ -50,6 +50,8 @@ DEFAULTS.update(CONTACT_DEFAULTS)
 DEFAULTS.update({key: bounds[2] for key, bounds in LAYOUT_RANGES.items()})
 DEFAULTS.update({key: '' for key in (*PALETTE_OVERRIDES, *GRADIENT_KEYS)})
 DEFAULTS['sync_customizations'] = True
+DEFAULTS['adaptive_incoming'] = False
+DEFAULTS['incoming_source'] = 'auto'
 DEFAULTS['ask_account_startup'] = True
 # 1.5.3: keep a copy of the chat list and recent messages to open offline.
 DEFAULTS['offline_copy'] = True
@@ -187,6 +189,8 @@ class Preferences:
     @staticmethod
     def validated(values):
         result = DEFAULTS.copy()
+        if values.get('incoming_source') in ('telegraph', 'auto', 'telegram'):
+            result['incoming_source'] = values['incoming_source']
         result.update(validated_effects(values))
         result.update(validated_contact(values))
         from .advanced_features import validated_features

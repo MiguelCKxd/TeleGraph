@@ -145,10 +145,15 @@ class DesktopSettings:
             palette=app_palette(self.preferences.values)
             value=colorchooser.askcolor(color=colors[key].get() or palette[color_options[key][1]],parent=self.root,title=color_options[key][0])[1]
             if value:colors[key].set(value.lower());preview_colors()
+        flags={}
+        from .incoming_controls import switch
         for key, (label, _) in color_options.items():
             row=FlowFrame(appearance);row.pack(fill='x',pady=3)
             ttk.Button(row,text=label,command=lambda k=key:pick_color(k)).pack(side='left')
             ttk.Button(row,text=tr('Default'),command=lambda k=key:(colors[k].set(''),preview_colors())).pack(side='left')
+            if key == 'bubble_in_end_color':
+                flags['adaptive_incoming'] = switch(self, appearance, deferred=True)
+                flags['incoming_source'] = flags['adaptive_incoming'].source
         choices['theme'].bind('<<ComboboxSelected>>',lambda _:preview_colors());preview_colors()
         dimension_labels={
             'button_padding_x':caption('Button horizontal padding','Espacio horizontal de los botones'),
@@ -194,7 +199,6 @@ class DesktopSettings:
         from .visual_effects import build_effect_settings
         effects=build_effect_settings(appearance,self.preferences.values)
         effects.frame.pack(fill='x',pady=8)
-        flags={}
         from .advanced_features import build_feature_settings
         advanced_flags = build_feature_settings(sections['Funciones complejas'], self.preferences)
         ttk.Button(sections['Funciones complejas'], text=tr('Calls and video'), command=self.call_settings).pack(fill='x', pady=5)

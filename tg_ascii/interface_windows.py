@@ -408,6 +408,9 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         return self.valid() and self.visible()
 
     def scroll_position(self, *args):
+        if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view'):
+            from .interface_background import pin_canvas_background
+            pin_canvas_background(self.bubble_view)
         if hasattr(self, 'scrollbar') and self.scrollbar.winfo_exists():
             self.scrollbar.set(*args)
         if hasattr(self, 'reaction_nav'):
