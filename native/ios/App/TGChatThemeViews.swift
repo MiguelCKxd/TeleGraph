@@ -2,6 +2,11 @@
 import SwiftUI
 
 @available(iOS 17.0, *)
+extension EnvironmentValues {
+    @Entry var tgBubbleViewport: CGSize = .zero
+}
+
+@available(iOS 17.0, *)
 extension View {
     /// Only gradient bubbles track position, locally. Scrolling never changes the conversation's state.
     @ViewBuilder func tgChatBubble<S: Shape>(_ theme: TGTheme, out: Bool, fill: Color, shape: S) -> some View {
@@ -31,10 +36,14 @@ private struct TGMessageGradient: View {
     /// False for a preview that shows the whole gradient in its own bubble (the theme editor's sample).
     var screenWide = true
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.tgMenuPreview) private var menuPreview
+    @Environment(\.tgBubbleViewport) private var viewport
 
     var body: some View {
-        if screenWide {
-            let window = TGMessageGradient.window
+        // The menu has its own moving coordinate space. A window-sized gradient
+        // offset in global coordinates would leave half the outgoing bubble clear.
+        if screenWide && !menuPreview && viewport.width > 0 && viewport.height > 0 {
+            let window = viewport
             let sway = animated && !reduced
             // Animated, the gradient runs corner to corner over a window and a half and drifts sideways as the
             // bubble crosses the screen, so its colours move while scrolling; the drift depends only on the place
@@ -49,12 +58,6 @@ private struct TGMessageGradient: View {
         } else {
             LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-    }
-
-    /// The window's size (a Split View or Stage Manager window on iPad), read once per bubble drawn.
-    @MainActor private static var window: CGSize {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        return (windows.first(where: \.isKeyWindow) ?? windows.first)?.bounds.size ?? UIScreen.main.bounds.size
     }
 }
 

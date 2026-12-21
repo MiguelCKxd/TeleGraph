@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.first
 import org.tgas.nativeui.*
 
 fun main(args: Array<String>) = runBlocking {
+    checkFriends()
+    checkLists()
     val scope = CoroutineScope(coroutineContext + SupervisorJob())
     val client = TGClient(args[0].toInt(), args[1])
     val store = TGStore(client, scope)
@@ -37,6 +39,32 @@ fun main(args: Array<String>) = runBlocking {
         archiveStep("release_archive")
         refresh.join()
         check(store.chats.state.value.archiveSummary.total == 7)
+        // A premium account elsewhere in the switcher must not grant access here.
+        val otherKey = account + "-other"
+        val ownerInfo = JSONObject().put("key", account)
+        val otherInfo = JSONObject().put("key", otherKey).put("premium", true)
+        val catalog = JSONArray().put(ownerInfo).put(otherInfo)
+        for (invalid in listOf(JSONObject.NULL, false, "true", 1)) {
+            store.adoptAccounts(catalog.also { ownerInfo.put("premium", invalid) })
+            check(store.state.value.publicPostsOwner == null)
+            for (page in listOf("posts", "post_results", "post_paid")) {
+                store.openPanel(page)
+                check(store.panel.value == null)
+            }
+        }
+        val basic = store.state.value
+        val switched = basic.copy(account = otherKey)
+        check(switched.publicPostsOwner == otherKey && switched.copy(account = account).publicPostsOwner == null)
+        check(switched.copy(locked = true).publicPostsOwner == null)
+        check(switched.copy(stage = TGStage.LOADING).publicPostsOwner == null)
+        check(switched.copy(verifying = true).publicPostsOwner == null)
+        store.adoptAccounts(catalog.also { ownerInfo.put("premium", true) })
+        check(store.state.value.publicPostsOwner == account)
+        store.openPanel("posts")
+        check(store.panel.value?.page == "posts")
+        store.panel.value = null
+        store.adoptAccounts(catalog.also { ownerInfo.remove("premium") })
+        check(store.state.value.publicPostsOwner == null)
         store.openPanel("calendar", -44L, 19L)
         val route = store.panel.value!!
         check(route.account == account && route.topic == 19L && route.peer == -44L)
@@ -209,10 +237,152 @@ fun main(args: Array<String>) = runBlocking {
         check(sent.count { it.page == "save" } == 1 && sent.last().page == "posts")
     } finally { store.stop(); scope.cancel() }
 }
+
+private suspend fun checkFriends() {
+    val steps = mutableListOf<TGPanelQuery>()
+    var live = true
+    var completed = 0
+    var count = 250
+    var fail = false
+    val token = "local-only"
+    val big = "9007199254740993"
+    val go = JSONObject().put("page", "friends")
+    fun picker(page: String) = TGPanelMachine(TGPanelQuery(page), { live }, { query ->
+        steps += query
+        when (query.page) {
+            "story_editor" -> JSONObject("""{"fields":[{"key":"caption","value":"before"}]}""")
+            "friends" -> {
+                check(query.args.length() == 0)
+                val fields = JSONArray()
+                repeat(count) { i ->
+                    val name = when (i) {
+                        0 -> "José Álvarez"
+                        1 -> "Zoe\u0308"
+                        2 -> "José Álvarez"
+                        else -> "Contact $i"
+                    }
+                    fields.put(JSONObject().put("label", name).put("key", if (i == 0) big else i.toString())
+                        .put("value", i == 0).put("kind", "toggle"))
+                }
+                JSONObject().put("fields", fields).put("submit", JSONObject().put("page", "friends_set")
+                    .put("args", JSONObject().put("token", token).put("untrusted", "drop")))
+            }
+            "friends_set" -> {
+                check(query.args.length() == 2 && query.args.getString("token") == token)
+                if (fail) error("offline")
+                JSONObject().put("done", true)
+            }
+            else -> error(query.page)
+        }
+    }, {}, { completed++ }, { it.message ?: "error" })
+    val model = picker("story_editor")
+    model.start()
+    model.edit(model.state.value.top!!, "caption", "unsaved")
+    val story = model.state.value.top!!
+    model.press(story, go)
+    val canceled = model.state.value.top!!
+    val selection = canceled.friends!!
+    check(selection.contacts.size == count && selection.matching("   ") === selection.contacts)
+    check(selection.matching("  JOSe alva ").map { it.key } == listOf(big, "2"))
+    check(selection.matching("ZOÉ").single().key == "1" && selection.matching("nobody").isEmpty())
+    model.chooseFriends(canceled, true)
+    check(selection.selected().length() == count && model.state.value.top === canceled)
+    model.back()
+    check(model.state.value.top === story && steps.map { it.page } == listOf("story_editor", "friends"))
+    model.press(story, go)
+    val form = model.state.value.top!!
+    val choices = form.friends!!
+    check(choices.selected().get(0) == big && choices.selected().length() == 1)
+    model.chooseFriends(canceled, false)
+    model.press(canceled, canceled.body.getJSONObject("submit"))
+    check(choices.selected().length() == 1 && steps.size == 3)
+    model.chooseFriends(form, true, choices.matching("zoe").single().key)
+    model.chooseFriends(form, true, "99999999")
+    check(choices.selected().length() == 2 && choices.matching("zoe").single().checked.value)
+    val save = form.body.getJSONObject("submit")
+    model.press(form, JSONObject(save.toString()))
+    check(steps.size == 3)
+    live = false
+    model.chooseFriends(form, false)
+    model.press(form, save)
+    check(steps.size == 3 && choices.selected().length() == 2)
+    live = true
+    fail = true
+    model.press(form, save)
+    check(model.state.value.error == "offline" && model.state.value.top === form)
+    check(choices.selected().length() == 2 && steps.size == 4)
+    fail = false
+    model.press(form, save)
+    val selected = steps.last().args.getJSONArray("selected")
+    check(selected.length() == 2 && selected.get(0) == big && selected.get(1) == "1")
+    check(model.state.value.top === story && story.values["caption"] == "unsaved")
+    check(steps.size == 5 && completed == 0)
+    val direct = picker("friends")
+    direct.start()
+    val child = direct.state.value.top!!
+    direct.chooseFriends(child, false)
+    direct.press(child, child.body.getJSONObject("submit"))
+    check(direct.state.value.finished && completed == 1 && steps.last().args.getJSONArray("selected").length() == 0)
+    count = 0
+    val empty = picker("friends")
+    empty.start()
+    val blank = empty.state.value.top!!
+    check(blank.friends!!.matching("").isEmpty())
+    empty.press(blank, blank.body.getJSONObject("submit"))
+    check(steps.last().page == "friends")
+}
+
+private fun checkLists() {
+    val chat = requireNotNull(TGChat.from(JSONObject("""{
+        "id":9,"name":"Testing","preview":"A😀B","preview_id":50,"preview_thumb":true,"preview_media":"photo",
+        "preview_formats":[[1,3,"spoiler",""],[3,100,"bold",""],[30,50,"link",""]],"emojis":[["123","😀"]]}""")))
+    check(chat.previewThumb && chat.previewMedia == "photo" && chat.previewId == 50L)
+    check(chat.previewEmoji.size == 1)
+    val excerpt = chat.excerpt()
+    check(excerpt.text == "A••B" && excerpt.emoji.isEmpty() && excerpt.formats == listOf(TGFormat(3,4,"bold")))
+    check(chat.copy(previewFormats = emptyList()).excerpt().text == "A😀B")
+    val muted = chat.copy(muted = true, unread = 99)
+    val mentioned = chat.copy(id = 10, mentions = 1, muted = true)
+    val marked = chat.copy(id = 11, unreadMark = true)
+    val archived = chat.copy(id = 12, unread = 1, muted = true)
+    val state = TGChatsState(chats = listOf(muted, mentioned, marked), archived = listOf(archived, chat),
+        folders = listOf(TGFolder(1, "All", setOf(9,10,11,12,13), emptyList()),
+            TGFolder(2, "Silent", setOf(9,12), emptyList()),
+            TGFolder(3, "Mentions", setOf(10), emptyList()), TGFolder(4, "Empty", setOf(13), emptyList())))
+    check(tgFolderBadges(state) == mapOf(1L to TGFolderBadge(4,true), 2L to TGFolderBadge(2,false),
+        3L to TGFolderBadge(1,true), 4L to TGFolderBadge(0,false)))
+    check(tgFolderBadges(state.copy(archived = null)).getValue(2) == TGFolderBadge(1,false))
+    val request = JSONObject("""{"messages":[
+        {"id":1,"text":"earlier"},{"id":2,"text":"hidden","protected":true},
+        {"id":3,"text":"secret","formats":[[0,6,"spoiler",""]]},
+        {"id":4,"caption":"caption","visual":true,"kind":"image","out":true}]}""")
+    val preview = chat.peekRows(request)
+    check(preview.map { it.previewId } == listOf(3L,4L))
+    check(preview.first().excerpt().text == "••••••" && preview.last().preview == "caption")
+    check(preview.last().out && preview.last().previewThumb)
+    check(chat.copy(protected = true).peekRows(request).isEmpty())
+    check(chat.copy(kind = "secret").peekRows(request).isEmpty())
+    check(chat.peekRows(JSONObject()).isEmpty())
+    val account = requireNotNull(TGAccount.from(JSONObject("""{"key":"qa","name":"Alex","emoji_status":"5","emoji_status_until":1}""")))
+    check(account.emojiStatus == null)
+}
 '''
 
 
 class AndroidTelegramPanel(unittest.IsolatedAsyncioTestCase):
+    def test_public_text_search_reacts_to_the_active_account_in_both_designs(self):
+        app = Path(__file__).parents[1] / 'native/android/App'
+        for name in ('TGModernChatList.kt', 'TGChatList.kt'):
+            self.assertIn('TGGlobalFilterBar(store, chats, modern = ', (app / name).read_text())
+        search = (app / 'TGGlobalSearch.kt').read_text()
+        self.assertIn('store.rememberShell { it.publicPostsOwner }', search)
+        self.assertIn('if (postsOwner == owner)', search)
+        self.assertIn('store.state.value.publicPostsOwner == owner', search)
+        panel = (app / 'TGTelegramPanel.kt').read_text()
+        self.assertIn('tgPublicPostPage(start.page) && postsOwner != start.account', panel)
+        self.assertIn('state.history.any { tgPublicPostPage(it.query.page) }', panel)
+        self.assertIn('store.state.value.publicPostsOwner == start.account', panel)
+
     @unittest.skipUnless(existing.native.kotlin_toolchain(), 'Requires Kotlin')
     async def test_real_state_machine_and_preview(self):
         backend = existing.preview.PreviewCore('cloud-nine')

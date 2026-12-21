@@ -13,6 +13,62 @@ async function telegramTools(page='home',peer=0,topic_id=null,args={},resume=nul
     panel.querySelector('h3').textContent=data.title;
     body.replaceChildren();
     function back() { if (busy) return; if (stack.length>1) {stack.pop();paint();} else closeSheet(); }
+    panel.classList.toggle('friends-picker', frame.query.page==='friends');
+    if (frame.query.page==='friends') {
+      const fields=data.fields||[];
+      const selected=frame.selected??=new Set(fields.filter(f=>f.value===true).map(f=>f.key));
+      const save=button(data.submit?.title||t('Guardar'),()=>{
+        frame.scroll=panel.scrollTop;
+        if(data.submit) run(data.submit,{selected:[...selected]});
+      });
+      save.disabled=!data.submit;
+      const title=h('div',{class:'friends-heading'},button(t('Cancelar'),back),h('strong',{},data.title),save);
+      // Local search only. Never register contacts with the global search history.
+      const search=h('input',{type:'text',inputmode:'search',autocomplete:'off',dir:'auto',
+        placeholder:t('Buscar'),'aria-label':t('Buscar'),value:frame.filter||''});
+      const rows=h('div',{class:'friends-rows'});
+      const choices=fields.map(f=>[f,searchText(f.label)]);
+      function drawFriends() {
+        frame.filter=search.value;
+        const needle=searchText(search.value);
+        const visible=needle?choices.filter(([,name])=>name.includes(needle)):choices;
+        let index=0;
+        rows.replaceChildren();
+        const batch=()=>{
+          const fragment=document.createDocumentFragment(),end=Math.min(index+80,visible.length);
+          for(;index<end;index++) {
+            const f=visible[index][0];
+            const [row,input]=check(f.label,selected.has(f.key));
+            input.setAttribute('role','switch');
+            input.addEventListener('change',()=>input.checked?selected.add(f.key):selected.delete(f.key));
+            fragment.append(row);
+          }
+          if(index<visible.length) {
+            const more=button(t('Más'),()=>{more.remove();batch();});
+            fragment.append(more);
+            if(typeof IntersectionObserver==='function') {
+              observer?.disconnect();
+              observer=new IntersectionObserver(entries=>{
+                if(entries[0].isIntersecting&&rows.contains(more)&&live()){
+                  observer.disconnect();more.remove();batch();
+                }
+              },{root:panel,rootMargin:'350px'});
+              observer.observe(more);
+            }
+          }
+          rows.append(fragment);
+        };
+        batch();
+      }
+      const choose=on=>{selected.clear();if(on) for(const f of fields) selected.add(f.key);drawFriends();};
+      let observer;
+      search.addEventListener('input',drawFriends);
+      body.append(title,h('p',{dir:'auto',class:'muted'},data.info||''),search,
+        bulkButtons(()=>choose(true),()=>choose(false)),rows);
+      drawFriends();
+      panel.scrollTop=frame.scroll||0;
+      return;
+    }
     if (stack.length>1) body.append(button(t('Volver'),back));
     if(data.animation_id) body.append(customEmoji(data.animation_id,data.emoji||'✨',false));
     if(data.matrix?.length && data.qr) {
@@ -166,6 +222,7 @@ async function telegramTools(page='home',peer=0,topic_id=null,args={},resume=nul
           shortcutField.dispatchEvent(new Event('input',{bubbles:true}));
         }
         if(query.page==='identity'||query.page==='quick_send') return closeSheet();
+        if(query.page==='friends_set') { stack.pop(); if(!stack.length) return closeSheet(); paint(); return; }
         if(!action.refresh) stack.pop();
         if(!stack.length) return closeSheet();
         // Refresh a read-only parent. A previous edit token must never be resubmitted.

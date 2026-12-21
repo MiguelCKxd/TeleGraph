@@ -301,6 +301,11 @@ struct TGChatListView: View {
     @State private var afterMenu: TGAfterMenu?
     @State private var pendingAction: TGChatActionRequest?
     @State private var storyPicker = false
+    @State private var storyDeck = TGListStoryDeck()
+    private var storyHeader: Bool {
+        !archive && theme.presentation.headerStories && !editingList && chats.selection.isEmpty
+            && !searching && !searchActive
+    }
     private var header: TGListHeader {
         TGListHeader(store: store, edit: { withAnimation(theme.spring) { editing = .active } },
                      search: { focused = true }, compose: compose, camera: { storyPicker = true }, push: push)
@@ -375,7 +380,7 @@ struct TGChatListView: View {
                     .background(alignment: .top) { if showPins { TGPinUnderlay(edge: pinEdge.start) } }
                     .coordinateSpace(name: TGPinMarker.space)
                     .overlay(alignment: .top) {
-                        if theme.presentation.topGradient || theme.presentation.telegramBlur {
+                        if theme.presentation.telegramBlur {
                             TGListFade(edge: pinEdge, pins: showPins).frame(height: 12)
                         }
                     }
@@ -407,8 +412,9 @@ struct TGChatListView: View {
         }
         .onChange(of: listMenu) { _, shown in if !shown { menuClosing = true } }
         .background {
-            if !archive && (header.left.contains(.camera) || header.right.contains(.camera)) {
-                TGListStoryPicker(store: store, presented: $storyPicker).id(store.revision)
+            if !archive {
+                TGListStoryPicker(store: store, presented: $storyPicker, deck: storyDeck, showHeader: storyHeader,
+                                  openChat: { push(.chat($0)) }).id(store.revision)
             }
         }
         .onChange(of: store.revision) { storyPicker = false }
@@ -547,7 +553,9 @@ struct TGChatListView: View {
             }
             let title = archive ? store.t("Archivados") : store.listHeading(theme)
             TGBarTitle(text: title, label: TGInlineLabel(store: store, text: title,
-                status: archive ? nil : store.listHeadingStatus(theme), account: store.account)) { EmptyView() }
+                status: archive ? nil : store.listHeadingStatus(theme), account: store.account)) {
+                    if storyHeader { TGCompactStories(deck: storyDeck, motion: storyDeck.motion, store: store) }
+                }
             if !archive { TGConnectionStatus(store: store) { Task { await chats.reconnect() } } }
             if editing.isEditing {
                 TGButton(store.t("Listo"), primary: true) { withAnimation(theme.spring) { editing = .inactive; chats.selection.removeAll() } }
@@ -648,7 +656,7 @@ struct TGChatListView: View {
                     .lineLimit(1)
                     .tgReservingWidth(of: TGInlineLabel(store: store, text: title, emoji: folder?.emoji ?? [])
                         .font(theme.ems(1, bold: true)).lineLimit(1))
-                if let folder { TGFolderCount(unread: chats.unread(in: folder), modern: false) }
+                if let folder { TGFolderCount(unread: chats.unread(in: folder), active: on || chats.hasUnmutedUnread(in: folder), modern: false) }
             }
                 .padding(.horizontal, theme.emLength(0.6))
                 .frame(minHeight: max(theme.presentation.buttonHeight, theme.emLength(2.25)))
@@ -682,6 +690,7 @@ struct TGChatListView: View {
         Section {
             // 5.1: the top of the list, where a new folder starts.
             Color.clear.frame(height: 0).plainRow(theme).id(TGListTop.id).accessibilityHidden(true)
+                .background { if storyHeader { TGStoryPullProbe(motion: storyDeck.motion) } }
                 .onAppear { topShown = true; syncHold() }
                 .onDisappear { topShown = false; syncHold() }
             if !archive && searchActive {
@@ -773,7 +782,9 @@ struct TGChatListView: View {
             .transaction(value: rows.isEmpty) { $0.animation = nil }
             .animation(theme.spring, value: chats.orderRevision)
             // 5.1: the archive refreshes the archive (it refreshed the main list under it).
-            .refreshable { if archive { await chats.loadArchived() } else { await chats.refresh() } }
+            .modifier(TGListStoryRefresh(deck: storyDeck, available: !archive, enabled: storyHeader, store: store, picker: $storyPicker) {
+                if archive { await chats.loadArchived() } else { await chats.refresh() }
+            })
             .task(id: archive ? nil : chats.folder) { if !archive { await unjoined.load(store, chats: chats) } }
             // 5.1: another folder starts at its top, not at the place the last one was scrolled to.
             .onChange(of: chats.folder) { TGListTop.scroll(reader) }
@@ -833,6 +844,11 @@ struct TGChatListView: View {
             })
             .background { if showPins && chat.pinned { TGPinMarker(edge: pinEdge).background(theme.pinnedFill) } }
             .padding(.trailing, chat.botHasMainApp && !editing.isEditing && chats.selection.isEmpty ? 80 : 0)
+            .overlay(alignment: .leading) {
+                if !archive && theme.presentation.listAvatars && !editingList && chats.selection.isEmpty {
+                    TGListStoryRing(deck: storyDeck, chat: chat, modern: false)
+                }
+            }
             .overlay(alignment: .trailing) {
                 if chat.botHasMainApp && !editing.isEditing && chats.selection.isEmpty {
                     TGOpenBotApp(store: store, peer: chat.id, name: chat.name)
@@ -1195,7 +1211,7 @@ struct TGChatRow: View {
         else if !chat.draft.isEmpty {
             TGInlineLabel(store: store, text: chat.draft, emoji: chat.draftEmoji, prefix: Text(store.t("Draft") + ": ")).foregroundStyle(theme.danger)
         } else {
-            TGInlineLabel(store: store, text: chat.preview, emoji: chat.previewEmoji,
+            TGChatPreviewLine(store: store, chat: chat,
                           prefix: chat.out && !chat.preview.isEmpty ? Text(store.t("Tu") + ": ")
                               : chat.previewAuthor.map { Text($0 + ": ").foregroundStyle(theme.text) } ?? Text(""))
                 .foregroundStyle(theme.secondary)
@@ -1503,8 +1519,10 @@ struct TGOnlineDot: View {
     let size: CGFloat
     let ring: Color
 
+    static func diameter(_ size: CGFloat) -> CGFloat { max(8, size * 0.3) }
+
     var body: some View {
-        let side = max(8, size * 0.3)
+        let side = Self.diameter(size)
         Circle().fill(Color(red: 0.2, green: 0.78, blue: 0.35))
             .frame(width: side, height: side)
             .overlay(Circle().strokeBorder(ring, lineWidth: max(2, side * 0.14)))
@@ -1553,27 +1571,35 @@ struct TGFolderTags: View {
 @available(iOS 17.0, *)
 struct TGFolderCount: View {
     let unread: Int
+    let active: Bool
     let modern: Bool
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        let unread = self.unread > 99 ? "99+" : String(self.unread)
-        if self.unread > 0 {
-            if modern {
-                Text(verbatim: unread).font(theme.font(.caption, bold: true)).foregroundStyle(theme.background)
-                    .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18).background(theme.modernBadge, in: Capsule())
-            } else {
-                Text(verbatim: unread).font(theme.ems(0.75, bold: true)).foregroundStyle(theme.background)
-                    .padding(.horizontal, 4).background(theme.strong)
-            }
+        if unread > 0 {
+            Text(verbatim: String(unread))
+                .font(modern ? theme.ems(14.0 / 17.0) : theme.ems(0.8))
+                .monospacedDigit().lineLimit(1).fixedSize()
+                .foregroundStyle(active ? theme.accentInk : theme.text)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 18, minHeight: 18)
+                .background(active ? theme.modernBadge : theme.text.opacity(0.23), in: Capsule())
+                .contentTransition(.numericText())
         }
     }
 }
 
 @available(iOS 17.0, *)
 extension TGFolder {
-    func unreadChats(in list: [TGChat]) -> Int {
-        list.lazy.filter { $0.hasUnread && !$0.muted && chats.contains($0.id) }.count
+    /// Membership already reflects the folder's exclude-muted and explicit-include rules.
+    /// A muted unread chat still counts. Only the badge's tint depends on notification state.
+    func unreadChats(in list: [TGChat]) -> (total: Int, unmuted: Bool) {
+        var count = 0, active = false
+        for row in list where row.hasUnread && chats.contains(row.id) {
+            count += 1
+            if !row.muted { active = true }
+        }
+        return (count, active)
     }
 
     /// The SwiftUI colour of a tag colour index (0-6).
@@ -1646,8 +1672,8 @@ struct TGChatMenu: View {
 
     @ViewBuilder
     private func options(_ chat: TGChat) -> some View {
-            if !chat.preview.isEmpty {
-                Button { open(.chat(chat)); dismiss() } label: { TGChatPreviewMessage(store: store, chat: chat) }
+            if !muting && !request.muting {
+                Button { open(.chat(chat)); dismiss() } label: { TGReadOnlyChatPeek(store: store, chat: chat, classic: true) }
                     .buttonStyle(TGItemPressStyle())
                     .padding(.horizontal, theme.emLength(0.4))
                     .padding(.bottom, theme.emLength(0.4))

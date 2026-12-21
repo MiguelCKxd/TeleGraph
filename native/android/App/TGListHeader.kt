@@ -93,6 +93,7 @@ internal fun TGListHeadingLabel(
     }
     val lines = if (density.fontScale >= 1.3f && (!style.fontSize.isSp || style.fontSize.value <= 28f)) 2 else 1
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        TGCompactStoryFaces(store)
         Text(text, style = style, modifier = Modifier.weight(1f, fill = false),
             maxLines = lines, overflow = TextOverflow.Ellipsis)
         val active = badge?.takeIf { it == status && !store.state.value.asciiText }

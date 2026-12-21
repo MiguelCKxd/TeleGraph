@@ -11,6 +11,7 @@ public struct TGAccount: Identifiable, Hashable, Sendable {
     public let alias: String
     public let userID: Int64?
     public let current: Bool
+    public let premium: Bool
     public let failure: String
     public let emojiStatus: TGEmojiStatus?
     public var id: String { key }
@@ -22,6 +23,7 @@ public struct TGAccount: Identifiable, Hashable, Sendable {
         alias = value["alias"]?.string ?? ""
         userID = value["user_id"]?.int
         current = value["current"]?.bool ?? false
+        premium = value["premium"]?.bool == true
         failure = value["failure"]?.string ?? ""
         emojiStatus = TGEmojiStatus(value)
     }
@@ -1174,7 +1176,7 @@ public final class TGStore: ObservableObject {
         "Add to profile", "No messages yet", "Send a message or tap the sticker", "Music",
         "monthly users", "Open in Telegram", "Showing saved news", "Shuffle",
         "Repeat", "Packs", "View {count} packs",
-        "Chat header gradient", "App name", "Account name", "Custom text", "Show my emoji status in the chat list header",
+        "Chat header gradient", "App name", "Account name", "Custom text", "Show my emoji status in the chat list header", "Stories in the chat list header",
         "Top gradient", "Gray background for pinned chats", "Telegram blur", "Show peer colors",
         "Bottom bar style", "Search bubble", "Show tab labels", "Tab color",
         "Tab order", "Third-party verification", "Colored silhouettes",

@@ -43,6 +43,20 @@ public struct TGSettingOption: Hashable, Sendable {
     let label: String
 }
 
+/// This choice belongs to the device. It never enters the shared appearance payload.
+enum TGChatListMenuStyle: String {
+    case telegraph, system
+    static let preference = "tg.native.chat-list-menu"
+
+    static func selected(in defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: preference).flatMap(Self.init(rawValue:)) ?? .telegraph
+    }
+
+    func save(in defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.preference)
+    }
+}
+
 /// A row of Settings. Its `key` says what it changes: `s:` a setting (api_settings), `l:` the appearance
 /// (api_appearance), `p:` «Composición de la interfaz», `f:` a complex feature, `a:` an action; phase 3o: `m:` my
 /// profile, `k:` the app lock, `g:` Telegram's privacy, `c:` an account and `alias:` its alias; phase 3p: `d:` the
@@ -284,8 +298,10 @@ private let tgPresentationDefaults: [String: JSONValue] = [
     "default_photo_quality": .string("sd"), "default_video_quality": .string("original"),
     "format_position": .string("below"), "format_visibility": .string("selection"),
     "large_emoji": .bool(true), "suggest_animated_emoji": .bool(true), "sticker_suggestions": .string("all"),
+    "account_menu_status": .string("badge"),
+    "header_stories": .bool(false),
     "chat_top_gradient": .bool(false),
-    "top_gradient": .bool(false), "pinned_background": .bool(false), "telegram_blur": .bool(false),
+    "pinned_background": .bool(false), "telegram_blur": .bool(false),
     "peer_colors": .bool(true), "tab_style": .string("current"), "tab_order": .string(""),
     "tab_labels": .bool(true), "tab_search": .bool(false), "tab_overflow": .string("custom"),
 ]
@@ -607,12 +623,21 @@ public final class TGSettings: ObservableObject {
                 toggle("tab_search", "Search bubble"),
             ] + (TGTab.usesSystemBar(store.theme) ? [overflowChoices(warning: false)] : []) + [
                 .link(key: "a:list_header", label: t("Chat list header buttons"), value: ""),
+                .choice(key: "ios:chat_list_menu", label: t("Menú del chat") + " · " + t("Moderno"),
+                        value: TGChatListMenuStyle.selected().rawValue, options: [
+                            TGSettingOption(value: TGChatListMenuStyle.telegraph.rawValue, label: "TeleGraph"),
+                            TGSettingOption(value: TGChatListMenuStyle.system.rawValue, label: t("Sistema") + " (iOS)")
+                        ]),
                 choose("list_title_mode", "Título de la lista de chats", [("app", "App name"), ("chats", "Chats"),
                     ("account", "Account name"), ("custom", "Custom text")]),
             ] + (shown("list_title_mode").string == "custom" ? [
                 .field(key: "p:list_title", label: t("Custom text"), value: tgDescribe(shown("list_title")),
                        placeholder: name.isEmpty ? "TeleGraph" : name, limit: 80),
             ] : []) + [
+                choose("account_menu_status", t("Cuentas") + " · " + t("Menú"),
+                       [("badge", t("Foto") + " + " + t("Emoji status")),
+                        ("unicode", t("Foto") + " + " + t("Emoji") + " (Unicode)"), ("photo", t("Foto"))]),
+                toggle("header_stories", "Stories in the chat list header"),
                 toggle("list_status", "Show my emoji status in the chat list header"),
                 choose("primary_action", "Acción de cabecera", [("menu", "Menú"), ("compose", "Nuevo chat")]),
                 choose("header_alignment", "Alineación de cabecera", [("left", "Izquierda"), ("center", "Centrada")]),
@@ -640,13 +665,12 @@ public final class TGSettings: ObservableObject {
                 toggle("list_badges", "Contadores en la lista de chats"),
                 // 5.1.1 (2): the «Archivados» row over the list (it can also be hidden from its own menu).
                 toggle("archive_row", "Archived chats in the chat list"),
-                toggle("top_gradient", "Top gradient"),
-                toggle("telegram_blur", "Telegram blur"),
+                toggle("telegram_blur", "Difuminado de la cabecera de la lista de chats"),
                 toggle("pinned_background", "Gray background for pinned chats"),
                 toggle("peer_colors", "Show peer colors"),
             ]),
             TGSettingSection(title: t("Mensajes y burbujas"), rows: [
-                toggle("chat_top_gradient", "Chat header gradient"),
+                toggle("chat_top_gradient", "Difuminado de la cabecera del chat"),
                 choose("bubble_alignment", "Alineación de burbujas", [("direction", "Según remitente"), ("start", "Todas al inicio"),
                                                                        ("end", "Todas al final"), ("center", "Centradas")]),
                 number("bubble_width", "Ancho máximo de burbujas (%)", 50, 100, 50),
@@ -791,22 +815,75 @@ public final class TGSettings: ObservableObject {
         ]
     }
 
+    private func searchAliases(for key: String) -> String {
+        switch key {
+        case "ios:chat_list_menu":
+            t("Lista de chats") + " " + t("Preview") + " " + t("Sistema") +
+                " menú contextual mantener pulsado miniatura vista previa nativo sistema TeleGraph iOS chat list context menu long press preview system native"
+        case "p:telegram_blur":
+            t("Telegram blur") + " " + t("Top gradient") +
+                " telegram chat list header blur top gradient degradado superior difuminado desenfoque de la cabecera de la lista de chats"
+        case "n:keep_picker":
+            t("Close picker after choosing an emoji or sticker")
+        default: ""
+        }
+    }
+
+    // Full names should not match the other header, its buttons or its stories.
+    private func headerSearchTarget(_ words: [String]) -> String? {
+        switch words.joined(separator: " ") {
+        case "cabecera de la lista de chats", "chat list header", "top gradient", "degradado superior",
+             "telegram blur", "difuminado de telegram", "chat list header blur":
+            return "p:telegram_blur"
+        case "cabecera del chat", "chat header", "chat header gradient", "chat header blur":
+            return "p:chat_top_gradient"
+        default:
+            if words == tgSettingWords(t("Top gradient")) || words == tgSettingWords(t("Telegram blur")) {
+                return "p:telegram_blur"
+            }
+            if words == tgSettingWords(t("Chat header gradient")) { return "p:chat_top_gradient" }
+            return nil
+        }
+    }
+
     /// «Buscar en ajustes»: every row of every section with all the words, its section kept around it.
     func matches(_ query: String? = nil) -> [TGSettingMatch] {
         let words = tgSettingWords(query ?? self.query)
         guard !words.isEmpty else { return [] }
-        return TGSettingsTab.allCases.flatMap { tab in
+        // Both designs show the actual switch in the results. Match its former
+        // translated name separately from the section so "degradado de burbujas"
+        // doesn't find the header just because it lives in "Mensajes y burbujas".
+        let headerTerms = ["difuminado", "desenfoque", "difuminar", "desenfocar", "degradado",
+                           "cabecera", "encabezado", "blur", "gradient", "header"]
+        let formerName = tgSettingWords(t("Chat header gradient")).joined(separator: " ")
+        let headerText = headerTerms.joined(separator: " ") +
+            " appearance apariencia conversation de la del chat barra superior dentro de un chat en la conversacion menu"
+        let matchesHeader = words.allSatisfy { formerName.contains($0) } ||
+            (words.contains { word in word.count >= 3 && headerTerms.contains { $0.hasPrefix(word) } } &&
+             words.allSatisfy { headerText.contains($0) })
+        let target = headerSearchTarget(words)
+        let tabs: [TGSettingsTab] = target == nil ? TGSettingsTab.allCases : [.appearance]
+        var matches = tabs.flatMap { tab in
             let tabLabel = t(tab.label)
             return sections(tab, searching: true).compactMap { section -> TGSettingMatch? in
                 let rows = section.rows.filter { row in
-                    // The wording used before 4.2 (including «pegatina») still finds the switch.
-                    let alias = row.key == "n:keep_picker" ? t("Close picker after choosing an emoji or sticker") : ""
+                    if let target { return target == row.key }
+                    if matchesHeader && row.key == "p:chat_top_gradient" { return true }
+                    let alias = searchAliases(for: row.key)
                     let haystack = tgSettingWords([tabLabel, section.title, row.label, row.note, row.shown, alias].joined(separator: " ")).joined(separator: " ")
                     return words.allSatisfy { haystack.contains($0) }
                 }
                 return rows.isEmpty ? nil : TGSettingMatch(tab: tab, section: TGSettingSection(title: section.title, rows: rows))
             }
         }
+        // Keep the conversation control above the list and bubble colours for
+        // broad searches, without reordering unrelated results or Settings.
+        if matchesHeader, words.contains(where: headerTerms.contains),
+           let index = matches.firstIndex(where: { $0.section.rows.first?.key == "p:chat_top_gradient" }), index > 0 {
+            let chat = matches.remove(at: index)
+            matches.insert(chat, at: 0)
+        }
+        return matches
     }
 
     // MARK: what a row does
@@ -841,6 +918,10 @@ public final class TGSettings: ObservableObject {
         defer { if pending[key] == value { pending[key] = nil } }
         let name = parts[1]
         switch parts[0] {
+        case "ios" where name == "chat_list_menu":
+            guard let raw = value.string, let style = TGChatListMenuStyle(rawValue: raw) else { return false }
+            style.save()
+            return true
         case "s": return await save(.object([name: value]))
         case "f": return await save(.object(["advanced_features": .object([name: value])]))
         case "l": return await saveLook(.object([name: value]))
@@ -1034,6 +1115,7 @@ public final class TGSettings: ObservableObject {
             guard let self else { return }
             let before = text("language")
             guard let result = await call({ try await self.api.resetSettings(scope: .string(scope), account: self.owner) }), result.object != nil else { return }
+            if scope == "appearance" || scope == "all" { TGChatListMenuStyle.telegraph.save() }
             if result["settings"]?.object != nil { values = result["settings"]! }
             if result["appearance"]?.object != nil { look = result["appearance"]! }
             logoDraft = nil

@@ -110,10 +110,61 @@ struct TGCloudAction: Identifiable {
     }
 }
 
+/// Keep Telegram IDs as decimal strings. A partial or malformed list must never
+/// replace a user's close friends, even if a stale server offers a submit button.
+struct TGCloseFriends {
+    struct Contact: Identifiable {
+        let id: String
+        let name: String
+    }
+
+    let contacts: [Contact]
+    let selected: Set<String>
+    private let submit: TGCloudAction?
+    var canSave: Bool { submit != nil }
+
+    init?(_ data: JSONValue) {
+        let fields = data["fields"]?.array ?? []
+        guard TGCloudAction(data["more"]) == nil, (data["buttons"]?.array ?? []).isEmpty else { return nil }
+        var seen = Set<String>(), marked = Set<String>()
+        var items: [Contact] = []
+        items.reserveCapacity(fields.count)
+        for field in fields {
+            guard field["kind"] == "toggle", let key = field["key"]?.string,
+                  let id = Int64(key), id > 0, String(id) == key, seen.insert(key).inserted,
+                  let name = field["label"]?.string, !name.isEmpty, let on = field["value"]?.bool else { return nil }
+            items.append(Contact(id: key, name: name))
+            if on { marked.insert(key) }
+        }
+        contacts = items
+        selected = marked
+        if items.isEmpty {
+            submit = nil
+        } else {
+            guard var action = TGCloudAction(data["submit"]), action.page == "friends_set",
+                  let token = action.args["token"]?.string, !token.isEmpty else { return nil }
+            action.args = ["token": .string(token)]
+            submit = action
+        }
+    }
+
+    func saving(_ chosen: Set<String>) -> TGCloudAction? {
+        guard var action = submit else { return nil }
+        // JSONValue also represents nil literals. Use Optional.none to omit unchecked rows.
+        let ids = contacts.compactMap { contact -> JSONValue? in
+            chosen.contains(contact.id) ? .string(contact.id) : .none
+        }
+        guard ids.count == chosen.count else { return nil }
+        action.args["selected"] = .array(ids)
+        return action
+    }
+}
+
 struct TGCloudFrame: Identifiable {
     let id = UUID()
     let request: TGCloudAction
     let response: JSONValue
+    let friends: TGCloseFriends?
     var rows: [JSONValue]
     var more: TGCloudAction?
     var values: [String: JSONValue] = [:]
@@ -127,7 +178,7 @@ struct TGCloudFrame: Identifiable {
     }
 
     var submit: TGCloudAction? {
-        guard var action = TGCloudAction(response["submit"]) else { return nil }
+        guard request.page != "friends", var action = TGCloudAction(response["submit"]) else { return nil }
         for field in fields {
             guard let key = field["key"]?.string, let value = values[key] else { continue }
             if request.page == "away", ["start", "end"].contains(key), values["mode"] != "custom" { continue }
@@ -163,8 +214,10 @@ struct TGCloudFrame: Identifiable {
     init(request: TGCloudAction, response: JSONValue) {
         self.request = request
         self.response = response
+        friends = request.page == "friends" ? TGCloseFriends(response) : nil
         rows = response["rows"]?.array ?? []
         more = TGCloudAction(response["more"])
+        guard request.page != "friends" else { return }
         for field in fields {
             guard let key = field["key"]?.string else { continue }
             values[key] = field["value"] ?? (field["kind"]?.string == "toggle" ? false : "")
@@ -290,6 +343,19 @@ private enum TGCloudDate {
             do {
                 guard let response = try await request(action) else { return }
                 if let text = response["notice"]?.string { notice = text }
+                if action.page == "friends_set" {
+                    guard response["done"]?.bool == true else { throw URLError(.cannotParseResponse) }
+                    // Restore the exact parent frame. Refreshing story_editor would
+                    // discard changes to the caption and audience in its draft.
+                    if let previous = history.popLast() {
+                        current = previous
+                    } else {
+                        completed = response
+                        if let notice { store.toast = notice }
+                        finish = true
+                    }
+                    return
+                }
                 if response["done"]?.bool == true {
                     completed = response
                     // A sent message is terminal even after a nested picker.
@@ -329,6 +395,10 @@ private enum TGCloudDate {
                     current?.append(response)
                     if let info = response["info"]?.string { notice = info }
                 } else {
+                    let applied = ["forum_order", "forum_move"].contains(action.page) ?
+                        TGCloudAction(.forum_view, args: [:]) : action
+                    let page = TGCloudFrame(request: applied, response: response)
+                    if action.page == "friends", page.friends == nil { throw URLError(.cannotParseResponse) }
                     if let current, !action.replace {
                         // Side-by-side navigation switches siblings without stacking
                         // copies of the previous day or administration filter.
@@ -337,9 +407,7 @@ private enum TGCloudDate {
                         if !siblings || history.isEmpty { history.append(current) }
                     }
                     let title = current?.values["title"]
-                    let applied = ["forum_order", "forum_move"].contains(action.page) ?
-                        TGCloudAction(.forum_view, args: [:]) : action
-                    current = TGCloudFrame(request: applied, response: response)
+                    current = page
                     if action.replace && action.page == "album_create", let title { current?.values["title"] = title }
                 }
             } catch {
@@ -351,7 +419,7 @@ private enum TGCloudDate {
     private func request(_ action: TGCloudAction) async throws -> JSONValue? {
         guard valid, let owner else { return nil }
         var args = action.args
-        if initial.args["compact"] == true { args["compact"] = true }
+        if initial.args["compact"] == true, action.page != "friends", action.page != "friends_set" { args["compact"] = true }
         let result = try await store.client.bound(to: owner).telegramPanel(
             account: .string(owner), page: .string(action.page), peer: .number(Double(peer)),
             topicId: topic.map { .number(Double($0)) }, args: .object(args))
@@ -528,6 +596,63 @@ private struct TGCloudField: View {
 }
 
 @available(iOS 17.0, *)
+private struct TGCloseFriendsForm: View {
+    let store: TGStore
+    let picker: TGCloseFriends
+    let info: String
+    let busy: Bool
+    let cancel: () -> Void
+    let submit: (TGCloudAction) -> Void
+    @Environment(\.tgTheme) private var theme
+    @State private var chosen: Set<String>
+
+    init(store: TGStore, picker: TGCloseFriends, info: String, busy: Bool,
+         cancel: @escaping () -> Void, submit: @escaping (TGCloudAction) -> Void) {
+        self.store = store
+        self.picker = picker
+        self.info = info
+        self.busy = busy
+        self.cancel = cancel
+        self.submit = submit
+        _chosen = State(initialValue: picker.selected)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: theme.modern ? 14 : theme.emLength(0.6)) {
+                if !info.isEmpty {
+                    Text(verbatim: info)
+                        .font(theme.modern ? theme.font(.footnote) : theme.ems(0.9))
+                        .foregroundStyle(theme.modern ? theme.secondary : theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                TGNamedSelectionRows(store: store, items: picker.contacts, name: \.name, chosen: $chosen, modern: theme.modern)
+            }
+            .padding(theme.modern ? 20 : 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .disabled(busy)
+        .scrollDismissesKeyboard(.interactively)
+        .background(theme.background.ignoresSafeArea())
+        .navigationTitle(store.panelText("Close friends"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(store.t("Cancelar"), action: cancel).disabled(busy)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                if busy { ProgressView() }
+                else {
+                    Button(store.t("Guardar")) {
+                        if let action = picker.saving(chosen) { submit(action) }
+                    }.disabled(!picker.canSave)
+                }
+            }
+        }
+    }
+}
+
+@available(iOS 17.0, *)
 struct TGCloudPanel: View {
     @ObservedObject var store: TGStore
     let entry: TGCloudEntry
@@ -548,32 +673,45 @@ struct TGCloudPanel: View {
         _stories = StateObject(wrappedValue: TGStories(store: store))
     }
 
-    var body: some View {
-        NavigationStack {
-            Group {
-                if let frame = session.current {
-                    layout(frame).id(frame.id).disabled(session.busy)
-                } else if !session.busy {
-                    Button(store.t("Retry")) { session.perform(session.initial) }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(theme.background.ignoresSafeArea())
-            .overlay { if session.busy { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
-            .navigationTitle(session.current?.response["title"]?.string ?? store.panelText(entry.title))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !session.history.isEmpty {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { session.back() } label: { Label(store.t("Volver"), systemImage: "chevron.backward") }
-                            .disabled(session.busy)
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { end() } label: { Label(store.t("Cerrar"), systemImage: "xmark") }
-                }
+    private var page: some View {
+        Group {
+            if let frame = session.current {
+                layout(frame).id(frame.id).disabled(session.busy)
+            } else if !session.busy {
+                Button(store.t("Retry")) { session.perform(session.initial) }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.background.ignoresSafeArea())
+        .overlay { if session.busy { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
+        .navigationTitle(session.current?.response["title"]?.string ?? store.panelText(entry.title))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !session.history.isEmpty {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { session.back() } label: { Label(store.t("Volver"), systemImage: "chevron.backward") }
+                        .disabled(session.busy)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { end() } label: { Label(store.t("Cerrar"), systemImage: "xmark") }
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            if let frame = session.current, let friends = frame.friends {
+                TGCloseFriendsForm(store: store, picker: friends, info: frame.response["info"]?.string ?? "",
+                                   busy: session.busy, cancel: {
+                    if session.history.isEmpty { end() } else { session.back() }
+                }, submit: { action in
+                    if session.current?.id == frame.id { session.perform(action) }
+                })
+                .id(frame.id)
+            } else { page }
+        }
+        .interactiveDismissDisabled(session.current?.friends != nil && (session.busy || !session.history.isEmpty))
         .tint(theme.controlStrong)
         .onAppear { if session.current == nil, !session.busy { session.perform(session.initial) } }
         .onDisappear { if !stories.viewing { session.close() } }

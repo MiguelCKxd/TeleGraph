@@ -4,10 +4,12 @@ import UIKit
 /// Hand focus to the same conversation only when a width change moves it between
 /// navigation stacks. Never keep a request alive across an ordinary pop or a lock.
 @MainActor final class TGComposerFocus {
+    private(set) var layoutRevision = 0
     var editing: (UUID, Int, Int64)?
     private var pending: (Int, Int64, TimeInterval)?
 
     func transfer() {
+        layoutRevision &+= 1
         pending = editing.map { ($0.1, $0.2, ProcessInfo.processInfo.systemUptime) }
         editing = nil
     }

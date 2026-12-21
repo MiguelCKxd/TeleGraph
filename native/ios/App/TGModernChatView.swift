@@ -316,6 +316,19 @@ struct TGModernChatScreen: View {
         }
         // 5.1.1: the search's results as a list, over the chat.
         .overlay { if mine, conversation.finding { TGChatFinderResults(store: store, finder: conversation.finder, modern: true) } }
+        // Phase 3l: the chat's own background (or the interface's picture).
+        .background {
+            ZStack {
+                theme.background
+                TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id)
+                    .environment(\.tgShareChatArt, theme.presentation.chatTopGradient)
+            }.ignoresSafeArea()
+        }
+        .overlayPreferenceValue(TGChatHeaderArt.self) { art in
+            if theme.presentation.chatTopGradient { TGChatTopFade(art: art) }
+        }
+        // Insert these controls after the backdrop so the blur continues
+        // behind them and accounts for their actual heights, even with large type.
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 if mine, conversation.preview { TGPreviewStrip(store: store, conversation: conversation, modern: true) }
@@ -360,13 +373,8 @@ struct TGModernChatScreen: View {
                                modern: true, focusRevision: conversation.focusRevision))
         .tgKeyboardHeld($keyboardHold)
         .onPreferenceChange(TGStickerExpanded.self) { expandedPicker = $0 }
-        // Phase 3l: the chat's own background (or the interface's picture).
-        .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
         .navigationBarTitleDisplayMode(.inline)
-        .overlay(alignment: .top) {
-            if theme.presentation.chatTopGradient { TGChatTopFade() }
-        }
         .tgBarBackground(theme, chatGradient: theme.presentation.chatTopGradient)
         .tgNoTopBlur(theme)
         .toolbar {

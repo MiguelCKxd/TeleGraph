@@ -236,7 +236,7 @@ private val FEATURES_OFF = setOf("keep_loaded", "preload_startup", "media_origin
 /** «Composición de la interfaz» (presentation.py DEFAULTS), for what the appearance file leaves out. */
 private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
     "controls" to "brackets", "navigation" to "menu", "header_alignment" to "left", "separators" to "dashed",
-    "list_title_mode" to "app", "list_status" to true,
+    "list_title_mode" to "app", "list_status" to true, "header_stories" to false, "account_menu_status" to "badge",
     "separator_inset" to 0, "separator_intensity" to 10, "row_height" to 0, "avatar_size" to 0, "title_weight" to 700, "show_online" to true,
     "private_sender_names" to true, "bubble_border" to true, "bubble_width" to 88, "list_title" to "",
     "primary_action" to "menu", "text_decoration" to true, "message_font_size" to 0, "header_font_size" to 0,
@@ -495,6 +495,11 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                     text("app_display_name").ifEmpty { "TeleGraph" }, 80),
             ) else emptyList()) + listOf(
                 toggle("list_status", "Show my emoji status in the chat list header"),
+                toggle("header_stories", "Stories in the chat list header"),
+                TGSettingRow.Choice("p:account_menu_status", t("Cuentas") + " · " + t("Menú"), shown("account_menu_status")?.toString() ?: "badge", listOf(
+                    TGSettingOption("badge", t("Foto") + " + " + t("Emoji status")),
+                    TGSettingOption("unicode", t("Foto") + " + " + t("Emoji") + " (Unicode)"),
+                    TGSettingOption("photo", t("Foto")))),
                 choose("primary_action", "Acción de cabecera", listOf("menu" to "Menú", "compose" to "Nuevo chat")),
                 choose("header_alignment", "Alineación de cabecera", listOf("left" to "Izquierda", "center" to "Centrada")),
                 number("button_height", "Altura mínima de botones (px)", 44, 80, 44),

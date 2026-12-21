@@ -113,6 +113,59 @@ struct TGSettingPaletteSheet: View {
     }
 }
 
+/// Search only changes the rows on screen. Bulk selection always includes hidden matches.
+@available(iOS 17.0, *)
+struct TGNamedSelectionRows<Item: Identifiable>: View {
+    let store: TGStore
+    let items: [Item]
+    let name: KeyPath<Item, String>
+    @Binding var chosen: Set<Item.ID>
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+    @State private var query = ""
+
+    private var shown: [Item] {
+        let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if wanted.isEmpty { return items }
+        return items.filter { $0[keyPath: name].range(of: wanted, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
+
+    private func binding(_ id: Item.ID) -> Binding<Bool> {
+        Binding(get: { chosen.contains(id) }, set: { on in if on { chosen.insert(id) } else { chosen.remove(id) } })
+    }
+
+    @ViewBuilder private var commands: some View {
+        if modern {
+            Button(store.t("Select all")) { chosen = Set(items.map(\.id)) }.foregroundStyle(theme.controlStrong)
+            Button(store.t("Desmarcar todos")) { chosen.removeAll() }.foregroundStyle(theme.controlStrong)
+        } else {
+            TGButton(store.t("Select all")) { chosen = Set(items.map(\.id)) }
+            TGButton(store.t("Desmarcar todos")) { chosen.removeAll() }
+        }
+    }
+
+    var body: some View {
+        let visible = shown
+        TGComposeField(label: store.t("Buscar"), text: $query, modern: modern)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: modern ? 16 : theme.emLength(0.3)) { commands }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 10) { commands }
+        }
+        .disabled(items.isEmpty)
+        if visible.isEmpty {
+            Text(store.t("Sin resultados.")).font(modern ? theme.font(.body) : theme.ems(0.9)).foregroundStyle(theme.muted)
+        } else {
+            LazyVStack(alignment: .leading, spacing: modern ? 14 : theme.emLength(0.6)) {
+                ForEach(visible) { item in
+                    TGComposeToggle(label: item[keyPath: name], isOn: binding(item.id), modern: modern)
+                }
+            }
+        }
+    }
+}
+
 /// «Nombres de chats para Siri» (chooseSiriChats): the account's chats to tick, with a search, all or none and «Guardar».
 @available(iOS 17.0, *)
 struct TGSettingSiriSheet: View {
@@ -122,7 +175,6 @@ struct TGSettingSiriSheet: View {
     let modern: Bool
     @Environment(\.tgTheme) private var theme
     @State private var chosen: Set<Int64>
-    @State private var query = ""
 
     init(store: TGStore, settings: TGSettings, chats: [TGSiriChat], modern: Bool) {
         self.store = store
@@ -132,40 +184,13 @@ struct TGSettingSiriSheet: View {
         _chosen = State(initialValue: Set(chats.filter(\.selected).map(\.id)))
     }
 
-    private var shown: [TGSiriChat] {
-        let wanted = query.trimmingCharacters(in: .whitespaces)
-        if wanted.isEmpty { return chats }
-        return chats.filter { $0.name.range(of: wanted, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
-    }
-
-    private func binding(_ id: Int64) -> Binding<Bool> {
-        Binding(get: { chosen.contains(id) }, set: { on in if on { chosen.insert(id) } else { chosen.remove(id) } })
-    }
-
     var body: some View {
         TGComposeForm(store: store, title: store.t("Nombres de chats para Siri"), action: store.t("Guardar"), modern: modern, ready: true,
                       submit: { await settings.saveSiri(chosen) }, close: settings.dismiss) {
             Text(store.t("Siri podrá usar los nombres de los chats que selecciones en esta cuenta."))
                 .font(modern ? theme.font(.footnote) : theme.ems(0.9)).foregroundStyle(modern ? theme.secondary : theme.text)
                 .fixedSize(horizontal: false, vertical: true)
-            TGComposeField(label: store.t("Buscar"), text: $query, modern: modern)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            HStack(spacing: modern ? 16 : theme.emLength(0.3)) {
-                if modern {
-                    Button(store.t("Select all")) { chosen.formUnion(chats.map(\.id)) }.foregroundStyle(theme.controlStrong)
-                    Button(store.t("Desmarcar todos")) { chosen.removeAll() }.foregroundStyle(theme.controlStrong)
-                } else {
-                    TGButton(store.t("Select all")) { chosen.formUnion(chats.map(\.id)) }
-                    TGButton(store.t("Desmarcar todos")) { chosen.removeAll() }
-                }
-            }
-            if shown.isEmpty {
-                Text(store.t("Sin resultados.")).font(modern ? theme.font(.body) : theme.ems(0.9)).foregroundStyle(theme.muted)
-            }
-            ForEach(shown) { chat in
-                TGComposeToggle(label: chat.name, isOn: binding(chat.id), modern: modern)
-            }
+            TGNamedSelectionRows(store: store, items: chats, name: \.name, chosen: $chosen, modern: modern)
         }
     }
 }

@@ -1293,3 +1293,105 @@ button.tool-item:focus-visible, button.tool-item:hover { background:var(--select
   .large-type #composer-line textarea { min-height:max(44px,1.65em);padding-block:.12em; }
 }
 @media (max-height:820px) { .large-type .chat-jumps { flex-direction:row-reverse; } }
+
+.telegram-tools.friends-picker > :is(h3,button.btn) {display:none}
+.friends-picker .friends-heading {display:flex;align-items:center;justify-content:space-between;gap:4px;position:sticky;top:0;z-index:1;background:var(--panel,var(--bg));padding:4px 0}
+.friends-heading strong {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.friends-heading button.btn {padding-inline:6px;flex-shrink:0}
+.friends-picker .bulk-buttons {display:flex;flex-wrap:wrap}
+.friends-picker .friends-rows .check {display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:center;width:100%;min-height:44px;gap:12px}
+.friends-rows .check span {overflow-wrap:anywhere;min-width:0}
+.friends-rows input[role=switch] {appearance:none;-webkit-appearance:none;width:48px;min-width:48px;height:29px;min-height:29px;flex-shrink:0;border:0;border-radius:20px;padding:3px;background:rgba(127,127,127,.45);margin:0;cursor:pointer}
+.friends-rows input[role=switch]:checked {background:var(--accent)}
+.friends-rows input[role=switch]::before {content:"";display:block;width:23px;height:23px;background:white;border-radius:50%}
+.friends-rows input[role=switch]:checked::before {margin-inline-start:auto}
+
+/* Chat list (5.3.2). Keep avatar and separator measurements unchanged. */
+#chatlist .chat-avatar-button.story-avatar {
+  position:relative; border-radius:50%; overflow:visible; flex:none;
+}
+#chatlist .chat-avatar-button.story-avatar > .avatar { border-radius:50%; }
+#chatlist .chat-avatar-button.story-avatar::after {
+  content:""; position:absolute; inset:-3px; border-radius:50%; border:1.5px solid var(--muted);
+}
+#chatlist .chat-avatar-button.story-avatar.unread::after,
+.chat-story-strip .story-ring.unread, #chat-list-title .story-ring.unread, .stories .story-ring.unread {
+  border-color:var(--accent,var(--strong)); border-width:2px;
+}
+#chat-list-title.with-story-stack { display:flex; align-items:center; gap:5px; }
+html[data-header-alignment=center] #chat-list-title.with-story-stack { justify-content:center; }
+#chat-list-title.with-story-stack > .name { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.story-stack, .chat-story-item { display:flex; align-items:center; background:none; padding:0; border:0; }
+.story-stack { flex:none; min-height:36px; }
+.story-stack .story-ring { padding:1px; border:1.5px solid var(--muted); background:var(--ui-panel,var(--panel)); }
+.story-stack .story-ring + .story-ring { margin-inline-start:-10px; }
+.story-stack.narrow .story-ring + .story-ring, .story-stack.short { display:none; }
+.story-stack[aria-expanded=true] .story-ring { display:none; }
+.story-stack[aria-expanded=true]::before { content:'⌃'; min-width:28px; color:var(--accent,var(--strong)); }
+.story-stack .story-ring .avatar { width:21px; height:21px; font-size:10px; border-radius:50%; }
+.chat-story-strip {
+  display:flex; align-items:center; overflow-x:auto; overflow-y:hidden; scrollbar-width:none;
+  padding-inline:var(--inset); gap:.45em; background-color:var(--ui-panel,var(--panel));
+  max-height:0; visibility:hidden; opacity:0;
+  transition:max-height .22s ease-out, opacity .18s ease-out, visibility 0s linear .22s;
+}
+.chat-story-strip.expanded { max-height:7em; visibility:visible; opacity:1; transition-delay:0s; }
+.chat-story-strip.instant, html[data-motion-off] .chat-story-strip { transition:none; }
+@media (prefers-reduced-motion:reduce) { .chat-story-strip { transition:none; } }
+.chat-story-item { flex:none; width:5.4em; flex-direction:column; gap:.3em; padding-block:.45em; }
+.chat-story-item .story-ring { border-color:var(--muted); }
+.chat-story-item .story-ring .avatar { border-radius:50%; }
+.chat-story-item > [dir] { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.8em; }
+#tabs .folder-unread {
+  display:inline-block; min-width:1.55em; text-align:center; border-radius:1em; margin-inline-start:.4em;
+  font-size:.82em; line-height:1.5; font-weight:600; padding-inline:.35em;
+  background:var(--ui-badge, var(--accent,var(--strong))); color:var(--bg);
+}
+#tabs .tab:not(.on) .folder-unread.muted { background:var(--muted); }
+html[data-hide-list-badges] #tabs .folder-unread { display:none; }
+
+/* Put the top fade below the sticky tabs, never across the first row at rest.
+   Fade from the same grey as the header while the last pinned row passes it. */
+.chat-list-scroll { overflow-anchor:none; }
+.chat-list-header.bar, .chat-list-header.search, .chat-list-header.tabs { border-bottom-color:transparent; }
+html:is([data-list-blur],[data-list-gradient]) .chat-list-scroll > #chatlist::before {
+  top:var(--folder-height,0px); opacity:var(--list-fade,0); height:2.1em; margin-bottom:-2.1em;
+  background:linear-gradient(rgba(var(--pin-rgb),var(--pin-coverage,0)),rgba(var(--pin-rgb),var(--pin-coverage,0))),
+    var(--ui-panel,var(--panel));
+}
+html[data-list-blur]:not([data-list-gradient]) .chat-list-scroll > #chatlist::before {
+  background:transparent;
+}
+html[data-list-blur] .chat-list-scroll > #tabs:not(:empty) {
+  background-color:var(--ui-panel,var(--panel));
+}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
+  @media not all and (prefers-reduced-transparency:reduce) {
+    html[data-list-blur][data-list-gradient] .chat-list-scroll > #chatlist::before {
+      background:linear-gradient(rgba(var(--pin-rgb),var(--pin-coverage,0)),transparent),
+        color-mix(in srgb,var(--ui-panel,var(--panel)) 50%,transparent);
+    }
+    html[data-list-blur] .chat-list-scroll > #tabs:not(:empty) {
+      background-color:color-mix(in srgb,var(--ui-panel,var(--panel)) 67%,transparent);
+      background-image:linear-gradient(rgba(var(--pin-rgb),calc(.86 * var(--pin-coverage,0))),
+        rgba(var(--pin-rgb),calc(.86 * var(--pin-coverage,0))));
+      backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
+    }
+  }
+}
+/* The bookmark inside a row is an image. Only the Saved Messages profile
+   button in the conversation toolbar needs its own 44px minimum hit area. */
+#chatlist .row .avatar.saved-avatar { min-width:0; min-height:0; }
+
+.summary-photo {display:inline-block;width:1.16em;height:1.16em;object-fit:cover;vertical-align:-.22em;border-radius:.2em;margin-inline-end:.28em}
+.summary-author {color:var(--text)}
+.chat-peek {display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;gap:4px;overflow:hidden;height:clamp(125px,35vh,350px);height:clamp(125px,35dvh,350px);padding:8px;isolation:isolate;border-radius:12px;background:var(--bg);pointer-events:none}
+.chat-peek:empty {display:none}
+.chat-peek .msg {flex:none;display:block;max-width:90%;width:fit-content;border-radius:12px;margin:0;padding:5px 9px;overflow-wrap:anywhere;white-space:pre-wrap}
+.chat-peek .msg.out {align-self:flex-end}
+.chat-peek .peek-text {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;overflow:hidden}
+.chat-peek .msg small {opacity:.72;font-size:.7em;float:inline-end}
+.chat-peek .peek-photo {display:block;max-width:100%;max-height:min(20vh,150px);max-height:min(20dvh,150px);border-radius:8px;object-fit:cover}
+.account-menu-line {display:flex;align-items:center;gap:.45em;max-width:100%}
+.account-menu-line .avatar {flex:none;width:2em;height:2em}
+.account-menu-name {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}

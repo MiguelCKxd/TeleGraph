@@ -545,6 +545,40 @@ private final class TGMenuOverlay: UIView {
         return best
     }
 
+    /// Reuse the live message rectangles. Even a photo taller than the viewport
+    /// has a well-defined point at the centre of the reader's screen.
+    func readingPoint(width: CGFloat, focus: Int) -> TGConversation.ReadingPoint? {
+        var best: TGConversation.ReadingPoint?
+        for anchor in anchors.allObjects {
+            guard anchor.window != nil, let id = anchor.source?.link.id,
+                  let scroll = anchor.scroll, anchor.isDescendant(of: scroll) else { continue }
+            let viewport = scroll.bounds.inset(by: scroll.adjustedContentInset)
+            let frame = anchor.convert(anchor.bounds, to: scroll)
+            guard let candidate = TGConversation.ReadingPoint.capture(id, frame: frame, viewport: viewport,
+                                                                        width: width, focus: focus) else { continue }
+            if let best, abs(best.screen - 0.5) <= abs(candidate.screen - 0.5) { continue }
+            best = candidate
+        }
+        return best
+    }
+
+    /// The lazy stack may still be estimating rows. Return false until this
+    /// message exists at its new size, so the caller can bring it into view.
+    func alignReadingPoint(_ point: TGConversation.ReadingPoint) -> Bool {
+        guard let anchor = anchors.allObjects.first(where: { $0.window != nil && $0.source?.link.id == point.id }),
+              let scroll = anchor.scroll, anchor.isDescendant(of: scroll),
+              !scroll.isDragging, !scroll.isTracking else { return false }
+        let inset = scroll.adjustedContentInset
+        let viewport = scroll.bounds.inset(by: inset)
+        let frame = anchor.convert(anchor.bounds, to: scroll)
+        guard frame.height > 0, viewport.height > 0 else { return false }
+        var offset = scroll.contentOffset
+        offset.y = point.offset(frame: frame, viewport: viewport, current: offset.y, minimum: -inset.top,
+                                maximum: scroll.contentSize.height + inset.bottom - scroll.bounds.height)
+        if abs(scroll.contentOffset.y - offset.y) > 0.5 { scroll.setContentOffset(offset, animated: false) }
+        return true
+    }
+
     private func anchor(at location: CGPoint, in view: UIView) -> TGMenuSource.Anchor? {
         anchors.allObjects.first {
             $0.window != nil && $0.isDescendant(of: view) && $0.bounds.contains($0.convert(location, from: view))

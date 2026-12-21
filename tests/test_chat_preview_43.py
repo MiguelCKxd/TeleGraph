@@ -1,5 +1,5 @@
 """4.3: «Vista previa» of a chat from the list (opened without marking it as read, as in Web) and
-Moderno's «Menú del chat» swipe opening the same system menu as holding the row."""
+Moderno's «Menú del chat» swipe opening the same scrollable menu as holding the row."""
 from pathlib import Path
 import unittest
 
@@ -61,11 +61,46 @@ class ChatPreview(unittest.TestCase):
 
     def test_modern_swipe_menu_is_the_long_press_menu(self):
         modern = read(IOS / 'TGModern.swift')
-        self.assertIn('menuFor = (chat.id, UUID(), false)', modern)
-        self.assertIn('if menuFor.mute { muteDurations(chat) } else { menu(chat, nested: true) }', modern)
+        self.assertIn('Button { peek.show(chat, in: store) }', modern)
+        self.assertIn('TGPeekGesture { if !editingList { peek.show(chat, in: store) } }', modern)
+        self.assertIn('TGChatPeekOverlay(store: store', modern)
+        self.assertIn('menu(chat, nested: true)', modern)
+        # A mute-only swipe still opens its native submenu or the fallback dialog.
         self.assertIn('control.performPrimaryAction()', modern)
-        # Systems without performPrimaryAction keep the old dialog.
-        self.assertIn('TGMenuOpener(token: menuFor.token) { if menuFor.mute { muting = chat } else { peeking = chat } }', modern)
+        self.assertIn('TGMenuOpener(token: muteMenu.token) { muting = chat }', modern)
+
+    def test_scrolling_peek_and_explicit_preview_are_separate(self):
+        peek = read(IOS / 'TGChatPreview.swift')
+        modern = read(IOS / 'TGModern.swift')
+        self.assertIn('guard !peek.blocking else { return }', modern)
+        self.assertIn('onDismiss: { peek.finished(store, chats: chats) }', modern)
+        self.assertIn('store.conversation.previewNext = chat.id; path.append(.chat(chat))', modern)
+        self.assertIn('TGPeekTranscript', peek)
+        self.assertIn('TGPeekActions', peek)
+        self.assertIn('.tgGlass(store.theme', peek)
+        self.assertIn('args: ["before": .number(Double(before))]', peek)
+        self.assertIn('cursor < before', peek)
+        self.assertIn('store.account == target.account', peek)
+        self.assertIn('store.revision == target.revision', peek)
+        self.assertIn('requestedBefore == before', peek)
+        self.assertIn('!Task.isCancelled', peek)
+        self.assertNotIn('store.conversation.', peek)
+        self.assertNotIn('markRead(', peek)
+
+    def test_menu_order_and_dismissal(self):
+        modern = read(IOS / 'TGModern.swift')
+        menu = modern.split('private func menu(_ chat: TGChat', 1)[1].split('private func muteOrUnmute', 1)[0]
+        actions = ('"Select"', 'TGModernChatActions(', '"Abrir chat"', '"Preview"', '"Scheduled messages"',
+                   'chats.markRead', 'chats.pin', 'muteDurations(chat)', 'chats.archive', 'chats.movePin',
+                   'store.chatTools', 'store.endings')
+        indices = [menu.index(action) for action in actions]
+        self.assertEqual(indices, sorted(indices))
+        peek = read(IOS / 'TGChatPreview.swift')
+        self.assertIn('.onTapGesture { presentation.close() }', peek)
+        self.assertIn('.accessibilityAction(.escape)', peek)
+        self.assertIn('presentation.close(then: action)', peek)
+        self.assertIn('pending = nil', peek)
+        self.assertNotIn('UIContextMenuInteraction', peek)
 
 
 if __name__ == '__main__':

@@ -24,13 +24,18 @@ private val sourceFilters = linkedMapOf("all" to "All", "users" to "Private chat
 @Composable
 internal fun TGGlobalFilterBar(store: TGStore, chats: TGChatsState, modern: Boolean) {
     val owner = chats.account ?: return
+    val postsOwner by store.rememberShell { it.publicPostsOwner }
     var show by remember(owner) { mutableStateOf(false) }
     val filters = chats.filters
     val theme = LocalTGTheme.current
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         TGComposeButton(store.t("Search filters"), modern, { show = true }, primary = filters.active)
-        TGComposeButton(store.t("Public posts"), modern, { store.openPanel("posts") })
+        if (postsOwner == owner) {
+            TGComposeButton(store.t("Public posts"), modern, {
+                if (store.state.value.publicPostsOwner == owner) store.openPanel("posts")
+            })
+        }
         if (filters.active) {
             val names = listOfNotNull(
                 if (filters.kind != "all") mediaFilters[filters.kind] else null,

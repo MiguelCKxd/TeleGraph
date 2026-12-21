@@ -7,7 +7,7 @@ DEFAULTS = {
     'avatar_size': 0, 'title_weight': 700, 'title_color': '', 'secondary_color': '',
     'panel_color': '', 'separator_color': '', 'badge_color': '', 'control_color': '',
     'show_online': True, 'private_sender_names': True, 'bubble_border': True,
-    'list_title_mode': 'app', 'list_status': True,
+    'list_title_mode': 'app', 'list_status': True, 'header_stories': False, 'account_menu_status':'badge',
     'bubble_width': 88, 'list_title': '', 'primary_action': 'menu', 'text_decoration': True,
     'message_font_size': 0, 'header_font_size': 0, 'name_font_size': 0,
     'preview_font_size': 0, 'metadata_font_size': 0, 'message_line_height': 0,
@@ -36,6 +36,7 @@ DEFAULTS = {
 }
 CHOICES = {'controls': ('brackets', 'plain', 'icons'), 'navigation': ('menu', 'tabs'),
            'header_alignment': ('left', 'center'), 'separators': ('dashed', 'solid', 'none'),
+           'account_menu_status': ('badge','unicode','photo'),
            'list_title_mode': ('app', 'chats', 'account', 'custom'),
            'primary_action': ('menu', 'compose'),
            'bubble_alignment': ('direction', 'start', 'end', 'center'),
