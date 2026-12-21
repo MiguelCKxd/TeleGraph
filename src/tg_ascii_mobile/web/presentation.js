@@ -1,7 +1,7 @@
 // User-facing appearance options. Defaults preserve the existing interface.
 (() => {
   const labels = ['Chat list header buttons', 'The main menu stays available. Extra buttons are grouped when space is limited.',
-    'Chat header gradient', 'App name', 'Account name', 'Custom text', 'Show my emoji status in the chat list header',
+    'Stories in the chat list header', 'Chat header gradient', 'App name', 'Account name', 'Custom text', 'Show my emoji status in the chat list header',
     'Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors',
     'Bottom bar style', 'Custom', 'Search bubble', 'Show tab labels', 'Tab color', 'Tab order',
     'Folder tags in the chat list', 'Estilo de controles', 'Entre corchetes', 'Sin corchetes', 'Iconos', 'Navegación', 'Menú',
@@ -88,6 +88,8 @@
     html.toggleAttribute('data-list-gradient', p.top_gradient === true);
     html.toggleAttribute('data-chat-gradient', p.chat_top_gradient === true);
     html.toggleAttribute('data-list-blur', p.telegram_blur === true);
+    html.toggleAttribute('data-motion-off', !!state.settings?.reduce_animations);
+    if (document.getElementById('chatlist')) queueChatList();
     html.toggleAttribute('data-folder-tags', state.appearance?.native?.folder_tags === true);
     // 5.1.1: «Tamaño de los chats», a percentage of Telegram's row (presentation.list_size), sets the row, the photo
     // and the room around it; the preview lines are chosen apart and the row's text grows or shrinks so they fit
@@ -324,7 +326,7 @@
     } else if (key === 'settings') {
       for (const account of state.accounts || []) {
         if (!account.label) continue;
-        items.push([mark(account.current) + (account.alias || account.label), () => { if (!account.current) switchAccount(account.key); }]);
+        items.push([accountMenuLabel(account,mark(account.current) + (account.alias || account.label)), () => { if (!account.current) switchAccount(account.key); }]);
       }
       items.push([t('Añadir cuenta'), async () => { if (await flushOpenDrafts()) await attempt(() => api('account.add')); }]);
     }
@@ -430,6 +432,10 @@
           h('label', {class:'setting', 'data-presentation-key':'list_title'}, h('span', {}, t('Custom text')),
             h('input', {type:'text', maxlength:80, 'aria-label':t('Custom text'), value:p.list_title || '',
               placeholder:state.settings.app_display_name || 'TeleGraph', onchange:event => save({list_title:event.target.value})})) : null,
+        choose('account_menu_status', t('Cuentas')+' · '+t('Menú'), [
+          ['badge', t('Foto')+' + '+t('Emoji status')],['unicode', t('Foto')+' + '+t('Emoji')+' (Unicode)'],
+          ['photo',t('Foto')]], 'badge'),
+        toggle('header_stories', 'Stories in the chat list header', false),
         toggle('list_status', 'Show my emoji status in the chat list header'),
         choose('primary_action','Acción de cabecera',[['menu','Menú'],['compose','Nuevo chat']], 'menu'),
         headerEditor(p, save),

@@ -56,6 +56,12 @@ struct TGWindowWorkspace: ViewModifier {
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 .environment(\.layoutDirection, .leftToRight)
             }
+            // The gradient is shared across both columns. Measure the current scene
+            // once, including its safe areas, instead of caching a portrait key window
+            // in each equatable bubble. Only the gradient reads this environment key.
+            .environment(\.tgBubbleViewport, CGSize(
+                width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
+                height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom))
             .environment(\.tgWindowWide, windows.wide)
             .onChange(of: geo.size, initial: true) { _, size in windows.measure(size) }
             .onChange(of: typeSize, initial: true) { _, size in windows.measure(text: size) }

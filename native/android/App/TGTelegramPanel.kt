@@ -138,7 +138,9 @@ internal fun TGTelegramPanelHost(store: TGStore, modern: Boolean, navigate: (TGC
         } else LaunchedEffect(stories) { story = null }
     }
     val start = request ?: return
-    if (revision != start.revision || store.state.value.locked || start.account != store.state.value.account) {
+    val postsOwner by store.rememberShell { it.publicPostsOwner }
+    if (revision != start.revision || store.state.value.locked || start.account != store.state.value.account ||
+        (tgPublicPostPage(start.page) && postsOwner != start.account)) {
         LaunchedEffect(start) { store.panel.compareAndSet(start, null) }
         return
     }
@@ -150,11 +152,13 @@ internal fun TGTelegramPanelHost(store: TGStore, modern: Boolean, navigate: (TGC
                 it.account == start.account && it.revision == start.revision && !it.locked && it.stage == TGStage.READY
             }
             TGPanelMachine(TGPanelQuery(start.page, start.args), ::active, { query ->
-                check(active())
+                check(active() && (!tgPublicPostPage(query.page) || store.state.value.publicPostsOwner == start.account))
                 val params = mutableMapOf<String, Any>("page" to query.page, "account" to start.account,
                     "peer" to start.peer, "args" to query.args)
                 start.topic?.let { params["topic_id"] = it }
-                client.callOnce("telegram_panel", params) as JSONObject
+                val result = client.callOnce("telegram_panel", params) as JSONObject
+                check(!tgPublicPostPage(query.page) || store.state.value.publicPostsOwner == start.account)
+                result
             }, { body ->
                 if (body.optBoolean("sent") && start.input != null && body.optLong("peer", start.peer) == start.peer)
                     store.conversation.panelSent(start.input, start.peer, start.topic, start.reply)
@@ -185,14 +189,29 @@ internal fun TGTelegramPanelHost(store: TGStore, modern: Boolean, navigate: (TGC
                 }
             }, { tgFailure(store, it) })
         }
-        TGPanelDialog(store, machine, modern)
+        TGPanelDialog(store, machine, modern, start, postsOwner)
     }
 }
 
 @Composable
-private fun TGPanelDialog(store: TGStore, machine: TGPanelMachine, modern: Boolean) {
+private fun TGPanelDialog(store: TGStore, machine: TGPanelMachine, modern: Boolean, start: TGPanelRequest, postsOwner: String?) {
     val state by machine.state.collectAsState()
     val top = state.top
+    if (postsOwner != start.account && state.history.any { tgPublicPostPage(it.query.page) }) {
+        // A pending confirmation can sit above multiple pages. Close them together on revocation.
+        LaunchedEffect(start) { store.panel.compareAndSet(start, null) }
+        return
+    }
+    val initialOwner = remember(machine) { postsOwner }
+    if (start.page == "home" && start.peer == 0L && top?.query?.page == "home" &&
+        initialOwner != postsOwner && !state.busy) {
+        // Only refresh the idle tools index. Preserve any open editor until the user returns.
+        LaunchedEffect(start, postsOwner) {
+            store.panel.compareAndSet(start, TGPanelRequest(start.account, start.revision, start.page,
+                start.peer, start.topic, start.args))
+        }
+        return
+    }
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val saved = rememberSaveableStateHolder()
@@ -216,11 +235,20 @@ private fun TGPanelDialog(store: TGStore, machine: TGPanelMachine, modern: Boole
         }
         Column(surface.padding(14.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TGSymbolButton(if (state.history.size > 1) "‹" else "×",
-                    store.t(if (state.history.size > 1) "Back" else "Cancelar"), machine::back)
+                if (top?.friends != null && window.screenWidthDp >= 360 && window.fontScale <= 1.25f) {
+                    TGComposeButton(store.t("Cancelar"), modern, machine::back, modifier = Modifier.heightIn(min = 44.dp))
+                    Spacer(Modifier.width(8.dp))
+                } else TGSymbolButton(if (state.history.size > 1 && top?.friends == null) "‹" else "×",
+                    store.t(if (state.history.size > 1 && top?.friends == null) "Back" else "Cancelar"), machine::back)
                 Text(top?.body?.panelText("title") ?: store.t("Telegram tools"), Modifier.weight(1f).tgHeading(),
                     style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
+                if (top?.friends?.contacts?.isNotEmpty() == true) {
+                    top.body.optJSONObject("submit")?.let { save ->
+                        TGComposeButton(save.panelText("title"), modern, { click(save) }, primary = true,
+                            enabled = !state.busy, modifier = Modifier.heightIn(min = 44.dp))
+                    }
+                }
             }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = theme.controlStrong)
             state.error?.let {
@@ -233,13 +261,19 @@ private fun TGPanelDialog(store: TGStore, machine: TGPanelMachine, modern: Boole
                         if (machine.state.value.history.none { it.position == top.position }) saved.removeState(top.position)
                     }
                 }
+                if (top.friends != null) {
+                    TGPanelFriendsList(store, machine, top, top.friends, modern, !state.busy)
+                    return@SaveableStateProvider
+                }
                 val buttons = top.body.panelList("buttons")
                 val month = top.body.panelText("month")
                 val days = remember(top.rows, month) {
                     if (month.isEmpty()) emptyList() else top.rows.filter { it.optInt("day") in 1..31 }
                 }
-                val rows = remember(top.rows, days) {
-                    if (days.isEmpty()) top.rows else top.rows.filter { it.optInt("day") !in 1..31 }
+                val rows = remember(top.rows, days, postsOwner) {
+                    val list = if (days.isEmpty()) top.rows else top.rows.filter { it.optInt("day") !in 1..31 }
+                    if (postsOwner != null || top.query.page != "home") list
+                    else list.filterNot { it.optJSONObject("action")?.panelText("page") == "posts" }
                 }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(11.dp)) {
@@ -299,6 +333,38 @@ private fun TGPanelDialog(store: TGStore, machine: TGPanelMachine, modern: Boole
             confirmButton = { TextButton(onClick = { scope.launch { machine.confirm(prompt) } }) {
                 Text(store.t("Confirm"), color = if (prompt.action.optBoolean("danger")) theme.danger else theme.controlStrong)
             } })
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.TGPanelFriendsList(store: TGStore, machine: TGPanelMachine, page: TGPanelPage,
+                                          friends: TGPanelFriends, modern: Boolean, enabled: Boolean) {
+    val theme = LocalTGTheme.current
+    var query by remember(friends) { mutableStateOf("") }
+    val shown = remember(friends, query) { friends.matching(query) }
+    val info = page.body.panelText("info")
+    LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (info.isNotBlank()) item { Text(info, style = theme.style(TGTextStyle.BODY, color = theme.secondary)) }
+        if (friends.contacts.isNotEmpty()) {
+            item {
+                TGComposeField(store.t("Buscar"), query, { query = it }, modern, capitalize = false, outlined = true)
+            }
+            item {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TGComposeButton(store.t("Select all"), modern, { machine.chooseFriends(page, true) }, enabled = enabled)
+                    TGComposeButton(store.t("Desmarcar todos"), modern, { machine.chooseFriends(page, false) }, enabled = enabled)
+                }
+            }
+        }
+        if (shown.isEmpty()) item {
+            Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.muted))
+        }
+        itemsIndexed(shown, key = { _, contact -> contact.key }) { _, contact ->
+            val checked by contact.checked.collectAsState()
+            TGComposeToggle(contact.label, checked, { machine.chooseFriends(page, it, contact.key) }, modern, enabled)
+        }
     }
 }
 

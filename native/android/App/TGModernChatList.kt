@@ -621,6 +621,9 @@ fun TGModernChatListScreen(
             }
         }
     } else null
+    val storyFeed = rememberTGListStories(store, chats, position(chats.folder),
+        !archive && !searching && !selection.active && !selection.editing, modern = true,
+        open = { open(TGModernRoute.Chat(it)) }, menu = { menuFor = it })
     val pinnedHeader = tgPinnedHeader(theme, chats, position(chats.folder),
         !archive && !searching && theme.presentation.pinnedBackground, !selection.active)
     val searchFocus = androidx.compose.ui.platform.LocalFocusManager.current
@@ -661,6 +664,7 @@ fun TGModernChatListScreen(
     val paged = !archive && chats.folders.isNotEmpty() && !searching
     val pager = rememberPagerState(initialPage = ids.indexOf(chats.folder).coerceAtLeast(0)) { ids.size }
     if (paged) TGSyncFolderPager(store, chats.folder, ids, pager)
+    val badges = remember(chats.folders, chats.chats, chats.archived) { tgFolderBadges(chats) }
     val header: @Composable () -> Unit = {
         TGModernListBar(store, state, archive, searching, query, changeQuery, { store.chats.rememberSearch(query, section) }, close,
             onSearching = { value -> onSearching(value); if (!value) {
@@ -668,6 +672,7 @@ fun TGModernChatListScreen(
                 if (archive) changeQuery("") else store.chats.clearSearch()
             } },
             open = open, compose = compose, controls = controls, selection = selection)
+        TGExpandedStoryFaces(store)
         chats.account?.let { account ->
             TGSelectionBar(store, selection, { chats.rows(archive) }, account, modern = true)
             if (searching && !archive) TGGlobalFilterBar(store, chats, modern = true)
@@ -697,7 +702,7 @@ fun TGModernChatListScreen(
                                 TGInlineLabel(store, folder?.title ?: store.t("Todos los chats"), folder?.emoji.orEmpty(),
                                     style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.controlStrong else theme.secondary),
                                     maxLines = 1)
-                                if (folder != null) TGFolderCount(remember(folder, chats.chats) { folder.unreadChats(chats.chats) }, modern = true)
+                                folder?.let { badges[it.id] }?.let { TGFolderCount(it, modern = true) }
                             }
                         })
                 }
@@ -718,33 +723,35 @@ fun TGModernChatListScreen(
             }
         }
     }
-    if (glass) {
-        val backdrop = rememberTGGlassBackdrop()
-        // Measure the floating island before its list, but still draw the list first.
-        // The very first frame then has the same inset as every subsequent frame.
-        SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
-            val island = subcompose("header") {
-                val effect = if (theme.presentation.telegramBlur) {
-                    Modifier.fillMaxWidth().clipToBounds()
-                        .tgHeaderBlur(backdrop, if (pinnedHeader) theme.pinnedColor else theme.background)
-                        .padding(bottom = 14.dp)
-                } else Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth()
-                    .tgGlass(theme, RoundedCornerShape(26.dp), backdrop)
-                Column(effect) { header() }
-            }.single().measure(constraints.copy(minHeight = 0))
-            val top = (island.height - 2 * 6.dp.roundToPx()).coerceAtLeast(0).toDp() + 12.dp
-            val list = subcompose("rows") {
-                Box(Modifier.fillMaxSize().tgGlassSource(backdrop)) { rows(top) }
-            }.single().measure(constraints)
-            layout(list.width, list.height) {
-                list.place(0, 0)
-                island.place(0, 0)
+    CompositionLocalProvider(LocalTGListStories provides storyFeed) {
+        if (glass) {
+            val backdrop = rememberTGGlassBackdrop()
+            // Measure the floating island before its list, but still draw the list first.
+            // The very first frame then has the same inset as every subsequent frame.
+            SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
+                val island = subcompose("header") {
+                    val effect = if (theme.presentation.telegramBlur) {
+                        Modifier.fillMaxWidth().clipToBounds()
+                            .tgHeaderBlur(backdrop, if (pinnedHeader) theme.pinnedColor else theme.background)
+                            .padding(bottom = 14.dp)
+                    } else Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth()
+                        .tgGlass(theme, RoundedCornerShape(26.dp), backdrop)
+                    Column(effect) { header() }
+                }.single().measure(constraints.copy(minHeight = 0))
+                val top = (island.height - 2 * 6.dp.roundToPx()).coerceAtLeast(0).toDp() + 12.dp
+                val list = subcompose("rows") {
+                    Box(Modifier.fillMaxSize().tgGlassSource(backdrop)) { rows(top) }
+                }.single().measure(constraints)
+                layout(list.width, list.height) {
+                    list.place(0, 0)
+                    island.place(0, 0)
+                }
             }
-        }
-    } else {
-        Column(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxWidth().background(if (pinnedHeader) theme.pinnedColor else Color.Transparent)) { header() }
-            rows(0.dp)
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxWidth().background(if (pinnedHeader) theme.pinnedColor else Color.Transparent)) { header() }
+                rows(0.dp)
+            }
         }
     }
     menuFor?.let { chat -> TGModernChatMenu(store, chat, archive, onDismiss = { menuFor = null }, open = open, select = { selection.toggle(chat.id) },
@@ -1010,11 +1017,14 @@ private fun TGModernChatRows(
 
     val unjoined = rememberFolderUnjoined(store, chats, archive)
     TGModernMaterial {
+        val pull = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+        val feed = LocalTGListStories.current
+        TGListStoryPull(list, pull)
         PullToRefreshBox(
-            isRefreshing = refreshing,
+            state = pull, isRefreshing = refreshing,
             // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
             // 5.1: in the archive the pull reloaded the main list and left the archive as it was.
-            onRefresh = { scope.launch { refreshing = true; try { if (archive) store.chats.loadArchived() else store.chats.refresh() } finally { refreshing = false } } },
+            onRefresh = { feed?.refresh?.invoke(); scope.launch { refreshing = true; try { if (archive) store.chats.loadArchived() else store.chats.refresh() } finally { refreshing = false } } },
             modifier = Modifier.fillMaxSize(),
         ) {
             // 4.0.1: under a floating header or tab bar (Moderno's transparent mode) the rows keep clear of them.
@@ -1318,7 +1328,9 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
     ) {
         if (look.listAvatars) {
             Box(Modifier.tgHeroSource(LocalTGHero.current, chat.id)) {
-                TGModernChatAvatar(store, chat, avatar, online = theme.listActivity && chat.online)
+                TGListStoryAvatar(store, chat) {
+                    TGModernChatAvatar(store, chat, avatar, online = theme.listActivity && chat.online)
+                }
             }
             Spacer(Modifier.size(12.dp))
         }
@@ -1357,6 +1369,8 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                 }
             }
             if (!compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val excerpt = remember(chat.preview, chat.previewEmoji, chat.previewFormats) { chat.excerpt() }
+                if ((!theme.listActivity || !typing) && chat.draft.isEmpty()) TGListThumbnail(store, chat, 18.dp * k)
                 Box(Modifier.weight(1f)) {
                     AnimatedContent(typing, transitionSpec = { fadeIn(theme.spring()) togetherWith fadeOut(theme.spring()) },
                         label = "preview") { active ->
@@ -1377,11 +1391,11 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                                         // 5.1: «Ana: …» in groups, as in Telegram.
                                         withStyle(SpanStyle(color = theme.text)) { append("$author: ") }
                                     }
-                                    append(chat.preview)
+                                    append(excerpt.styled(theme.secondary, theme.controlStrong))
                                 }
                             },
-                            emoji = if ((active && theme.listActivity)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else chat.previewEmoji,
-                    style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary)
+                            emoji = if ((active && theme.listActivity)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else excerpt.emoji,
+                            style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary)
                                 .let { if (look.previewFontSize > 0) it.copy(fontSize = look.previewFontSize.sp) else it },
                             // 5.1.1 (2): with the chat's folder tags, they take the last of the lines, as in Telegram.
                             maxLines = if (largeText) Int.MAX_VALUE else look.listPreviewLines(tags.isNotEmpty()), overflow = TextOverflow.Ellipsis,
@@ -1622,7 +1636,9 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
             TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,
                 style = theme.style(TGTextStyle.HEADLINE, bold = true, color = if (chat.isSelf) theme.strong else theme.peer(store.peerPalette.apply(chat.peerStyle)).nameColor(theme.dark) ?: theme.strong), maxLines = 1)
         }
-        TGModernBubble(chat.preview, chat.out, chat.date, Modifier.padding(vertical = 12.dp), store, chat.previewEmoji)
+        TGListMenuPreview(store, chat, modern = true) {
+            TGModernBubble(chat.preview, chat.out, chat.date, Modifier.padding(vertical = 12.dp), store, chat.previewEmoji)
+        }
     }
     TGModernMaterial {
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),

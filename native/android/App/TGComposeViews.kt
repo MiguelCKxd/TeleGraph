@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -337,6 +338,7 @@ internal fun TGComposeButton(title: String, modern: Boolean, onClick: () -> Unit
                 .alpha(if (enabled) 1f else 0.45f).clip(CircleShape)
                 .background(color.copy(alpha = if (primary) 0.18f else 0.08f))
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .wrapContentHeight(Alignment.CenterVertically)
                 .padding(horizontal = 12.dp, vertical = 7.dp))
     } else {
         TGButton(title, onClick, modifier, primary = primary, danger = danger, enabled = enabled, label = label)

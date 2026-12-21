@@ -345,6 +345,28 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
     @State private var editingFolders = false
     /// 4.0.2: the account's own photo, round, for the «Settings» tab (nil: the gear).
     @State private var myPhoto: UIImage?
+    @State private var menuArtwork: [String: TGAccountMenuArt] = [:]
+    private var menuRevision: TGAccountMenuRevision {
+        TGAccountMenuRevision(owner: store.account, accounts: store.accounts, generation: store.revision,
+                              visible: !store.locked && tabs.contains(.settings),
+                              mode: theme.presentation.accountMenuStatus, accent: theme.strong, gradient: theme.accentPaint)
+    }
+
+    private func loadMenuArtwork() async {
+        guard !store.locked, let owner = store.account, tabs.contains(.settings) else {
+            menuArtwork = [:]
+            return
+        }
+        let mode = theme.presentation.accountMenuStatus
+        var next: [String: TGAccountMenuArt] = [:]
+        for account in store.accounts {
+            if let art = await TGAccountMenuArt.load(store, account: account, mode: mode) {
+                next[account.key] = art
+            }
+            guard !Task.isCancelled, !store.locked, store.account == owner else { return }
+        }
+        menuArtwork = next
+    }
     private var settingsPhoto: UIImage? { store.locked ? nil : TGAccountPhotos.last[store.account ?? ""] ?? myPhoto }
     /// 4.0.2: the tab bar's height, so the end of every tab's screen can scroll clear of it.
     @State private var barHeight: CGFloat = 0
@@ -618,7 +640,13 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
         case .settings:
             sections.append([TGTabAction(t("Añadir cuenta"), "plus") { Task { _ = try? await store.client.accountAdd() } }])
             sections.append(store.accounts.map { account in
-                TGTabAction(tgAccountName(account), "person.crop.circle", on: account.current) {
+                let art = menuArtwork[account.key].flatMap {
+                    !store.locked && $0.account == account && $0.mode == theme.presentation.accountMenuStatus ? $0 : nil
+                }
+                let expired = (account.emojiStatus?.until ?? .infinity) <= Date().timeIntervalSince1970
+                let suffix = expired ? "" : (art?.suffix ?? "")
+                return TGTabAction(tgAccountName(account) + suffix, "person.crop.circle", on: account.current,
+                                   photo: expired ? art?.photo : art?.image) {
                     if !account.current { Task { await store.select(account) } }
                 }
             })
@@ -648,7 +676,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
         guard !sections.isEmpty else { return nil }
         func action(_ item: TGTabAction) -> UIAction {
             let run = item.run
-            let action = UIAction(title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
+            let action = UIAction(title: item.title, image: item.photo ?? item.symbol.flatMap { UIImage(systemName: $0) },
                                   attributes: item.danger ? .destructive : [], state: item.on ? .on : .off) { _ in
                 MainActor.assumeIsolated { run() }
             }
@@ -743,6 +771,7 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
             return chat.id
         }))
         .environment(\.tgComposerFocus, router.composerFocus)
+        .task(id: menuRevision) { await loadMenuArtwork() }
         .background { TGHomeKeys(store: store, router: router, tabs: tabs, compose: compose) }
         .onChange(of: router.tab, initial: true) { _, tab in
             if !visited.contains(tab) { visited.append(tab) }
@@ -862,11 +891,12 @@ struct TGTabAction {
     var on = false
     var danger = false
     var note: String?
+    var photo: UIImage?
     let run: @MainActor () -> Void
 
-    init(_ title: String, _ symbol: String?, on: Bool = false, danger: Bool = false, note: String? = nil,
+    init(_ title: String, _ symbol: String?, on: Bool = false, danger: Bool = false, note: String? = nil, photo: UIImage? = nil,
          run: @escaping @MainActor () -> Void) {
-        self.title = title; self.symbol = symbol; self.on = on; self.danger = danger; self.note = note; self.run = run
+        self.title = title; self.symbol = symbol; self.on = on; self.danger = danger; self.note = note; self.photo = photo; self.run = run
     }
 }
 
@@ -932,13 +962,16 @@ struct TGTabBar: View {
                             if index > 0 { Rectangle().fill(theme.line).frame(height: 1).padding(.vertical, theme.emLength(0.3)) }
                             ForEach(sections[index].indices, id: \.self) { row in
                                 let item = sections[index][row]
-                                TGSheetItem((item.on ? "✓ " : "") + item.title + (item.note.map { " (\($0))" } ?? ""),
+                                HStack(spacing: 6) {
+                                    if let photo = item.photo { Image(uiImage: photo).accessibilityHidden(true) }
+                                    TGSheetItem((item.on ? "✓ " : "") + item.title + (item.note.map { " (\($0))" } ?? ""),
                                             danger: item.danger) {
                                     // The sheet goes first, so what the action opens is not hidden under it.
                                     picked = TGAfterMenu(run: item.run)
                                     held = nil
                                 }
-                                .accessibilityAddTraits(item.on ? .isSelected : [])
+                                    .accessibilityAddTraits(item.on ? .isSelected : [])
+                                }
                             }
                         }
                         TGSheetItem(store.t("Cancelar")) { held = nil }
@@ -1075,7 +1108,11 @@ struct TGTabBar: View {
                                                                                       set: { if !$0 { held = nil } }),
                             titleVisibility: .visible, presenting: held) { tab in
             ForEach(Array(actions(tab).joined().enumerated()), id: \.offset) { _, action in
-                Button((action.on ? "✓ " : "") + action.title, role: action.danger ? .destructive : nil) { action.run() }
+                Button(role: action.danger ? .destructive : nil) { action.run() } label: {
+                    if let image = action.photo {
+                        Label { Text((action.on ? "✓ " : "") + action.title) } icon: { Image(uiImage: image) }
+                    } else { Text((action.on ? "✓ " : "") + action.title) }
+                }
             }
             Button(store.t("Cancelar"), role: .cancel) {}
         }
@@ -1265,12 +1302,23 @@ extension View {
 /// bands of 5.1's first builds there, now only when chosen.
 struct TGSidesClip: Shape {
     var top = false, bottom = false
+    var sideInsets = EdgeInsets()
+
+    @available(iOS 17.0, *)
+    var layoutDirectionBehavior: LayoutDirectionBehavior { .mirrors }
+
+    func includingSides(_ insets: EdgeInsets) -> Self {
+        var copy = self
+        copy.sideInsets = insets
+        return copy
+    }
 
     func path(in rect: CGRect) -> Path {
         let room = max(rect.height, 4000)
         let minY = top ? rect.minY : rect.minY - room
         let maxY = bottom ? rect.maxY : rect.maxY + room
-        return Path(CGRect(x: rect.minX, y: minY, width: rect.width, height: maxY - minY))
+        let left = max(0, sideInsets.leading), right = max(0, sideInsets.trailing)
+        return Path(CGRect(x: rect.minX - left, y: minY, width: rect.width + left + right, height: maxY - minY))
     }
 }
 
@@ -1328,7 +1376,10 @@ struct TGWideSplit<Side: View, Main: View>: View {
                         // 5.1: cut at the sides only. `.clipped()` also cut at the foot of the safe area: the system's
                         // tab bar lost its rounded bottom and its labels' descenders, and the composer's panel ended
                         // above the home indicator instead of reaching the screen's edge.
-                        .clipShape(TGSidesClip(top: theme.presentation.bandTop, bottom: theme.presentation.bandBottom))
+                        // A single pane's native toolbar can draw past the safe rectangle in landscape.
+                        // Extend only its mask, never the pane, the two-column divider or its hit targets.
+                        .clipShape(TGSidesClip(top: theme.presentation.bandTop, bottom: theme.presentation.bandBottom)
+                            .includingSides(wide ? EdgeInsets() : geo.safeAreaInsets))
                         .opacity(width >= 1 ? 1 : 0)
                         .allowsHitTesting(width >= 1)
                         .accessibilityHidden(width < 1)
@@ -1433,6 +1484,8 @@ struct TGConversationHold: ViewModifier {
     let covered: Bool
     let open: () -> Void
     let close: () -> Void
+    @Environment(\.tgComposerFocus) private var layout
+    @State private var appearanceLayout: Int?
     @State private var id = UUID()
     /// 5.1: when this screen first appeared; a later one stands above it in its stack.
     @State private var order: Int?
@@ -1478,6 +1531,7 @@ struct TGConversationHold: ViewModifier {
         content
             .onAppear {
                 life.ended = nil
+                appearanceLayout = layout?.layoutRevision
                 let rank: Int
                 if let order { rank = order } else {
                     Self.appeared += 1
@@ -1495,7 +1549,16 @@ struct TGConversationHold: ViewModifier {
                 Self.holders[key]?.remove(id)
                 if Self.holders[key]?.isEmpty == true { Self.holders[key] = nil }
                 if opened, Self.holders[key] == nil {
-                    if !covered { close() } else {
+                    if !covered, let layout, appearanceLayout != layout.layoutRevision {
+                        // A split transition can remove the source before the destination
+                        // appears. Let the new stack claim this *same* session first.
+                        let key = key, session = conversation.readingSession, close = close
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(350))
+                            guard conversation.readingSession == session, Self.holders[key] == nil else { return }
+                            close()
+                        }
+                    } else if !covered { close() } else {
                         // 5.1: covered (its profile or a viewer over it): closed when the screen itself goes.
                         let key = key, close = close
                         life.ended = { if Self.holders[key] == nil { close() } }

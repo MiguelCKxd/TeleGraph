@@ -21,18 +21,28 @@ def part(source, first, end):
 class TabMenus43(unittest.TestCase):
     @unittest.skipUnless(native.kotlin_toolchain(), 'Requires Kotlin')
     def test_android_folder_counts(self):
-        chats = (ANDROID / 'TGChatList.kt').read_text('utf-8')
+        chats = (ANDROID / 'TGChats.kt').read_text('utf-8')
+        self.assertIn('tgFolderBadges(state)', (ANDROID / 'TGTabs.kt').read_text('utf-8'))
         program = '''
-data class TGFolder(val chats: Set<Long>)
-data class TGChat(val id: Long, val hasUnread: Boolean, val muted: Boolean)
-''' + part(chats, 'internal fun TGFolder.unreadChats(', '\n@Composable') + '''
+data class TGFolder(val id: Long, val chats: Set<Long>)
+data class TGChat(val id: Long, val hasUnread: Boolean, val muted: Boolean, val mentions: Int = 0)
+data class TGChatsState(val folders: List<TGFolder>, val chats: List<TGChat>, val archived: List<TGChat>?)
+''' + part(chats, 'internal data class TGFolderBadge(', '/** A Telegram folder:') + '''
 fun main() {
     val all = listOf(TGChat(1, true, false), TGChat(2, false, false), TGChat(3, true, true), TGChat(4, true, false))
-    check(TGFolder(setOf(1L, 2L, 3L)).unreadChats(all) == 1)
-    check(TGFolder(setOf(1L, 4L)).unreadChats(all) == 2)
-    check(TGFolder(setOf(3L)).unreadChats(all) == 0)
-    check(TGFolder(emptySet()).unreadChats(all) == 0)
-    check(TGFolder(setOf(1L)).unreadChats(emptyList()) == 0)
+    val folders = listOf(TGFolder(1, setOf(1L, 2L, 3L)), TGFolder(2, setOf(1L, 4L)), TGFolder(3, setOf(3L)),
+        TGFolder(4, emptySet()), TGFolder(5, setOf(5L)))
+    val state = TGChatsState(folders, all, null)
+    val counts = tgFolderBadges(state)
+    check(counts[1L] == TGFolderBadge(2, true))
+    check(counts[2L] == TGFolderBadge(2, true))
+    check(counts[3L] == TGFolderBadge(1, false))
+    check(counts[4L] == TGFolderBadge(0, false))
+    check(counts[5L] == TGFolderBadge(0, false))
+    val archived = listOf(TGChat(5, false, true, 1), TGChat(1, true, false))
+    val updated = tgFolderBadges(state.copy(archived = archived))
+    check(updated[1L] == counts[1L] && updated[5L] == TGFolderBadge(1, true))
+    check(tgFolderBadges(state.copy(chats = emptyList())).values.all { it == TGFolderBadge(0, false) })
 }
 '''
         java, compiler, libs = native.kotlin_toolchain()
@@ -58,11 +68,11 @@ struct TGFolder {
 }
 let all = [TGChat(id: 1, hasUnread: true, muted: false), TGChat(id: 2, hasUnread: false, muted: false),
            TGChat(id: 3, hasUnread: true, muted: true), TGChat(id: 4, hasUnread: true, muted: false)]
-precondition(TGFolder(chats: [1, 2, 3]).unreadChats(in: all) == 1)
-precondition(TGFolder(chats: [1, 4]).unreadChats(in: all) == 2)
-precondition(TGFolder(chats: [3]).unreadChats(in: all) == 0)
-precondition(TGFolder(chats: []).unreadChats(in: all) == 0)
-precondition(TGFolder(chats: [1]).unreadChats(in: []) == 0)
+precondition(TGFolder(chats: [1, 2, 3]).unreadChats(in: all) == (2, true))
+precondition(TGFolder(chats: [1, 4]).unreadChats(in: all) == (2, true))
+precondition(TGFolder(chats: [3]).unreadChats(in: all) == (1, false))
+precondition(TGFolder(chats: []).unreadChats(in: all) == (0, false))
+precondition(TGFolder(chats: [1]).unreadChats(in: []) == (0, false))
 '''
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / 'tabs'
@@ -98,7 +108,9 @@ precondition(TGFolder(chats: [1]).unreadChats(in: []) == 0)
         for file in ('TGChatList.kt', 'TGModernChatList.kt'):
             view = (ANDROID / file).read_text('utf-8')
             self.assertIn('TGSyncFolderPager(store, chats.folder, ids, pager)', view)
-            self.assertIn('TGFolderCount(remember(folder, chats.chats)', view)
+            # 5.3.2 calculates all badges once, including eligible archived rows.
+            self.assertIn('remember(chats.folders, chats.chats, chats.archived) { tgFolderBadges(chats) }', view)
+            self.assertIn('folder?.let { badges[it.id] }?.let { TGFolderCount(it, modern = ', view)
         self.assertIn('snapshotFlow { pager.settledPage to pager.isScrollInProgress }', (ANDROID / 'TGChatList.kt').read_text('utf-8'))
         for file in ('TGChatListView.swift', 'TGModern.swift'):
             # 5.1: counted once per change of the list (TGChatList.unread(in:)), not at every redraw.

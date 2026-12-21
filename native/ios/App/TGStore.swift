@@ -1174,7 +1174,7 @@ public final class TGStore: ObservableObject {
         "Add to profile", "No messages yet", "Send a message or tap the sticker", "Music",
         "monthly users", "Open in Telegram", "Showing saved news", "Shuffle",
         "Repeat", "Packs", "View {count} packs",
-        "Chat header gradient", "App name", "Account name", "Custom text", "Show my emoji status in the chat list header",
+        "Chat header gradient", "App name", "Account name", "Custom text", "Show my emoji status in the chat list header", "Stories in the chat list header",
         "Top gradient", "Gray background for pinned chats", "Telegram blur", "Show peer colors",
         "Bottom bar style", "Search bubble", "Show tab labels", "Tab color",
         "Tab order", "Third-party verification", "Colored silhouettes",

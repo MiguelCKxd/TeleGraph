@@ -771,6 +771,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.chats, self.histories, self.previews, self.folder_records = [], {}, {}, []
         self.__dict__.pop('sticker_store', None)
         self.__dict__.pop('pack_store', None)
+        self.__dict__.pop('_list_media', None)
         self._snapshot_owner = self.account
         self._snapshot_identity = getattr(self.accounts, 'identities', {}).get(self.account)
         if self.prefs and not self.prefs.values.get('offline_copy', True):
@@ -934,7 +935,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         preview = self.previews.get(chat.id) or {}
         status, waiting = self.chat_status(chat, preview)
         if waiting is not None:
-            preview = {**preview, 'text': self.text(waiting.preview(PREVIEW_LIMIT)), 'out': True,
+            preview = {'text': self.text(waiting.preview(PREVIEW_LIMIT)), 'out': True,
                        'date': waiting.created, 'emojis': []}
         hidden = self.restriction(chat.entity)
         if hidden is not None:
@@ -981,6 +982,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'can_send_as': hidden is None and chat.id <= -1_000_000_000_000 and not is_secret_peer(chat.id),
                 **{mark: bool(getattr(chat.entity, mark, False)) for mark in ('verified', 'scam', 'fake')},
                 'emojis': preview.get('emojis') or [],
+                'preview_id': preview.get('id'),
+                'preview_revision': preview.get('preview_revision', ''),
+                'preview_media': preview.get('preview_media') or '',
+                'preview_formats': preview.get('preview_formats') or [],
+                'preview_thumb': bool(preview.get('preview_thumb') and preview.get('id')
+                    and not getattr(chat, 'protected', False) and not getattr(chat.entity, 'noforwards', False)
+                    and not is_secret_peer(chat.id) and (not self.prefs or self.prefs.values.get('photo_previews',True))),
                 'self': chat.id == getattr(getattr(self.backend, 'client', None), '_self_id', None),  # Saved Messages
                 'draft_emojis': [[str(doc), alt] for _, _, doc, alt in draft_record.get('custom', ())][:120],
                 'draft': ' '.join(draft_record.get('text', '').split())[:120]}
@@ -1217,15 +1225,19 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if not self.accounts:
             return []
         aliases = (self.prefs.values.get('account_aliases') or {}) if self.prefs else {}
-        # Only the unlocked active header needs the badge. Read the profile loaded
-        # at sign-in, never fetch a user when a client asks for a snapshot.
-        me = getattr(getattr(getattr(self, 'backend', None), 'account_profile', None), 'user', None)
-        badge = emoji_status_id(me) if not self.locked else None
-        status = {'emoji_status': badge, 'emoji_status_until': emoji_status_expiry(me.emoji_status)} if badge else {}
+        def profile(key, entry):
+            if self.locked:
+                return {}
+            service = getattr(self.accounts, 'services', {}).get(key)
+            me = getattr(getattr(getattr(service, 'backend', None), 'account_profile', None), 'user', None)
+            if me is None or me.id != entry.get('user_id'):
+                return {}
+            badge = emoji_status_id(me)
+            return {'emoji_status':badge, 'emoji_status_until':emoji_status_expiry(me.emoji_status)} if badge else {}
         return [{'key': key, 'label': self.accounts.labels.get(key, ''), 'alias': aliases.get(key, ''),
                  'user_id': entry.get('user_id'), 'current': key == self.account, 'failure': self.accounts.failures.get(key, ''),
                  'premium': bool(entry.get('premium')),
-                 **(status if status and key == self.account and entry.get('user_id') == me.id else {})}
+                 **profile(key, entry)}
                 for key, entry in self.accounts.entries.items()]
 
     def state_snapshot(self, window_account=None):
@@ -1520,11 +1532,30 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if message is not None:
             self.on_message(account, peer, message)
 
+    def _remember_list_media(self, peer, message):
+        # Dialogs already carry the document. Reuse it for thumbnails only,
+        # briefly and in memory. An original still goes through normal validation.
+        from .media_lifetime import transient
+        from tg_ascii.secret_chats import is_secret_peer
+        chat = next((row for row in self.chats if row.id == peer), None)
+        if (self.locked or self.backend is None or is_secret_peer(peer) or transient(message, chat)
+                or getattr(chat, 'protected', False) or self.restriction(message, getattr(chat, 'entity', None)) is not None
+                or (hasattr(self, '_play_chat_hidden') and self._play_chat_hidden(peer))
+                or (hasattr(self, '_play_local_visibility') and self._play_local_visibility(peer, [message.id]).get(message.id) is False)
+                or getattr(message.media, 'spoiler', False) or message.media_kind not in VISUAL_KINDS):
+            return
+        cache = self.__dict__.setdefault('_list_media', {})
+        key = (self.account, id(self.backend), peer, message.id)
+        cache.pop(key, None)
+        cache[key] = (time.monotonic(), message)
+        while len(cache)>96:
+            cache.pop(next(iter(cache)))
+
     def remember_preview(self, peer, message):
-        text = ' '.join(preview_text(message).split())[:PREVIEW_LIMIT]
-        self.previews[peer] = {'text': (('' if message.outgoing else '') + text), 'out': message.outgoing, 'id': message.id,
-                               'emojis': [[str(ident), alt] for ident, alt in (message.custom_emojis or ())][:30],
-                               'date': _timestamp(message.date) or time.time(), **preview_author(message)}
+        self.previews[peer] = {**preview_details(message), 'out': message.outgoing, 'id': message.id,
+                               'date': _timestamp(message.date) or time.time()}
+        if self.previews[peer].get('preview_thumb'):
+            self._remember_list_media(peer, message)
 
     def on_change(self, key, kind, payload):
         if kind == 'saved_changed':
@@ -1571,6 +1602,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 for ident in deleted_ids:
                     purge_cached(self, key, deleted_peer, ident)
         if key != self.account:
+            if kind == 'emoji_status' and self.accounts and not self.locked:
+                peer, status = payload
+                service = getattr(self.accounts, 'services', {}).get(key)
+                me = getattr(getattr(getattr(service, 'backend', None), 'account_profile', None), 'user', None)
+                if me is not None and me.id == peer == self.accounts.entries.get(key, {}).get('user_id'):
+                    me.emoji_status = status
+                    self.emit('accounts', self.account_list())
             return
         if kind == 'forum_topics':
             self.emit('forum_topics', {'peer': payload[0], 'topic_id': payload[1]})
@@ -1588,6 +1626,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 streams = getattr(getattr(self, 'server', None), 'video_ranges', None)
                 if streams is not None:
                     streams.revoke(key, peer, [message.id])
+            self.__dict__.get('_list_media', {}).pop((key, id(self.backend), peer, message.id), None)
+            if (self.previews.get(peer) or {}).get('id') == message.id:
+                purge_cached(self, key, peer, message.id)
+                self.remember_preview(peer, message)
+                self.patch_chat(peer)
             self.record_history_change(peer, 'edit', message)
             history = self.histories.get(peer) or []
             for index, item in enumerate(history):
@@ -1609,10 +1652,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 from telethon.tl.types import PeerChannel
                 from telethon.utils import resolve_id
 
-                candidates = set(self.histories) | self.floating_peers | self.window_peers | {self.open_peer}
+                candidates = set(self.histories) | {p for p,v in self.previews.items() if v.get('id') in removed} | self.floating_peers | self.window_peers | {self.open_peer}
                 candidates.update(p for account, p, _ in self.history_requests.values() if account == key)
                 candidates.update(context[1] for context, _ in self.active_discussions() if context)
                 targets = {p for p in candidates if p is not None and resolve_id(p)[1] is not PeerChannel}
+            for ident in list(self.__dict__.get('_list_media', {})):
+                if ident[0] == key and ident[3] in removed and (peer is None or ident[2] == peer):
+                    self._list_media.pop(ident, None)
             for target in targets:
                 self.peer_styles.delete(target, removed)
                 for ident in removed:
@@ -1621,6 +1667,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 history = self.histories.get(target)
                 if history is not None:
                     history[:] = [item for item in history if item.id not in removed]
+                if (self.previews.get(target) or {}).get('id') in removed:
+                    self.previews.pop(target, None)
+                    if history:
+                        self.remember_preview(target, history[-1])
+                    self.patch_chat(target)
                 self.emit('delete', {'peer': target, 'ids': list(identifiers)})
             for context, messages in self.active_discussions():
                 if context and context[1] in targets:
@@ -1730,7 +1781,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         # The new dialogs supersede old presence (e.g. after reconnecting), but
         # never overwrite a status update that arrived while fetching the list.
         before = dict(getattr(backend, '_presence', None) or {})
-        captured = {}
+        captured, thumbnails = {}, {}
 
         inbox, badges = {}, {}
 
@@ -1748,19 +1799,18 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     # Telegram shows nothing for "history cleared".
                     captured[dialog.id] = {'text': '', 'out': False, 'date': _timestamp(getattr(message, 'date', None))}
                 elif message is not None:
-                    emojis, author = [], {}
                     try:
-                        # The desktop's own summary: captions, files, service
-                        # actions, polls, articles... exactly as in a chat.
                         converted = backend.message(message)
-                        text = preview_text(converted)
-                        emojis = [[str(ident), alt] for ident, alt in (converted.custom_emojis or ())][:30]
-                        author = preview_author(converted)
+                        summary = preview_details(converted)
+                        if (summary['preview_thumb'] and len(thumbnails) < 80
+                                and self.restriction(message, getattr(dialog,'entity',None)) is None):
+                            thumbnails[dialog.id] = converted
                     except Exception:
-                        text = getattr(message, 'message', '') or ''
-                    captured[dialog.id] = {'text': ' '.join((text or '').split())[:PREVIEW_LIMIT],
-                                           'out': bool(getattr(message, 'out', False)), 'id': getattr(message, 'id', 0), 'emojis': emojis,
-                                           'date': _timestamp(getattr(message, 'date', None)), **author}
+                        raw = getattr(message, 'message', '') or ''
+                        concealed = any(type(e).__name__ == 'MessageEntitySpoiler' for e in getattr(message,'entities',()) or ())
+                        summary = {'text': '••••' if concealed else ' '.join(raw.split())[:PREVIEW_LIMIT], 'emojis': []}
+                    captured[dialog.id] = {**summary, 'out': bool(getattr(message,'out',False)),
+                        'id': getattr(message,'id',0), 'date': _timestamp(getattr(message,'date',None))}
                 yield dialog
         client.iter_dialogs = tap
         try:
@@ -1822,6 +1872,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                             'date': _timestamp(last.date),
                         }
         self.previews.update(captured)
+        for peer, item in thumbnails.items():
+            self._remember_list_media(peer,item)
         self.emit('chats', self.visible_chat_rows())
         self.schedule_save()
         if self.feature('preload_startup'):
@@ -2473,7 +2525,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if jobs:
             await asyncio.gather(*jobs, return_exceptions=True)
 
-    async def media_message(self, peer, ident, account, backend, *, fresh=False, article=False):
+    async def media_message(self, peer, ident, account, backend, *, fresh=False, article=False, thumbnail=False):
         """Classify before reading any disk cache, including legacy entries."""
         from .media_lifetime import transient, expiry_date, purge_cached, current_response
         response = current_response(self)
@@ -2482,6 +2534,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         message = next((m for m in self.histories.get(peer) or [] if m.id == ident), None)
         if message is None and not fresh:
             message = self.news_media(account, peer, ident)
+        if message is None and thumbnail and not fresh:
+            entry = self.__dict__.get('_list_media', {}).get(cache_key)
+            if entry is not None and time.monotonic()-entry[0] < 60:
+                message = entry[1]
         chat = next((c for c in self.chats if c.id == peer), None)
         was_restricted = transient(message, chat)
         fetched = backend is not None and (fresh or message is None or was_restricted
@@ -2526,7 +2582,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if quality not in ('original', 'display'):
             raise ValueError('quality')
         account, backend = self.account, self.backend
-        message, restricted = await self.media_message(peer, ident, account, backend)
+        message, restricted = await self.media_message(peer, ident, account, backend, thumbnail=thumbnail)
         if restricted:
             if backend is None or getattr(message, 'media', None) is None:
                 raise PermissionError('The media is no longer available.')
@@ -5041,6 +5097,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if self.lock_record() is not None and not self.locked:
             self.disconnect_tv()
             self.locked = True
+            self.__dict__.pop('_list_media', None)
             self.invalidate_mini_apps()
             self.__dict__.pop('_notice_replies', None)
             self.invalidate_news()
@@ -8975,6 +9032,97 @@ def scheduled_at(value):
     if moment <= datetime.now().astimezone() + timedelta(seconds=30):
         raise ValueError('The scheduled time must be in the future.')
     return moment.isoformat()
+
+
+def preview_details(message):
+    """Match offsets to the single-line preview. Never disclose hidden text in a list or its accessibility label."""
+    import re
+    from .media_lifetime import transient
+    text = preview_text(message) or ''
+    raw = getattr(message, 'raw_text', None) or ''
+    kind = getattr(message, 'media_kind', '') or ''
+    media = getattr(message, 'media', None)
+    if getattr(message, 'gif', False):
+        kind = 'animation'
+    elif kind == 'audio':
+        audio = audio_json(message)
+        if audio.get('voice'):
+            kind = 'voice'
+        elif audio.get('title'):
+            text = ' — '.join(str(v) for v in (audio.get('performer'), audio['title']) if v)
+            if raw:
+                text += ' ' + raw
+    elif kind == 'video' and audio_json(message).get('round'):
+        kind = 'round'
+    elif kind == 'sticker':
+        for attr in getattr(getattr(media, 'document', None), 'attributes', ()) or ():
+            if getattr(attr, 'alt', None):
+                text = attr.alt + ' ' + text
+                break
+    if not kind and media is not None:
+        kind = {'MessageMediaContact':'contact', 'MessageMediaPoll':'poll', 'MessageMediaGeo':'location',
+                'MessageMediaGeoLive':'location', 'MessageMediaVenue':'location', 'MessageMediaDice':'dice',
+                'MessageMediaStory':'story', 'MessageMediaWebPage':'webpage'}.get(type(media).__name__, '')
+    spans, masks = [], []
+    if raw and getattr(message, 'entities', None):
+        start = text.find(raw)
+        if start < 0 and raw.strip() and text.endswith(raw.strip()):
+            start = len(text) - len(raw.strip()) - (len(raw)-len(raw.lstrip()))
+        if start >= 0:
+            # Convert UTF-16 to code points before whitespace folding and clipping.
+            positions = [0]
+            for i, char in enumerate(raw):
+                if ord(char)>65535:
+                    positions.append(i)
+                positions.append(i+1)
+            for a,b,style,_ in text_format_ranges(raw, message.entities):
+                if not 0 <= a < b < len(positions):
+                    continue
+                left, right = start+positions[a], start+positions[b]
+                if style == 'spoiler':
+                    masks.append((left,right))
+                else:
+                    spans.append((left,right,style))
+        elif any(type(e).__name__=='MessageEntitySpoiler' for e in message.entities):
+            text = '••••'
+    if masks:
+        redacted = list(text)
+        for left,right in masks:
+            redacted[left:right] = ['•']*(right-left)
+        text = ''.join(redacted)
+    line, offsets, length = [], {}, 0
+    for word in re.finditer(r'\S+', text):
+        if line:
+            line.append(' ')
+            length += 1
+        for index in range(word.start(), word.end()):
+            if len(line) >= PREVIEW_LIMIT:
+                break
+            char = text[index]
+            offsets[index] = length
+            line.append(char)
+            length += 2 if ord(char)>65535 else 1
+        if len(line) >= PREVIEW_LIMIT:
+            break
+    formats = []
+    for left,right,style in spans[:32]:
+        indices = [i for i in offsets if left<=i<right]
+        if indices:
+            end = indices[-1]
+            formats.append([offsets[indices[0]],offsets[end]+(2 if ord(text[end])>65535 else 1),style,''])
+    thumb = bool(kind in ('image','video','animation','round','sticker') and media is not None and
+                 not getattr(media,'spoiler',False) and not transient(message) and not message.service)
+    # A media replacement retains the message ID. Partition only the decoded thumbnail,
+    # never include access hashes, file references or signed URLs in row state.
+    revision = ''
+    if thumb:
+        from tg_ascii.media_cache import media_identity
+        identity = media_identity(media)
+        revision = ''.join(map(str, identity)) if identity else str(_timestamp(getattr(message, 'edited_at', None)) or '')
+    return {'preview_revision': revision, 'text': ''.join(line).rstrip(), 'preview_media': {'image':'photo','file':'document'}.get(kind,kind),
+            'preview_thumb': thumb, 'preview_formats': formats,
+            'emojis': [] if masks else [[str(ident), alt] for ident, alt in (message.custom_emojis or ())][:30],
+            **preview_author(message)}
 
 
 def preview_text(message):

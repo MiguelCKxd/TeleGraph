@@ -267,14 +267,26 @@ private struct TGBarRow<Content: View>: View {
     let chat: Bool
     @ViewBuilder let content: () -> Content
     @Environment(\.tgTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    // The classic header occupies its own row. Blur the wallpaper in place, leaving
+    // the existing bar height and the positions of its controls unchanged.
+    private var surface: AnyShapeStyle {
+        guard chat && theme.presentation.chatTopGradient else { return theme.fill(theme.bar) }
+        return reduceTransparency ? AnyShapeStyle(theme.bar) : AnyShapeStyle(.thinMaterial)
+    }
 
     var body: some View {
         HStack(spacing: theme.emLength(0.5)) { content() }
             .padding(.horizontal, theme.emLength(0.6))
             .padding(.vertical, theme.emLength(0.2))
             .frame(maxWidth: .infinity, minHeight: max(theme.emLength(3), 48))
-            .background(chat && theme.presentation.chatTopGradient ? AnyShapeStyle(theme.chatHeaderShade) : theme.fill(theme.bar),
-                        ignoresSafeAreaEdges: .top)
+            .background {
+                if chat && theme.presentation.chatTopGradient {
+                    theme.chatHeaderShade.ignoresSafeArea(edges: .top).allowsHitTesting(false)
+                }
+            }
+            .background(surface, ignoresSafeAreaEdges: .top)
             .tgSeparator(theme, style: "solid", color: theme.line)
     }
 }
@@ -650,6 +662,7 @@ struct TGBackdrop: View {
 /// every later screen, where `AsyncImage` loaded and decoded it again each time (plain colour, then the picture).
 @available(iOS 17.0, *)
 private struct TGBackdropPicture: View {
+    @Environment(\.tgShareChatArt) private var shareHeader
     let url: URL
     let dim: Color
     @State private var loaded: UIImage?
@@ -665,6 +678,9 @@ private struct TGBackdropPicture: View {
                 ZStack {
                     Image(uiImage: image).resizable().scaledToFill()
                     dim
+                }
+                .anchorPreference(key: TGChatHeaderArt.self, value: .bounds) { bounds in
+                    shareHeader ? .init(image: image, dim: dim, pattern: false, tilt: nil, bounds: bounds) : nil
                 }
             }
         }

@@ -139,6 +139,11 @@ data class TGChat(
     val canViewStats: Boolean = false,
     val protected: Boolean = false,
     val forumAsMessages: Boolean = false,
+    val previewId: Long = 0L,
+    val previewRevision: String = "",
+    val previewMedia: String = "",
+    val previewThumb: Boolean = false,
+    val previewFormats: List<TGFormat> = emptyList(),
 ) {
     val hasUnread: Boolean get() = unread > 0 || unreadMark
 
@@ -194,6 +199,11 @@ data class TGChat(
                 sendWhenOnline = item.optBoolean("send_when_online"),
                 unreadMark = item.optBoolean("unread_mark"),
                 preview = text("preview"),
+                previewId = item.optLong("preview_id"),
+                previewRevision = item.optString("preview_revision"),
+                previewMedia = text("preview_media"),
+                previewThumb = item.opt("preview_thumb") == true,
+                previewFormats = TGFormat.list(item.opt("preview_formats")),
                 out = item.optBoolean("out"),
                 date = if (item.isNull("date") || !item.has("date")) null else item.optDouble("date").toLong(),
                 status = text("status"),
@@ -285,6 +295,60 @@ internal fun tgReadableArgb(color: Int, background: Int): Int {
         current = mix(color, target, step / 10f)
     }
     return current
+}
+
+internal data class TGListExcerpt(val text: String, val formats: List<TGFormat>, val emoji: List<TGDraftEmoji>)
+
+/** Never put hidden text into Compose semantics or render a hidden custom emoji as its original image. */
+internal fun TGChat.excerpt(): TGListExcerpt {
+    if (previewFormats.isEmpty()) return TGListExcerpt(preview, emptyList(), previewEmoji)
+    val formats = previewFormats.filter { it.start in preview.indices && it.start < it.end }
+        .map { if (it.end <= preview.length) it else it.copy(end = preview.length) }
+    val spoilers = formats.filter { it.style == "spoiler" }
+    if (spoilers.isEmpty()) return TGListExcerpt(preview, formats, previewEmoji)
+    val visible = preview.toCharArray()
+    for (hidden in spoilers) visible.fill('•', hidden.start, hidden.end)
+    return TGListExcerpt(visible.concatToString(), formats.filter { it.style != "spoiler" },
+        previewEmoji.filter { item -> spoilers.none { item.at < it.end && item.at + item.alt.length > it.start } })
+}
+
+/** Only preview data, never the active conversation or its read/played state. */
+internal fun TGChat.peekRows(data: JSONObject): List<TGChat> {
+    if (protected || kind == "secret") return emptyList()
+    val rows = data.optJSONArray("messages") ?: return emptyList()
+    return ((rows.length() - 3).coerceAtLeast(0) until rows.length()).mapNotNull { i ->
+        val message = TGMessage.from(rows.optJSONObject(i)) ?: return@mapNotNull null
+        if (message.id <= 0 || message.protected) return@mapNotNull null
+        val media = if (message.voice) "voice" else message.kind.orEmpty()
+        if (message.body.isBlank() && media.isEmpty()) return@mapNotNull null
+        val limited = message.body.take(240).dropLastWhile { it.isHighSurrogate() }
+        copy(preview = limited, previewId = message.id, previewRevision = "", previewMedia = media, out = message.out, date = message.date,
+            previewEmoji = message.emoji.filter { it.at in limited.indices }, previewFormats = message.formats,
+            author = message.sender.takeIf { kind == "group" && it.isNotBlank() },
+            previewThumb = message.visual && message.formats.none { it.style == "spoiler" })
+    }
+}
+
+internal data class TGFolderBadge(val count: Int, val active: Boolean)
+
+/** One chat counts once per matching folder. Telegram has already applied the folder exclusions. */
+internal fun tgFolderBadges(state: TGChatsState): Map<Long, TGFolderBadge> {
+    if (state.folders.isEmpty()) return emptyMap()
+    val unread = HashMap<Long, Boolean>()
+    for (chat in state.archived.orEmpty().asSequence() + state.chats.asSequence()) {
+        if (chat.hasUnread || chat.mentions > 0) unread[chat.id] = !chat.muted || chat.mentions > 0
+        else unread.remove(chat.id)
+    }
+    return state.folders.associate { folder ->
+        var active = false
+        var count = 0
+        for (peer in folder.chats) {
+            val alerts = unread[peer] ?: continue
+            active = active || alerts
+            count++
+        }
+        folder.id to TGFolderBadge(count, active)
+    }
 }
 
 /** A Telegram folder: the chats it shows and its own pinned order. */

@@ -801,6 +801,30 @@ public final class TGConversation: ObservableObject {
     /// 5.1: the reader is away from the newest message (the list says so); a newest page that does not meet the
     /// loaded ones then leaves them in place instead of a hole.
     public var readingHistory = false
+
+    /// A width change can move this conversation to another navigation stack.
+    /// Keep a point in the message, never a pixel offset or a reference to the old view.
+    struct ReadingPoint: Equatable {
+        let id: Int64? // nil means the reader was following the latest message.
+        let fraction: CGFloat
+        let screen: CGFloat
+        let width: CGFloat
+        let focus: Int
+
+        static func capture(_ id: Int64, frame: CGRect, viewport: CGRect, width: CGFloat, focus: Int) -> Self? {
+            guard viewport.height > 0, frame.height > 0, viewport.intersects(frame) else { return nil }
+            let y = min(frame.maxY, max(frame.minY, viewport.midY))
+            return Self(id: id, fraction: (y - frame.minY) / frame.height,
+                        screen: (y - viewport.minY) / viewport.height, width: width, focus: focus)
+        }
+
+        func offset(frame: CGRect, viewport: CGRect, current: CGFloat, minimum: CGFloat, maximum: CGFloat) -> CGFloat {
+            let delta = frame.minY + frame.height * fraction - viewport.minY - viewport.height * screen
+            return max(minimum, min(maximum, current + delta))
+        }
+    }
+    var readingPoint: ReadingPoint?
+    var readingSession: UUID { composeSession }
     @Published public private(set) var newerFailures = 0
     /// No earlier messages to ask for.
     @Published public private(set) var reachedStart = false
@@ -1310,6 +1334,7 @@ public final class TGConversation: ObservableObject {
     private func reset() {
         composeSession = UUID()
         endFinding()
+        readingPoint = nil
         captionAbove = false
         savedBook.reset()
         historyReady = false

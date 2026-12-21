@@ -34,8 +34,10 @@ public struct TGPresentation: Equatable, Sendable {
     public var avatarScale = 1.0
     /// 5.1.1 (2): the «Archivados» row over the chat list (hidden from its own menu, as in Telegram).
     public var archiveRow = true
+    public var accountMenuStatus = "badge"
+    public var headerStories = false
     public var chatTopGradient = false
-    public var topGradient = false, telegramBlur = false, peerColors = true
+    public var telegramBlur = false, peerColors = true
     public var tabStyle = "current", tabOrder = ""
     /// The preview lines of a row, chosen in «Líneas de previsualización» whatever the size (two, as in Telegram, by
     /// default): the text grows or shrinks to fit them (TGTheme.listRowTheme).
@@ -92,8 +94,9 @@ public struct TGPresentation: Equatable, Sendable {
         listScale = min(max(percent, 70), 150) / 100
         avatarScale = min(max(value["list_avatar_size"]?.double ?? 100, 70), 150) / 100
         archiveRow = flag("archive_row")
+        accountMenuStatus = string("account_menu_status", "badge")
+        headerStories = value["header_stories"]?.bool == true
         chatTopGradient = value["chat_top_gradient"]?.bool == true
-        topGradient = value["top_gradient"]?.bool == true
         telegramBlur = value["telegram_blur"]?.bool == true
         peerColors = flag("peer_colors")
         tabStyle = string("tab_style", "current")
