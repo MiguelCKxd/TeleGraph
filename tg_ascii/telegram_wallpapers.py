@@ -30,7 +30,7 @@ def selected_default(app, account):
     return selected or app.wallpapers.get(f'{account}:default')
 
 
-def open_gallery(app, on_choose=None, enabled=None):
+def open_gallery(app, on_choose=None, enabled=None, *, with_fill=False):
     from .scrolling import FlowFrame
     from .app_dialogs import scrollable
     if enabled is None:enabled=app.preferences.values.get('telegram_backgrounds',False)
@@ -56,11 +56,17 @@ def open_gallery(app, on_choose=None, enabled=None):
         ttk.Label(content,text=tr('All chats in this app') if on_choose is None else tr('Chat background'),wraplength=440).pack(fill='x')
         def apply():
             if not valid():return
-            if on_choose:on_choose(path)
+            from .incoming_field import wallpaper_fill, save_fill
+            fill = (dict(colors=list(editor.colors), rotation=editor.rotation.get())
+                    if pattern else wallpaper_fill(record))
+            if on_choose:
+                if with_fill: on_choose(path, fill)
+                else: on_choose(path)
             else:
                 from .interface_background import save_image
                 target=save_image(path,app.preferences.path.parent/'wallpapers')
                 updated=dict(app.wallpapers);updated[f'{account}:telegram-default']=str(target)
+                save_fill(updated, f'{account}:telegram-default', fill)
                 try:
                     write_json(app.wallpapers_file,updated);app.preferences.save({'telegram_backgrounds':True})
                 except OSError as exc:app.show_error(exc);return
@@ -72,7 +78,7 @@ def open_gallery(app, on_choose=None, enabled=None):
             def ready(result):
                 nonlocal path
                 path = result
-            PatternEditor(app, preview, content, label, confirm, record, source, ready)
+            editor = PatternEditor(app, preview, content, label, confirm, record, source, ready)
         confirm.pack(fill='x',pady=8)
     def render():
         if not valid():return

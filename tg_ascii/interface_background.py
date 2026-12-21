@@ -45,6 +45,8 @@ def pin_canvas_background(canvas):
         origin=(canvas.canvasx(0),canvas.canvasy(0))
         if getattr(canvas,'_wallpaper_origin',None)!=origin:
             canvas.coords('wallpaper',*origin);canvas._wallpaper_origin=origin
+            if layer := vars(canvas).get('_incoming'):
+                layer.update(canvas)
 
 
 def reuse_canvas_background(canvas,key):
@@ -66,6 +68,8 @@ def canvas_background(canvas, picture, master, key=None):
     canvas._wallpaper_key=key;canvas._wallpaper_origin=(canvas.canvasx(0),canvas.canvasy(0))
     canvas.create_image(canvas.canvasx(0),canvas.canvasy(0),image=canvas.wallpaper,anchor='nw',tags='wallpaper')
     canvas.tag_lower('wallpaper')
+    if layer := vars(canvas).get('_incoming'):
+        layer.update(canvas)
 
 
 def _chat_picture(path,size):

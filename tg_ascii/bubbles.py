@@ -233,6 +233,7 @@ class BubbleView(tk.Canvas):
     def __init__(self,parent,app,**kwargs):
         super().__init__(parent,highlightthickness=0,**kwargs)
         self.app=app; self.messages=[]; self.locations={}; self.photos=[]; self.generation=0
+        self._incoming = None
         self._nodes={}; self._bindings=[]; self._job=None; self._click=None; self._hold=None; self._press=None
         self.bind('<Configure>',self.resize)
         from .interactions import ContextGesture
@@ -252,7 +253,7 @@ class BubbleView(tk.Canvas):
                 except tk.TclError: pass
         # Do not leave Tk images/fonts in callback cycles for a worker's GC.
         self._nodes.clear();self.photos=[];self._bindings=[]
-        self.wallpaper=None;self._swipe_photo=None
+        self.wallpaper=None;self._swipe_photo=None;self._incoming=None
         self._measures=();self._text_fonts=()
         super().destroy()
 
@@ -394,6 +395,11 @@ class BubbleView(tk.Canvas):
         measure_body,measure_small=self._measures
         self._text_fonts=(body,small)  # Keep named fonts alive for the canvas items.
         use_bubbles=self.app.preferences.values.get('bubbles',True)
+        from .incoming_controls import enabled, incoming_style
+        adaptive = use_bubbles and enabled(self.app)
+        incoming_color, use_original = incoming_style(self.app, c['panel']) if adaptive else (None, False)
+        layer = adaptive and bool(getattr(self.app, 'wallpaper_path', None) or
+                                  self.app.preferences.values.get('interface_background'))
         from .line_breaking import mode as line_mode, layout as break_layout
         break_mode=line_mode(self.app.preferences.values);break_language=self.app.preferences.values.get('language','en')
         values = self.app.preferences.values
@@ -402,11 +408,16 @@ class BubbleView(tk.Canvas):
         max_width=min(width-32,values.get('bubble_width_limit',570),max(80,int(width*values.get('bubble_width_percent',76)/100))) if use_bubbles else max(80,width-32)
         y=18
         context=(self.app.ui_account,self.app.active,width,tuple(sorted(self.app.preferences.values.items())),
-                 tuple(sorted(c.items())),family,getattr(self.app,'selection_kind',None))
+                 tuple(sorted(c.items())),family,getattr(self.app,'selection_kind',None),
+                 adaptive,layer,incoming_color,use_original)
         if force or context!=getattr(self,'_render_context',None):
             for ident in list(self._nodes):self.discard_node(ident)
             self.delete('all');self.photos=[];self.generation+=1
             self._render_context=context
+            self._incoming = None
+            if layer:
+                from .incoming_layer import IncomingLayer
+                self._incoming = IncomingLayer()
         by_id={message.id:message for message in messages}
         for ident in set(self._nodes)-set(by_id):self.discard_node(ident)
         epoch=self.generation
@@ -420,9 +431,28 @@ class BubbleView(tk.Canvas):
         base_palette = c
         from .appearance import local_gradients, gradient_surface
         paints = local_gradients(values) if use_bubbles else {}
+        if adaptive:
+            from .appearance import blend
+            if use_original:
+                # Ignore the manual gradient only for this paint, preserving preferences.
+                paints.pop('bubble_in', None)
+            if not layer:
+                # Solid backdrops have no positional change. Keep Tk's original
+                # shapes and avoid allocating any per-row images.
+                incoming_color = blend(incoming_color, c['bg'], .1)
+                if gradient := paints.get('bubble_in'):
+                    paints['bubble_in'] = {**gradient, **{
+                        stop: blend(gradient[stop], c['bg'], .1) for stop in ('start', 'end')}}
         bubble_palettes = {}
         for outgoing, key in ((True, 'bubble_out_color'), (False, 'bubble_in_color')):
             color = self.app.preferences.values.get(key) if use_bubbles else None
+            if adaptive and not outgoing:
+                # Preserve TeleGraph's palette where readable. A custom panel can
+                # otherwise leave dark text on a dark, tinted wallpaper.
+                from .color_gradients import _light, _rgb
+                lo, hi = sorted((_light(_rgb(incoming_color)), _light(_rgb(c['text']))))
+                if use_original or color or (hi + .05) / (lo + .05) < 4.5:
+                    color = incoming_color
             if paint := paints.get('bubble_out' if outgoing else 'bubble_in'):
                 ink = paint['ink']
                 bubble_palettes[outgoing] = dict(c, text=ink, muted=ink, strong=ink,
@@ -615,10 +645,20 @@ class BubbleView(tk.Canvas):
             else:
                 canvas_text(self,x+bw-12,y,text=stamp,anchor='ne',font=small,fill=c['muted'],tags=tag)
                 y+=27
+            incoming = None
             if use_bubbles and not bare or selected:
                 paint = None if bare else paints.get('bubble_out' if m.outgoing else 'bubble_in')
+                if layer and not m.outgoing and not bare:
+                    # Beneath the content and above the normal fill, so a missing
+                    # or still loading wallpaper leaves the regular bubble intact.
+                    item = self.create_image(x, bubble_top, anchor='nw', tags=tag)
+                    self.tag_lower(item)
+                    colors = (paint['start'], paint['end']) if paint else (incoming_color, None)
+                    incoming = item, bubble_top-start, x, bw, y-bubble_top, colors, selected
                 if selected or not paint:
                     fill = '' if paint else c['selected'] if m.outgoing else c['panel']
+                    if adaptive and not layer and not paint and not m.outgoing and not bare:
+                        fill = incoming_color
                     bg=self.rounded(x,bubble_top,bw,y-bubble_top,fill,tag); self.tag_lower(bg)
                     if selected:self.itemconfigure(bg,outline=c['text'],width=2)
                 if paint:
@@ -632,8 +672,12 @@ class BubbleView(tk.Canvas):
             y+=self.app.preferences.values.get('bubble_gap',14)
             self._nodes[m.id]={'signature':signature,'start':start,'height':y-start,
                               'bindings':self._bindings,'photos':[]}
+            if incoming:
+                self._nodes[m.id]['incoming'] = incoming
         self._bindings=[binding for node in self._nodes.values() for binding in node['bindings']]
         self.configure(scrollregion=(0,0,width,max(y,self.winfo_height())))
+        if layer:
+            self._incoming.layout(self)
         self.app.draw_bubble_wallpaper(self)
         if follow or (anchor is not None and anchor[0] is None):self.yview_moveto(1)
         elif anchor is not None and anchor[0] in self.locations:
@@ -642,6 +686,8 @@ class BubbleView(tk.Canvas):
             total=max(1,max(y,self.winfo_height()))
             self.yview_moveto(max(0,self.locations[anchor[0]]+anchor[1])/total)
         else:self.yview_moveto(previous)
+        if layer:
+            self._incoming.update(self)
     def reading_anchor(self):
         """(id, offset) of the message at the top; (None, 0) at the very end."""
         try:
