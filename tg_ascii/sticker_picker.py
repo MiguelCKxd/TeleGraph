@@ -1218,6 +1218,10 @@ def open_picker(app, custom=False, on_choose=None, *, gifs=False, expanded=False
             entries.append((use_button.cget('text'), lambda: choose(document)))
         if not gifs:
             entries.append((tr('View pack'), lambda: app.show_document_pack(document) if current() else None))
+        elif on_choose is None:
+            from .desktop_cloud import title
+            from .desktop_composition import manage_picker_gif
+            entries.append((title('gif'), lambda: manage_picker_gif(app, window, document, current, refresh_saved)))
         if entries:
             popup_menu(window, entries)
 
@@ -1393,6 +1397,24 @@ def open_picker(app, custom=False, on_choose=None, *, gifs=False, expanded=False
                             command=lambda: choose(selected))
     query.trace_add('write', search_changed)
     if gifs:
+        def refresh_saved():
+            if current() and not query.get().strip():
+                search_changed()
+        app._refresh_gifs = refresh_saved
+        def close_gifs(event):
+            if event.widget is window and getattr(app, '_refresh_gifs', None) is refresh_saved:
+                del app._refresh_gifs
+        window.bind('<Destroy>', close_gifs, add='+')
+        def menu(event):
+            grid.cancel_press()
+            column = int(event.x // grid.cell)
+            index = int(grid.canvas.canvasy(event.y) // grid.cell) * grid.columns + column
+            if 0 <= column < grid.columns and 0 <= index < len(grid.documents):
+                activate(grid.documents[index])
+            return 'break'
+        for event in ('<Button-3>', '<Button-2>', '<Control-Button-1>'):
+            grid.canvas.bind(event, menu)
+        grid.canvas.bind('<Shift-F10>', lambda _: activate(grid.selected) if grid.selected else 'break')
         search_changed()
     else:
         options([])

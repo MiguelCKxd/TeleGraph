@@ -249,13 +249,16 @@ class DesktopInteractions:
                     if (account,peer)==(self.ui_account,self.active) and ids==sorted(self.selected_messages):self.selection_actions(value)
                 self.call(backend.selected_message_policy(peer,ids),loaded,tr('Loading...'));return
             policy=policy or {'copy':True,'forward':False,'delete_self':False,'delete_all':False}
+            from .desktop_composition import blocked
+            def permitted():
+                return not any(blocked(self, m, peer) for m in self.messages if m.id in ids)
             def windows():
-                if not valid():return
+                if not valid() or not permitted():return
                 from .message_window import open_message_windows
                 open_message_windows(self,[m for m in self.messages if m.id in ids],peer)
-            entries.append((tr('Open in new window'),windows,bool(ids)))
+            if permitted():entries.append((tr('Open in new window'),windows,bool(ids)))
             def copy():
-                if not valid():return
+                if not valid() or not permitted():return
                 text='\n\n'.join(m.sender+': '+(m.raw_text if m.raw_text is not None else m.text) for m in self.messages if m.id in ids)
                 self.root.clipboard_clear();self.root.clipboard_append(text)
             def delete(everyone):
@@ -267,10 +270,11 @@ class DesktopInteractions:
                         self.messages=[m for m in self.messages if m.id not in ids];self.clear_selection()
                 self.call(backend.delete_selected_messages(peer,ids,everyone),done,tr('Guardando...'))
             def save():
-                if valid() and messagebox.askyesno(tr('Saved Messages'),tr('Save to Saved Messages')+f' ({len(ids)})?',parent=self.root):
+                if valid() and permitted() and messagebox.askyesno(tr('Saved Messages'),tr('Save to Saved Messages')+f' ({len(ids)})?',parent=self.root):
+                    if not valid() or not permitted(): return
                     self.call(backend.forward_selected_messages(peer,ids,'me'),lambda _:self.clear_selection() if (account,peer)==(self.ui_account,self.active) else None,tr('Enviando...'))
-            if policy['copy']:entries.append((tr('Copy text'),copy,bool(ids)))
-            if policy['forward']:
+            if policy['copy'] and permitted():entries.append((tr('Copy text'),copy,bool(ids)))
+            if policy['forward'] and permitted():
                 entries.extend([(tr('Forward message'),lambda:self.forward_selection(account,peer,ids),bool(ids)),(tr('Save to Saved Messages'),save,bool(ids))])
             if policy['delete_self']:entries.append((tr('Delete for me'),lambda:delete(False),bool(ids)))
             if policy['delete_all']:entries.append((tr('Delete for everyone'),lambda:delete(True),bool(ids)))
@@ -320,6 +324,8 @@ class DesktopInteractions:
         for chat in targets:listing.insert('end',chat.name)
         def send():
             if self.busy or account!=self.ui_account or not listing.curselection():return
+            from .desktop_composition import blocked
+            if peer != self.active or any(blocked(self, m, peer) for m in self.messages if m.id in ids):return
             chat=targets[listing.curselection()[0]];destination=chat.id
             if backend is not self.service.backend or not chat_capabilities(self,destination).writable:return
             def done(_):

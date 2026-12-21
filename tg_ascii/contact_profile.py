@@ -6,12 +6,12 @@ from tkinter import ttk
 from .app_dialogs import Choice,scrollable
 from .appearance import app_palette
 from .i18n import tr
-from .shared_media import MediaPages,SharedPhotoGrid
+from .shared_media import MediaPages,SharedPhotoGrid,tab_strip_width
 from .scrolling import FlowFrame
 from .ui_work import FrameJob
 
 SECTIONS={'info':'Informacion','photos':'Photos','files':'Files','audio':'Audio','voice':'Voice messages','links':'Links',
-          'gifs':'GIF', 'polls':'Encuestas', 'posts':'Publicaciones', 'gifts':'Regalos',
+          'gifs':'GIF', 'saved':'Saved', 'polls':'Encuestas', 'posts':'Publicaciones', 'gifts':'Regalos',
           'profile_music':'Música del perfil', 'similar':'Canales similares','settings':'Ajustes'}
 PROFILE_TABS = ('posts', 'gifts', 'profile_music', 'similar')
 
@@ -201,6 +201,8 @@ class ContactProfile:
         if profile['kind']!='channel':available.remove('similar')
         if not profile.get('is_user'):available.remove('profile_music')
         if app.demo:available=[key for key in available if key!='settings']
+        if app.demo or profile.get('is_secret') or profile.get('is_self'):
+            available.remove('saved')
         self.order=ordered_sections(values,available)
         for kind in self.order:
             if kind=='settings':continue  # Existing permission-aware management creates this tab.
@@ -287,7 +289,7 @@ class ContactProfile:
         if self.order:self.selector.current(0)
         self.selector.bind('<<ComboboxSelected>>',lambda _:self.select(self.order[self.selector.current()]))
         self.extra_panes={}
-        self.media=MediaPages([key for key in self.order if key not in ('info','settings',*PROFILE_TABS)])
+        self.media=MediaPages([key for key in self.order if key not in ('info','settings','saved',*PROFILE_TABS)])
         self.notebook.bind('<<NotebookTabChanged>>',self.changed)
         if profile.get('is_self') and 'profile_music' in self.pages and not app.demo:
             from .profile_tabs import choose_profile_music
@@ -299,6 +301,7 @@ class ContactProfile:
             caption = ' – '.join(s for s in (getattr(audio, 'performer', None), getattr(audio, 'title', None)) if s)
             ttk.Button(self.reacts, text='♫ ' + (caption or tr('Música del perfil')),
                        command=lambda: self.select('profile_music')).pack(side='right')
+        self.min_tab_width = tab_strip_width(self.notebook)
         self.notebook.bind('<Configure>',self.resize)
         self.compact=None
         from .contact_settings import open_contact_settings
@@ -318,7 +321,7 @@ class ContactProfile:
     def selected(self):
         tab=self.notebook.select();return next((key for key,page in self.pages.items() if str(page)==tab),'info')
     def resize(self,event):
-        compact=event.width<620
+        compact=event.width<self.min_tab_width
         if compact==self.compact:return
         self.compact=compact
         ttk.Style(self.notebook).layout('ProfileHidden.TNotebook.Tab',[])
@@ -447,7 +450,8 @@ class ContactProfile:
                 if path and valid():
                     self.art_cache['status']=path
                     def painted(photo):self.status_label.configure(image=photo);self.images.append(photo)
-                    self.app.request_photo(path,(24,24),painted,owner=self.status_label,valid=valid)
+                    tint = self.app.status_tint(document, self.account)
+                    self.app.request_photo(path,(24,24),painted,owner=self.status_label,valid=valid,tint=tint)
             if 'status' in self.art_cache:ready(self.art_cache['status'])
             else:self.app.emoji_art(document,self.account,self.backend,ready,valid=valid)
     def open_chat(self):
@@ -459,6 +463,11 @@ class ContactProfile:
         kind=self.selected()
         if not profile_feature_enabled(self.app,kind):return
         self.selector.current(self.order.index(kind))
+        if kind == 'saved':
+            if kind not in self.extra_panes:
+                from .desktop_saved import SavedBrowser
+                self.extra_panes[kind] = SavedBrowser(self.app, self.pages[kind], peer=self.peer, window=self.window)
+            return
         if kind in PROFILE_TABS:
             if kind not in self.extra_panes:
                 from .profile_tabs import ProfileTabPane
@@ -470,6 +479,11 @@ class ContactProfile:
         if kind not in self.media.queries and kind not in self.media.pending:self.fetch_media(kind)
     def build_media(self,kind):
         page=self.pages[kind];controls=FlowFrame(page);controls.pack(side='bottom',fill='x',pady=6)
+        if kind in ('photos','videos') and not getattr(self.app, 'demo', True) and not self.profile.get('is_secret'):
+            from .desktop_cloud import title
+            from .shared_media import open_calendar
+            ttk.Button(controls, text=title('calendar'), command=lambda: self.valid() and
+                       open_calendar(self.app, self.peer, self.widgets[kind], self.media.rows[kind])).pack(side='left')
         status=ttk.Label(page,text=tr('Loading...'),style='Muted.TLabel');status.pack(side='bottom',fill='x',padx=8);self.media_status[kind]=status
         if kind=='photos':
             widget=SharedPhotoGrid(page,self.app,self.account,self.backend,self.peer,lambda message:self.app.open_image_message(message,self.peer) if self.valid() and not self.app.busy else None)

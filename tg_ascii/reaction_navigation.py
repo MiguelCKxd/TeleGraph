@@ -69,6 +69,8 @@ def center_reaction(view, ident):
 
 
 class ReactionNavigator:
+    symbol = '♡'
+
     def __init__(self, view, parent):
         self.view, self.parent = view, parent
         self.key = self.busy = self.target = self.timer = self.hold = self.expiry = None
@@ -134,7 +136,7 @@ class ReactionNavigator:
         button.configure(bg=colors['bg'], highlightbackground=colors['strong'], highlightcolor=colors['strong'])
         button.delete('all')
         button.create_oval(3, 10, 45, 52, fill=colors['panel'], outline=colors['muted'])
-        button.create_text(24, 32, text='♡', font=('', 20), fill=colors['text'])
+        button.create_text(24, 32, text=self.symbol, font=('', 20), fill=colors['text'])
         width = 10 if self.count < 10 else 14 if self.count < 100 else 21
         button.create_oval(24-width, 0, 24+width, 19, fill='#287edc', outline='')
         button.create_text(24, 9, text=str(self.count) if self.count <= 999 else '999+', fill='white', font=('', 10, 'bold'))

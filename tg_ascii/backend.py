@@ -58,11 +58,17 @@ class Chat:
     forum: bool = False
     has_link: bool = False
     unread_reactions: int = 0
+    unread_poll_votes: int = 0
+    mentions: int = 0
+    forum_as_messages: bool = False
+    protected: bool = False
 
 
 class _MessageExtras:
     # Expiring attachments can carry extra runtime metadata.
     __slots__ = ('__dict__', '__weakref__')
+    saved_tags = ()
+    legacy_reactions = False
 
 
 @dataclass(slots=True)
@@ -102,7 +108,19 @@ class Message(_MessageExtras):
     ttl_period: int = 0
     # 5.1.1 (2): «Forwarded from <name>»; '' when the message is not forwarded (forward_origin.py).
     forward_from: str = ''
+    unseen_mention: bool = False
     unseen_reaction: bool = False
+    unread_poll_votes: bool = False
+    quote_text: str = ''
+    quote_offset: int | None = None
+    quote_peer: int | None = None
+    member_tag: str = ''
+    effect_id: str = ''
+    effect_emoji: str = ''
+    via_username: str = ''
+    caption_above: bool = False
+    preview_size: str = 'auto'
+    gif: bool = False
 
 
 class DemoBackend(DemoFeatures):
@@ -201,7 +219,17 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
         from telethon import types
         if hasattr(self, 'secret_chats') and self.secret_chats.handle_raw_update(update):
             return
+        from . import saved_dialogs
+        saved_dialogs.update(self, update)
         self.draft_event(update)
+        if isinstance(update, types.UpdateSavedRingtones):
+            from .account_tools import invalidate_tones
+            invalidate_tones(self)
+            if self.on_change:
+                self.on_change("ringtones", None)
+        if isinstance(update, types.UpdateMessagePoll) and update.peer and update.results.has_unread_votes:
+            if self.on_change:
+                self.on_change('dialogs', None)
         identity = self.account_profile.user_id
         entities = getattr(update, '_entities', {})
         from .capability_cache import remember, consume_update
@@ -331,11 +359,17 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
         sender_style = overlay_sender(self, sender_id, (
             getattr(getattr(getattr(msg,'sender',None),'color',None),'color',None),
             getattr(getattr(getattr(msg,'sender',None),'color',None),'background_emoji_id',None), None))
-        return Message(msg.id, name, text or tr('[Adjunto / mensaje de servicio]'),
+        reply = getattr(msg, 'reply_to', None)
+        source = getattr(reply, 'reply_to_peer_id', None)
+        effect = getattr(msg, 'effect', None)
+        result = Message(msg.id, name, text or tr('[Adjunto / mensaje de servicio]'),
                        msg.date.astimezone().strftime('%H:%M'), bool(msg.out),
                        media if file or advanced_kind or rich is not None else None, kind,
                        getattr(file, 'name', None) or '', getattr(file, 'size', 0) or 0, tuple(custom_emojis), text if advanced_kind or rich is not None else msg.raw_text or '', () if advanced_kind or rich is not None else tuple(getattr(msg, 'entities', None) or []),
                        getattr(getattr(msg, 'reply_to', None), 'reply_to_msg_id', None),
+                       unread_poll_votes=bool(getattr(getattr(getattr(msg, 'media', None), 'results', None), 'has_unread_votes', False)),
+                       unseen_mention=bool(getattr(msg, 'mentioned', False) and getattr(msg, 'media_unread', False)
+                                           and not getattr(msg, 'out', False)),
                        unseen_reaction=any(getattr(r, 'unread', False) for r in
                                            (getattr(getattr(msg, 'reactions', None), 'recent_reactions', None) or ())),
                        reactions=tuple((reaction_id(r.reaction),r.count,r.chosen_order is not None) for r in getattr(getattr(msg,'reactions',None),'results',[]) if reaction_id(r.reaction) is not None),
@@ -344,7 +378,20 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
                        reply_markup=getattr(msg, 'reply_markup', None),
                        keyboard_applicable=not getattr(getattr(msg,'reply_markup',None),'selective',False)
                            or bool(getattr(msg,'is_private',False) or getattr(msg,'mentioned',False)),
-                       date=msg.date, edited_at=self.visible_edit_date(msg), protected=bool(getattr(msg,'noforwards',False)),
+                       date=msg.date, edited_at=self.visible_edit_date(msg), protected=bool(getattr(msg,'noforwards',False)
+                           or getattr(getattr(msg,'_chat',None),'noforwards',False)
+                           or getattr(self,'_protected_peers',{}).get(getattr(msg, 'chat_id', None),False)),
+                       quote_text=getattr(reply, 'quote_text', None) or '',
+                       quote_offset=getattr(reply, 'quote_offset', None),
+                       quote_peer=utils.get_peer_id(source) if source else None,
+                       member_tag=getattr(msg, 'from_rank', None) or '',
+                       via_username=getattr(getattr(msg, 'via_bot', None), 'username', None) or '',
+                       effect_id=str(effect or ''),
+                       effect_emoji=getattr(self,'_effect_names',{}).get(effect, ''),
+                       preview_size='large' if getattr(getattr(msg,'media',None),'force_large_media',False) else
+                                    'small' if getattr(getattr(msg,'media',None),'force_small_media',False) else 'auto',
+                       caption_above=bool(getattr(msg, 'invert_media', False)),
+                       gif=bool(getattr(msg,'gif',None)),
                        via_bot_id=getattr(msg,'via_bot_id',None), service=getattr(msg,'action',None) is not None,
                        forwarded=getattr(msg,'fwd_from',None) is not None,
                        forward_from=forward_name(msg,self.names),
@@ -355,6 +402,16 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
                            or getattr(getattr(msg, 'reply_to', None), 'reply_to_msg_id', None),
                        webpage=preview, grouped_id=getattr(msg, 'grouped_id', None),
                        topic_id=self.forum_message_topic(msg), ttl_period=getattr(msg, 'ttl_period', 0) or 0)
+
+        own_id = getattr(getattr(self, 'account_profile', None), 'user_id', None)
+        if own_id and getattr(getattr(msg, 'peer_id', None), 'user_id', None) == own_id:
+            from .saved_dialogs import tag_state, _track
+            _track(self, msg.id)
+            if getattr(msg, 'reactions', None):
+                state = tag_state(msg)
+                result.saved_tags = tuple(state['saved_tags'])
+                result.legacy_reactions = state['legacy_reactions']
+        return result
 
     async def resolve_missing_senders(self,messages):
         from .sender_identity import resolve
@@ -384,10 +441,19 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
             kind = 'bot' if getattr(d.entity, 'bot', False) else 'group' if d.is_group else 'channel' if d.is_channel else 'user'
             muted_until = getattr(getattr(d.dialog, 'notify_settings', None), 'mute_until', None)
             muted = bool(muted_until and muted_until.timestamp() > datetime.now().timestamp())
+            protected = bool(getattr(d.entity,'noforwards',False))
+            unified = bool(getattr(d.dialog,'view_forum_as_messages',False))
+            protection = self.__dict__.setdefault('_protected_peers',{})
+            if d.id>0:
+                protected = protected or protection.get(d.id,False)
+            protection[d.id] = protected
+            self.__dict__.setdefault('_unified_forums',{})[d.id] = unified
             chats.append(Chat(d.id, name, d.unread_count, bool(d.pinned), kind,
                               bool(getattr(d.entity, 'contact', False)), bool(d.archived), muted, getattr(getattr(d.entity,'emoji_status',None),'document_id',None),bool(getattr(d.dialog,'unread_mark',False)),
                               member=not bool(getattr(d.entity,'left',False) or getattr(d.entity,'kicked',False)) if kind in ('group','channel') else None,
-                              entity=d.entity, forum=bool(getattr(d.entity, 'forum', False)),
+                              entity=d.entity, forum_as_messages=unified, protected=protected, forum=bool(getattr(d.entity, 'forum', False)),
+                              unread_poll_votes=getattr(d.dialog, 'unread_poll_votes_count', 0) or 0,
+                              mentions=getattr(d.dialog, "unread_mentions_count", 0) or 0,
                               unread_reactions=getattr(d.dialog, 'unread_reactions_count', 0) or 0,
                               has_link=bool(getattr(d.entity, 'has_link', False))))
         self.chat_previews = {**getattr(self, 'chat_previews', {}), **previews}

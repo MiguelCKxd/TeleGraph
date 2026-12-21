@@ -147,6 +147,9 @@ def member_editor(app,peer,user,changed=None):
 def manage_members(app,peer):
     if app.demo or is_locked(app):return
     panel=Panel(app,'Manage members');state={'info':None,'cursor':0,'mode':None}
+    from .desktop_cloud import direct_button, manages
+    if manages(app, peer):
+        direct_button(panel.footer, app, 'admin', peer, valid=panel.available).pack(fill='x', pady=4)
     picker=Choice(panel.footer,values=[tr('Members'),tr('Administrators'),tr('Restricted'),tr('Removed')]);picker.current(0);picker.pack(fill='x',pady=3)
     records={};listing=ttk.Treeview(panel.body,show='tree',selectmode='browse');listing.pack(fill='both',expand=True)
     bar=ttk.Scrollbar(panel.body,command=listing.yview);bar.pack(side='right',fill='y');listing.configure(yscrollcommand=bar.set)

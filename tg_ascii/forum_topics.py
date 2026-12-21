@@ -91,6 +91,8 @@ def _topic_row(entity, topic, own_deletable=False):
                                      or topic.my and (topic.top_message == topic.id or own_deletable))
     return dict(id=topic.id, title=topic.title, icon_color=topic.icon_color, icon_emoji_id=topic.icon_emoji_id,
                 closed=bool(topic.closed), hidden=bool(topic.hidden), pinned=bool(topic.pinned),
+                unread_poll_votes=getattr(topic, 'unread_poll_votes_count', 0) or 0,
+                mentions=getattr(topic, 'unread_mentions_count', 0) or 0,
                 unread_reactions=getattr(topic, 'unread_reactions_count', 0) or 0,
                 unread_count=topic.unread_count, top_message=topic.top_message, general=general,
                 read_inbox_max_id=topic.read_inbox_max_id, read_outbox_max_id=topic.read_outbox_max_id,
@@ -130,7 +132,8 @@ class ForumTopics:
             peer = utils.get_peer_id(t.PeerChannel(update.channel_id))
             if self._known_forum(peer):
                 self._forum_changed(peer, getattr(update, 'top_msg_id', None))
-        elif isinstance(update, t.UpdateMessageReactions):
+        elif isinstance(update, t.UpdateMessageReactions) or (
+                isinstance(update, t.UpdateMessagePoll) and update.peer and update.results.has_unread_votes):
             peer = utils.get_peer_id(update.peer)
             if self._known_forum(peer):
                 self._forum_changed(peer, getattr(update, 'top_msg_id', None) or GENERAL)
@@ -189,8 +192,11 @@ class ForumTopics:
 
         async def load():
             when = datetime.fromtimestamp(offset_date, timezone.utc) if offset_date else None
+            versions = dict(getattr(self, '_draft_versions', {}))
             result = await self.client(f.messages.GetForumTopicsRequest(entity, when, offset_id, offset_topic,
                                                                         limit, q=query or None))
+            if hasattr(self, 'topic_drafts'):
+                self.topic_drafts(peer_id, result.topics, versions)
             _remember_result(self, result)
             return result
 
@@ -229,7 +235,10 @@ class ForumTopics:
         entity = await self._forum_entity(peer, fresh)
         peer_id = utils.get_peer_id(entity)
         async def load():
+            versions = dict(getattr(self, '_draft_versions', {}))
             result = await self.client(f.messages.GetForumTopicsByIDRequest(entity, [topic_id]))
+            if hasattr(self, 'topic_drafts'):
+                self.topic_drafts(peer_id, result.topics, versions)
             _remember_result(self, result)
             current = next((c for c in result.chats if isinstance(c, t.Channel) and c.id == entity.id
                             and not c.min), entity)
