@@ -208,7 +208,7 @@ def _safe_mimetypes():
 
 
 from .push_receipt import APNSRegistrationReceipt, ERROR_CODES, RPC_CODES
-from .forums import MobileForums
+from .forums import MobileForums, remember_topic_count
 from .news import MobileNews
 from .transcripts import MobileTranscripts
 from .sticker_editor import StickerEditor
@@ -216,12 +216,14 @@ from .sticker_library import StickerLibrary
 from .reminders import Reminders
 from .mini_apps import MiniApps, public_bot_username
 from .ai_writer import AIWriter
+from .saved_messages import SavedMessages
+from .account_tools import AccountTools
 from . import chat_media, message_extras, send_rules, store_restrictions
 from .native_ui import NativeInterface, legacy_navigation, native_options, qr_matrix
 from .peer_style import PeerStyles
 
 
-class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, ProfileContent, ForwardOrigins, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, StickerLibrary, Reminders, MiniApps, AIWriter):
+class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, ProfileContent, ForwardOrigins, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, StickerLibrary, Reminders, MiniApps, AIWriter, SavedMessages, AccountTools):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -894,14 +896,19 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         backend = self.backend
         return backend.__dict__.setdefault('dialog_badges', {}) if backend is not None and hasattr(backend, '__dict__') else {}
 
-    def clear_badges(self, peer):
-        """A history acknowledgement does not acknowledge individual reactions."""
+    def _mention_count(self, peer, count):
         badges = self.dialog_badges()
-        remaining = badges.get(peer, (0, 0))[1]
-        if remaining:
-            badges[peer] = (0, remaining)
+        old, reactions = badges.get(peer, (0, 0))
+        if old == count:
+            return
+        if count or reactions:
+            badges[peer] = (count, reactions)
         else:
             badges.pop(peer, None)
+        chat = next((item for item in self.chats if item.id == peer), None)
+        if chat is not None:
+            chat.mentions = count
+            self.emit('chat_patch', self.chat_json(chat, listed=True))
 
     def archived_unread(self):
         """5.1: the archive row's news: archived chats with something unread, whether any of them is unmuted
@@ -939,9 +946,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         photo = self.entity_photo_id(chat.entity) if listed else self.photo_id(chat.id)
         admin = getattr(chat.entity, 'admin_rights', None)
         mentions, reactions = self.dialog_badges().get(chat.id, (0, 0))
+        from tg_ascii.send_as import selection
+        from tg_ascii.capability_cache import cached_stats
+        sender_id, sender_name = selection(self.backend, chat.id)
         # 5.1: «Ana: …» in a group's row, from its last message (never one's own, a service line or a pending one).
         author = preview.get('author') if chat.kind == 'group' and not preview.get('out') else None
         return {'status': status,'id': chat.id, 'name': self.text(chat.name), 'unread': chat.unread, 'pinned': self.is_pinned(chat),
+                'forum_as_messages': bool(getattr(chat, 'forum_as_messages', False)),
+                'protected': bool(getattr(chat, 'protected', False) or getattr(chat.entity, 'noforwards', False)),
                 'kind': chat.kind, 'muted': chat.muted, 'archived': chat.archived,
                 'forum': bool(getattr(chat, 'forum', False) or getattr(chat.entity, 'forum', False)),
                 'has_link': bool(getattr(chat, 'has_link', False) or getattr(chat.entity, 'has_link', False)),
@@ -949,7 +961,6 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'bot_username': public_bot_username(chat.entity) if hidden is None and getattr(chat.entity, 'bot_has_main_app', False) else None,
                 'bot_has_main_app': hidden is None and bool(getattr(chat.entity, 'bot_has_main_app', False)),
                 'bot_active_users': getattr(chat.entity, 'bot_active_users', None),
-                'protected': bool(getattr(chat.entity, 'noforwards', False)),
                 'username': getattr(chat.entity, 'username', None),
                 **name_art(chat.name, chat.entity), **self.peer_styles.entity(chat.entity),
                 'bot_verification_icon': verification_icon(chat.entity),
@@ -963,6 +974,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'unread_mark': chat.unread_mark, 'preview': self.text(preview.get('text', '')),
                 'out': preview.get('out', False), 'date': preview.get('date'),
                 'author': self.text(author) if author else None, 'mentions': mentions, 'reactions': reactions,
+                'poll_votes': getattr(chat, 'unread_poll_votes', 0),
+                'sender_id': sender_id, 'sender_name': sender_name,
+                'can_admin': hidden is None and bool(getattr(chat.entity, 'creator', False) or admin),
+                'can_view_stats': hidden is None and cached_stats(self.backend, chat.id),
+                'can_send_as': hidden is None and chat.id <= -1_000_000_000_000 and not is_secret_peer(chat.id),
                 **{mark: bool(getattr(chat.entity, mark, False)) for mark in ('verified', 'scam', 'fake')},
                 'emojis': preview.get('emojis') or [],
                 'self': chat.id == getattr(getattr(self.backend, 'client', None), '_self_id', None),  # Saved Messages
@@ -1008,6 +1024,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             editable['edit_custom'] = message_emoji_spans(message, message.raw_text, True)
         return {'id': message.id, 'sender': self.text(message.sender), 'text': self.text(text),
                 **editable,
+                'quote_text': getattr(message,'quote_text',''), 'quote_peer': getattr(message,'quote_peer',None),
+                'quote_offset': getattr(message,'quote_offset',None), 'caption_above': getattr(message,'caption_above',False),
+                'member_tag': getattr(message,'member_tag',''), 'via_username': getattr(message,'via_username',''),
+                'effect_id': getattr(message,'effect_id',''), 'effect_emoji': getattr(message,'effect_emoji',''),
+                'gif': getattr(message,'gif',False), 'preview_size': getattr(message,'preview_size','auto'),
+                'expires_at': stamp+message.ttl_period if stamp and message.ttl_period else None,
                 'sticker_effect': bool(message.media_kind == 'sticker' and chat_media.premium_thumb(
                     getattr(message.media, 'document', None))),
                 'caption': self.text(message.raw_text or '') if visual else None, 'visual': visual,
@@ -1020,7 +1042,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'service': message.service, 'forwarded': message.forwarded,
                 'edited_at': _timestamp(message.edited_at), 'edited': message.edited_at is not None, 'protected': bool(message.protected or has_expiry(message)),
                 'unseen_reaction': bool(getattr(message, 'unseen_reaction', False)),
+                'unseen_mention': bool(getattr(message, 'unseen_mention', False)),
+                'unread_poll_votes': bool(getattr(message, 'unread_poll_votes', False)),
                 'reactions': [[str(value), count, chosen] for value, count, chosen in message.reactions],
+                **({'saved_tags': list(message.saved_tags), 'legacy_reactions': message.legacy_reactions}
+                   if message.saved_tags or message.legacy_reactions else {}),
                 'poll': poll_json(message.media), 'keyboard': keyboard_json(message.reply_markup),
                 # 5.1: a bot's reply keyboard, apart: apps before 5.1 drew every «keyboard» button under the message.
                 **reply_keyboard_json(message),
@@ -1131,6 +1157,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return {'account': account, 'peer': peer,
                 'items': [{'key': item.key, 'text': self.text(item.preview(400)), 'state': item.state, 'files': bool(item.paths), 'full': item.text,
                            'error': item.error, 'reply_to': item.reply_to, 'created': item.created, 'thread_root': item.thread_root, 'topic_id': getattr(item, 'topic_id', None),
+                           'sender_id': getattr(item, 'sender_id', None), 'sender_name': getattr(item, 'sender_name', ''),
                            'photo_quality': getattr(item, 'photo_quality', None), **self.outbox_media(item)}
                           for item in items]}
 
@@ -1279,10 +1306,16 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if chat is not None:
             if not message.outgoing and not self.reading_message(key, peer, message):
                 chat.unread += 1
-                if message_extras.facts_of(message).get('mentioned'):
-                    badges = self.dialog_badges()
-                    mentions, reactions = badges.get(peer, (0, 0))
-                    badges[peer] = (mentions + 1, reactions)
+            if not message.outgoing and (getattr(message, 'unseen_mention', False) or
+                    message_extras.facts_of(message).get('mentioned') and not self.reading_message(key, peer, message)):
+                badges = self.dialog_badges()
+                mentions, reactions = badges.get(peer, (0, 0))
+                badges[peer] = (mentions + 1, reactions)
+                topic, _ = self.message_scope(peer, message)
+                if topic and self.backend is not None:
+                    counts = self.backend.__dict__.setdefault('_topic_mentions', {})
+                    counts[peer, topic] = counts.get((peer, topic), 0) + 1
+                    remember_topic_count(self.backend, (peer, topic), 'mentions', counts[peer, topic])
             if not self.is_pinned(chat):
                 self.chats.remove(chat)
                 self.chats.insert(0, chat)
@@ -1376,6 +1409,15 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                             int(sender_id), file=bytes, download_big=False), 2)
                 except Exception:
                     pass  # Missing photos and slow connections still deliver the message.
+            tone_file = None
+            if (self.system == 'iOS' and not banner_visible() and allowed() and policy['sound']
+                    and self.notify_pref('notify_sound', key) and policy.get('tone')):
+                from .notification_tones import prepare
+                try:
+                    tone_file = await asyncio.wait_for(prepare(backend, key, policy['tone']), 0.6)
+                except TimeoutError:
+                    pass
+            audible = policy['sound'] and self.notify_pref('notify_sound', key)
             # Account, visibility and preview settings can change while the photo loads.
             banner = banner_visible()
             if not allowed() or (not banner and self.native_notify is None):
@@ -1420,8 +1462,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     details['message_id'] = receipt[2]
                 if reply_user is not None:
                     details.update(reply_user=reply_user, message_id=receipt[2])
+                if audible and tone_file:
+                    details['tone_file'] = tone_file
                 result = self.native_notify(key, peer, title or 'TeleGraph', body[:400], count,
-                                            policy['sound'] and self.notify_pref('notify_sound', key),
+                                            audible,
                                             **details)
                 if isawaitable(result):
                     await result
@@ -1483,6 +1527,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                                'date': _timestamp(message.date) or time.time(), **preview_author(message)}
 
     def on_change(self, key, kind, payload):
+        if kind == 'saved_changed':
+            if key == self.account and not self.locked:
+                self.emit('saved_changed', {})
+            return
         if kind == 'connection':
             if payload == 'online':
                 self.loop.create_task(self.sync_push_registration())
@@ -1619,6 +1667,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 from .chat_activity import action_of
                 self.emit('typing', {'peer': peer, 'status': status,
                                      'action': action_of(getattr(self.backend, 'client', None), peer)})
+        elif kind == 'topic_draft':
+            peer, topic, record = payload
+            self.receive_draft(peer, record, topic)
+        elif kind == 'ringtones':
+            self.emit('ringtones', {'account': key})
         elif kind == 'draft':
             peer, draft = payload
             self.receive_draft(peer, draft)
@@ -1939,14 +1992,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return {'messages': self.peer_styles.rows(self, peer, cached), 'chat': self.chat_json(chat) if chat else None,
                 'draft': self.draft_record(peer), **self.translation_state(peer, cached)}
 
-    async def api_window_send(self, peer, account, text='', keys=(), reply_to=None, spans=(), custom=(), photo_quality=None):
+    async def api_window_send(self, peer, account, text='', keys=(), reply_to=None, spans=(), custom=(), photo_quality=None, caption_above=False):
         peer = int(peer)
         forum = await self.floating_forum(peer, account)
         if forum:
             return forum
         params = dict(reply_to=reply_to, spans=spans, custom=custom, account=account)
         if keys:
-            return await self.api_send_files(peer, keys, caption=text, photo_quality=photo_quality, **params)
+            return await self.api_send_files(peer, keys, caption=text, photo_quality=photo_quality, caption_above=caption_above, **params)
         return await self.api_send(peer, text, **params)
 
     async def api_window_close(self, peer, account):
@@ -1987,7 +2040,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             kind = {'photo': tr('Foto'), 'image': tr('Foto'), 'video': tr('Vídeo')}.get(message.get('kind'), message.get('kind') or '')
             text = f'[{kind}] {text}'.strip()
         from tg_ascii.i18n import tr
-        return {'id': int(message['id']), 'sender': tr('Tu') if message.get('out') else (message.get('sender') or ''),
+        if message.get('protected') or message.get('expires_at'):
+            return {'id': int(message['id']), 'sender': '', 'time': '', 'text': '🔒', 'protected': True,
+                    'out': bool(message.get('out')), 'expires_at': message.get('expires_at')}
+        return {**{k: message[k] for k in ('member_tag','reply_quote','gif','effect_id','effect_emoji','protected','expires_at')
+                  if k in message}, 'id': int(message['id']), 'sender': tr('Tu') if message.get('out') else (message.get('sender') or ''),
                 'text': text, 'time': message.get('time') or '', 'out': bool(message.get('out')),
                 'translatable': bool(message.get('translatable')), 'sender_id': message.get('sender_id'),
                 'date': message.get('date'), 'edited_at': message.get('edited_at'), 'read': message.get('read'),
@@ -2208,7 +2265,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if op == 'chats':
             return [{'pinned': chat.get('pinned', False), 'id': chat['id'], 'name': chat['name'], 'unread': int(chat.get('unread') or 0),
                      'unread_mark': bool(chat.get('unread_mark')), 'mentions': int(chat.get('mentions') or 0),
-                     'reactions': int(chat.get('reactions') or 0),
+                     'is_self': bool(chat.get('self')), 'sender_name': chat.get('sender_name') or '', 'can_send_as': bool(chat.get('can_send_as')),
+                     'reactions': int(chat.get('reactions') or 0), 'poll_votes': int(chat.get('poll_votes') or 0),
                      'preview': chat.get('preview') or '', 'kind': chat.get('kind') or 'user',
                      'bot_active_users': chat.get('bot_active_users') if chat.get('kind') == 'bot' else None,
                      'bot_has_main_app': bool(chat.get('bot_has_main_app')),
@@ -2219,6 +2277,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             link = await self.forum_call('linked_discussion', int(request['peer']), account=owner)
             return {'chat': None if not link else {'id': link['peer'], 'name': link['title'], 'kind': link['kind'],
                                                    'forum': link['forum'], 'unread': 0, 'preview': '', 'account': owner}}
+        if op in ('topic_draft', 'poll_votes', 'mentions', 'telegram_panel'):
+            from .watch_cloud import handle
+            return await handle(self, request)
         if op in ('topics', 'messages', 'send'):
             owner = self.account
             self.check_active_account(request.get('account'))
@@ -2910,7 +2971,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     async def api_send_files(self, peer, keys, caption='', reply_to=None, silent=False, schedule=None,
                              account=None, thread_root=None, spans=(), custom=(), topic_id=None, photo_quality=None,
-                             captions=None):
+                             captions=None, caption_above=False):
         """Send the staged files: up to 10 in one album, more as consecutive albums of up to 10 (4.3).
         `caption` (with its formatting) goes on the first file; `captions`, aligned with `keys`, is each other
         file's own text from the photo editor."""
@@ -2956,7 +3017,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                            reply_to=reply_to if first else None, silent=bool(silent), schedule=scheduled_at(schedule),
                            thread_root=thread_root, topic_id=topic_id,
                            format_spans=formats if first else [], custom_spans=custom if first else [],
-                           photo_quality=photo_quality,
+                           photo_quality=photo_quality, caption_above=caption_above is True,
                            video_quality=(video_quality if photo_quality != 'original' and
                                           any(map(is_video_path, chunk)) else None))
             self.outbox.add(item, require_persistence=True)
@@ -3188,7 +3249,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         handler = getattr(self, 'api_' + method.replace('.', '_'), None)
         if handler is None or not callable(handler):
             raise LookupError(method)
-        if method not in ('profile', 'contacts', 'profile_tab', 'contact_facts') and any(word in method for word in CHANGES_DETAILS):
+        if method in ('business_hours', 'business_location') or (method not in (
+                'profile', 'contacts', 'profile_tab', 'contact_facts') and any(word in method for word in CHANGES_DETAILS)):
             self.forget_details()
         return await handler(**params)
 
@@ -3357,7 +3419,6 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         unread = self.open_unread(peer, chat, cached or ())
         if read and chat is not None and (chat.unread or chat.unread_mark):
             chat.unread, chat.unread_mark = 0, False
-            self.clear_badges(chat.id)
             # 5.1: in place. As «chat» (news), the apps moved a chat just read to the top of their lists, and it
             # jumped back to its real place with the next full list.
             self.emit('chat_patch', self.chat_json(chat, listed=True))
@@ -3558,7 +3619,6 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         chat = next((item for item in self.chats if item.id == peer), None)
         if chat is not None and (chat.unread or chat.unread_mark):
             chat.unread, chat.unread_mark = 0, False
-            self.clear_badges(chat.id)
             self.emit('chat_patch', self.chat_json(chat, listed=True))
         history = self.histories.get(peer) or []
         incoming = [m.id for m in history if not m.outgoing]
@@ -3594,6 +3654,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         scope = (peer, topic_id)
         def messages():
             self.check_backend_context(owner, backend)
+            if getattr(self, 'in_background', False):
+                raise PermissionError('Inactive')
             if window_peer is not None:
                 if window_peer != peer or peer not in self.window_peers:
                     raise ValueError('Window closed')
@@ -3620,8 +3682,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 ids = list(dict.fromkeys(int(n) for n in ids))
                 ids = [n for n in ids if n in cached and
                        (getattr(cached[n], 'unseen_reaction', False) or selected.get(scope) == n)]
-            result = await apply(backend, peer, action, ids, topic_id, count)
-            self.check_backend_context(owner, backend)
+            result = await apply(backend, peer, action, ids, topic_id, count, validate=messages)
+            messages()  # The last acknowledgement can also outlive the chat.
             if result['id'] is not None:
                 if len(selected) >= 64:
                     selected.pop(next(iter(selected)))
@@ -3636,10 +3698,52 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             remaining = max(0, result['count'] + max(0, now - total))
             if topic_id is not None:
                 counts[scope] = result['count']
+                remember_topic_count(backend, scope, 'reactions', result['count'])
                 self._reaction_count(peer, max(0, now + result['count'] - count))
             else:
                 result['count'] = remaining
                 self._reaction_count(peer, remaining)
+            return result
+
+    async def api_poll_votes(self, peer, action='next', ids=(), topic_id=None, account=None, window_peer=None,
+                             include_message=False):
+        from tg_ascii.unread_poll_votes import action as apply
+        backend = self._tools_context(account)
+        peer = int(peer)
+        def active():
+            self.check_backend_context(account, backend)
+            if getattr(self, 'in_background', False):
+                raise PermissionError('Inactive')
+            if window_peer is not None and (window_peer != peer or peer not in self.window_peers):
+                raise ValueError('Window closed')
+            if topic_id is not None:
+                if self.discussion_view(window_peer)[0] != (account, peer, topic_id) or not self.is_forum_chat(peer):
+                    raise ValueError('Topic changed')
+            elif self.is_forum_chat(peer) or window_peer is None and (self.open_peer != peer or self.preview):
+                raise ValueError('Chat changed')
+        async with backend.__dict__.setdefault('_poll_gate', asyncio.Lock()):
+            active()
+            chat = next((c for c in self.chats if c.id == peer), None)
+            old = getattr(chat, 'unread_poll_votes', 0)
+            counts = backend.__dict__.setdefault('_topic_votes', {})
+            count = old if topic_id is None else counts.get((peer, topic_id), 0)
+            result = await apply(backend, peer, action, ids, topic_id, count,
+                                 include_message=include_message is True, validate=active)
+            active()
+            if 'message' in result:
+                result['message'] = self._cloud_message(peer, result['message'], self._restricted_results((peer,)))
+            if topic_id is not None:
+                counts[(peer, topic_id)] = result['count']
+                remember_topic_count(backend, (peer, topic_id), 'poll_votes', result['count'])
+            if chat is not None:
+                chat.unread_poll_votes = max(0, getattr(chat, 'unread_poll_votes', 0) + result['count'] - count)
+                self.emit('chat_patch', self.chat_json(chat, listed=True))
+            if not result['count']:
+                messages = (self.discussion_view(window_peer)[1].values() if topic_id is not None
+                            else self.histories.get(peer, ()))
+                for message in messages:
+                    if getattr(message, 'unread_poll_votes', False):
+                        message.unread_poll_votes = False
             return result
 
     async def api_played(self, peer, id, account=None):
@@ -3661,6 +3765,17 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if not is_secret_peer(peer):
             try:
                 await mark_contents_read(backend, peer, ident)
+                if backend is self.backend and any(getattr(m, 'unseen_mention', False) for m in changed):
+                    for msg in found:
+                        msg.unseen_mention = False
+                    topic, _ = self.message_scope(peer, changed[0])
+                    backend.__dict__.get('_mention_targets', {}).pop((peer, topic), None)
+                    if topic:
+                        counts = backend.__dict__.setdefault('_topic_mentions', {})
+                        counts[peer, topic] = max(0, counts.get((peer, topic), 0) - 1)
+                        remember_topic_count(backend, (peer, topic), 'mentions', counts[peer, topic])
+                    self._mention_count(peer, max(0, self.dialog_badges().get(peer, (0, 0))[0] - 1))
+                    return {'played': True, 'mention_count': counts[peer, topic] if topic else self.dialog_badges().get(peer, (0, 0))[0]}
             except Exception:
                 pass  # the dot stays gone here; Telegram clears it with the next play elsewhere
         return {'played': True}
@@ -3714,7 +3829,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     def send_reply(self, peer, reply_to, thread_root, account):
         self.check_active_account(account)
-        self.draft_location(peer, thread_root)
+        self.validate_thread_root(thread_root)
         return reply_to or thread_root
 
     @staticmethod
@@ -3744,7 +3859,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             outgoing_entities(text, formats, custom)  # rejects overlaps now
         return formats, custom
 
-    async def api_send(self, peer, text, reply_to=None, silent=False, schedule=None, spans=(), emojis=(), custom=(), account=None, thread_root=None, topic_id=None):
+    async def api_send(self, peer, text, reply_to=None, silent=False, schedule=None, spans=(), emojis=(), custom=(), account=None, thread_root=None, topic_id=None, preserve_draft=False):
         """spans: text formatting [[start, end, style, argument]] (bold, italic, underline,
         strike, spoiler, code, pre, link, quote, collapsed_quote); emojis: custom emoji [[id, alt]]."""
         from tg_ascii.outbox import Pending
@@ -3760,7 +3875,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         item = Pending(account=self.account, peer=peer, text=text, reply_to=reply_to, silent=bool(silent),
                        thread_root=thread_root, topic_id=topic_id, schedule=scheduled_at(schedule), format_spans=formats, custom_spans=custom)
         AIWriter._enqueue_text(self, item)
-        self.set_draft(int(peer), '', thread_root)
+        if preserve_draft is not True:
+            self.set_draft(int(peer), '', thread_root)
         return {'key': item.key}
 
     # -- conversation extras -------------------------------------------------------
@@ -3931,19 +4047,34 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     source.replace(source.with_suffix('.migrated.json'))
         self.loaded_draft_accounts.add(account)
 
+    @staticmethod
+    def validate_thread_root(thread_root):
+        if thread_root is not None and (type(thread_root) is not int or not 0 < thread_root < 2**31):
+            raise ValueError('Invalid discussion thread.')
+
     def draft_location(self, peer, thread_root):
         if thread_root is None:
             return self.account, peer
-        if type(thread_root) is not int or thread_root <= 0:
-            raise ValueError('Invalid discussion thread.')
+        self.validate_thread_root(thread_root)
+        forum = f'forum:{self.account}:{peer}'
+        if self.is_forum_chat(peer) or self.draft_store.get(forum, thread_root) is not None:
+            return forum, thread_root
         return f'discussion:{self.account}:{peer}', thread_root
+
+    def _thread_record(self, peer, thread_root):
+        owner, key = self.draft_location(peer, thread_root)
+        result = self.draft_store.get(owner, key)
+        if result is None and thread_root is not None and owner.startswith('forum:'):
+            # 5.3 stored these locally. Keep a private draft until its first real edit.
+            result = self.draft_store.get(f'discussion:{self.account}:{peer}', key)
+        return result or {}
 
     def draft_record(self, peer, thread_root=None):
         from tg_ascii.secret_chats import is_secret_peer
         if is_secret_peer(peer):
             record = self.secret_draft(peer)
         else:
-            record = self.draft_store.get(*self.draft_location(peer, thread_root)) or {}
+            record = self._thread_record(peer, thread_root)
         files = []
         for value in record.get('files', ()):
             try:
@@ -3955,6 +4086,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return {'text': record.get('text', ''), 'formats': record.get('formats', []),
                 'custom': [[start, end, str(ident), alt] for start, end, ident, alt in record.get('custom', ())],
                 'reply': record.get('reply'), 'files': files,
+                **({'unsupported': True} if thread_root is not None and
+                   (peer, thread_root) in getattr(self.backend, '_protected_drafts', ()) else {}),
                 **({'photo_quality': record['photo_quality']} if record.get('photo_quality') else {})}
 
     def secret_draft(self, peer):
@@ -4001,28 +4134,73 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return
         owner, key = self.draft_location(peer, thread_root)
         previous = self.draft_store.get(owner, key)
-        self.draft_store.put(owner, key, record, pending=False if thread_root is not None else None)
+        topic = thread_root is not None and owner.startswith('forum:')
+        if topic and previous is None:
+            legacy = f'discussion:{self.account}:{peer}'
+            old = self.draft_store.get(legacy, key)
+            if old:
+                from tg_ascii.drafts import draft_content, valid_record
+                if draft_content(old) == draft_content(valid_record(record)) and old['files'] == record.get('files', []):
+                    return
+                self.draft_store.put(owner, key, old, pending=False)
+                self.draft_store.remove(legacy, key)
+        self.draft_store.put(owner, key, record, pending=None if topic or thread_root is None else False)
         # A failed disk write leaves the new record in memory. An identical
         # retry must finish persisting it before the composer can close.
         self.draft_store.flush()
         current = self.draft_store.get(owner, key)
         if current != previous or (current and current['pending']):
             self.emit_draft(peer, thread_root)
-            if thread_root is None:
+            if thread_root is None or topic:
                 self.schedule_draft_sync()
 
-    def receive_draft(self, peer, remote):
-        account = self.account
-        current = self.draft_store.get(account, peer)
-        if (current and current['pending']) or remote.get('unsupported'):
+    def receive_draft(self, peer, remote, thread_root=None, *, defer_flush=False):
+        account, key = self.account, peer
+        protection_changed = False
+        if thread_root is not None:
+            account, key = f'forum:{self.account}:{peer}', thread_root
+            # A protected document may have no editable text. Notify open
+            # composers on both transitions without discarding local input.
+            known = self.backend.__dict__.setdefault('_notified_protected_topics', set())
+            scope = (peer, thread_root)
+            protected = bool(remote.get('unsupported'))
+            protection_changed = protected != (scope in known)
+            if protected:
+                known.add(scope)
+            else:
+                known.discard(scope)
+        current = self.draft_store.get(account, key)
+        if ((thread_root is not None and not current and self.draft_store.get(f'discussion:{self.account}:{peer}', key))
+                or (current and current['pending']) or remote.get('unsupported')):
+            if protection_changed:
+                self.emit_draft(peer, thread_root)
             return
         record = {**remote, 'files': current['files'] if current else []}
         if current and current.get('photo_quality'):
             record['photo_quality'] = current['photo_quality']
-        self.draft_store.put(account, peer, record, pending=False)
-        if self.draft_store.get(account, peer) != current:
+        if not current and not remote.get('text') and not remote.get('reply'):
+            if protection_changed:
+                self.emit_draft(peer, thread_root)
+            return
+        self.draft_store.put(account, key, record, pending=False)
+        changed = self.draft_store.get(account, key) != current
+        if changed and not defer_flush:
             self.draft_store.flush()
-            self.emit_draft(peer)
+        if changed or protection_changed:
+            self.emit_draft(peer, thread_root)
+        return changed
+
+    def draft_scopes(self, account, pending=False):
+        prefix = f'forum:{account}:'
+        records = self.draft_store.pending_records() if pending else self.draft_store.records
+        for owner, rows in records.items():
+            if owner == account:
+                for key in rows:
+                    yield int(key), owner, int(key)
+            elif owner.startswith(prefix) and owner[len(prefix):].lstrip('-').isdigit():
+                peer = int(owner[len(prefix):])
+                for key in rows:
+                    yield (peer, int(key)), owner, int(key)
 
     def schedule_draft_sync(self, *, pull=False):
         account, backend = self.account, self.backend
@@ -4052,6 +4230,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         from tg_ascii.drafts import PERMANENT_DRAFT_ERRORS
         lock = self.draft_sync_locks.setdefault(account, asyncio.Lock())
         async with lock:
+            def connected():
+                return backend is not None and getattr(self.accounts.services.get(account), 'backend', None) is backend
+
+            if not connected():
+                return
             if pull:
                 versions = dict(getattr(backend, '_draft_versions', {}))
                 try:
@@ -4059,28 +4242,42 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 except Exception:
                     return
                 if account == self.account and backend is self.backend:
-                    peers = set(cloud) | {int(peer) for peer in self.draft_store.records.get(account, {})}
-                    for peer in peers:
-                        if versions.get(peer, 0) == getattr(backend, '_draft_versions', {}).get(peer, 0):
-                            self.receive_draft(peer, cloud.get(peer, {}))
-            for key in self.draft_store.pending_records(account).get(account, {}):
-                service = self.accounts.services.get(account)
-                if getattr(service, 'backend', None) is not backend:
-                    break
-                peer = int(key)
-                if peer in getattr(backend, '_protected_drafts', ()):
-                    continue
-                record = self.draft_store.get(account, peer)
-                if not record or not record['pending']:
-                    continue
-                try:
-                    await backend.save_draft(peer, record['text'], record['formats'], record['custom'], record['reply'])
-                except PERMANENT_DRAFT_ERRORS:
-                    continue
-                except Exception:
-                    break
-                self.draft_store.mark_synced(account, peer, record)
-                self.draft_store.flush()
+                    peers = set(cloud) | {scope for scope, _, _ in self.draft_scopes(account)}
+                    peers.update(getattr(backend, '_notified_protected_topics', ()))
+                    dirty = False
+                    for scope in peers:
+                        if versions.get(scope, 0) != getattr(backend, '_draft_versions', {}).get(scope, 0):
+                            continue
+                        peer, topic = scope if isinstance(scope, tuple) else (scope, None)
+                        if self.receive_draft(peer, cloud.get(scope, {}), topic, defer_flush=True):
+                            dirty = True
+                    if dirty:
+                        await asyncio.to_thread(self.draft_store.flush)
+            dirty = False
+            try:
+                for scope, owner, key in self.draft_scopes(account, pending=True):
+                    if not connected():
+                        break
+                    if scope in getattr(backend, '_protected_drafts', ()):
+                        continue
+                    record = self.draft_store.get(owner, key)
+                    if not record or not record['pending'] or record['unsupported']:
+                        continue
+                    peer, options = (scope[0], {'topic_id': scope[1]}) if isinstance(scope, tuple) else (scope, {})
+                    try:
+                        await backend.save_draft(peer, record['text'], record['formats'], record['custom'], record['reply'], **options)
+                    except PERMANENT_DRAFT_ERRORS:
+                        continue
+                    except Exception:
+                        break
+                    if not connected():
+                        break
+                    self.draft_store.mark_synced(owner, key, record)
+                    dirty = True
+            finally:
+                # A single durable snapshot, even after a later network failure.
+                if dirty:
+                    await asyncio.to_thread(self.draft_store.flush)
 
     async def api_typing(self, peer):
         backend = self.backend
@@ -4160,7 +4357,18 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         query = str(query or '').strip()
         if backend is None or len(query) < 2:
             return {'chats': [], 'messages': []}
-        chats, messages = [], []
+        chats = await self._global_chats(backend, query)
+        messages = []
+        try:
+            found, _more = await asyncio.wait_for(backend.global_messages(query), 30)
+            for peer, name, message in found[:40]:
+                messages.append({'peer': peer, 'name': self.text(name), 'message': self.message_json(message)})
+        except Exception:
+            pass
+        return {'chats': chats, 'messages': messages}
+
+    async def _global_chats(self, backend, query):
+        chats = []
         try:
             for chat in (await asyncio.wait_for(backend.search_public(query), 30))[:30]:
                 chats.append({'id': chat.id, 'name': self.text(chat.name), 'kind': chat.kind,
@@ -4172,13 +4380,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                               'unread_mark': False, 'preview': '', 'out': False, 'date': None})
         except Exception:
             pass
-        try:
-            found, _more = await asyncio.wait_for(backend.global_messages(query), 30)
-            for peer, name, message in found[:40]:
-                messages.append({'peer': peer, 'name': self.text(name), 'message': self.message_json(message)})
-        except Exception:
-            pass
-        return {'chats': chats, 'messages': messages}
+        return chats
 
     async def api_contacts(self):
         cached = self.cached_detail('contacts')
@@ -4242,6 +4444,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         from tg_ascii.contact_appearance import validated_contact
         account, backend = self.account, self.backend
         self.peer_styles.prepare(self)
+        from tg_ascii.capability_cache import cached_stats
+        previous_stats = cached_stats(backend, peer)
         data = await asyncio.wait_for(backend.profile(peer), 30)
         if self.account != account or self.backend is not backend:
             raise ValueError('The active account changed.')
@@ -4253,6 +4457,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         except Exception:
             status = ''
         chat = next((item for item in self.chats if item.id == peer), None)
+        if chat is not None and previous_stats != cached_stats(backend, peer):
+            self.patch_chat(peer)
         members = data.get('members_count')
         can_join = can_leave = False
         try:
@@ -4300,7 +4506,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'photo_id': str(data['photo_id']) if data.get('photo_id') else None,
                 # Group / channel management: what this account may change (desktop: profile settings).
                 'rights': {key: bool(data.get(key)) for key in ('can_edit_info', 'can_change_username', 'can_set_ttl', 'can_ban',
-                                                                 'can_manage_reactions', 'can_invite', 'can_view_members')},
+                                                                 'can_manage_reactions', 'can_invite', 'can_view_members', 'can_view_stats')},
                 'add_admins': bool(getattr(data.get('entity'), 'creator', False) or getattr(getattr(data.get('entity'), 'admin_rights', None), 'add_admins', False)),
                 'creator': bool(getattr(data.get('entity'), 'creator', False)),
                 'can_add_members': bool(data.get('can_invite') or (
@@ -4943,7 +5149,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if self.system == 'iOS':
             self.keep_connected()
         self.publish_wear_appearance()
-        if self.draft_store.pending_records(self.account):
+        if next(self.draft_scopes(self.account, pending=True), None) is not None:
             self.schedule_draft_sync(pull=True)
         if self.open_peer is not None and not self.preview:
             self.clear_notifications(self.open_peer)
@@ -6147,7 +6353,6 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         marked = bool(getattr(chat, 'unread_mark', False))
         if chat is not None:
             chat.unread, chat.unread_mark = 0, False
-            self.clear_badges(chat.id)
             self.emit('chats', self.visible_chat_rows())
             self.schedule_save()
         if latest:
@@ -6237,6 +6442,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             data = self.message_json(message) if isinstance(message, Message) else None
             if data is not None and (thread_root is None or (data.get('topic_id') or data['thread_root']) == thread_root):
                 data['scheduled'] = _timestamp(getattr(raw, 'date', None))
+                data['sender_name'] = data.get('sender') or ''
                 data['repeat_period'] = int(getattr(raw, 'schedule_repeat_period', 0) or 0)
                 data['silent'] = bool(getattr(raw, 'silent', False))
                 # 4.3: «Send when online» waits here with Telegram's special date instead of a time.
@@ -7218,7 +7424,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if account != self.account:
             raise ValueError('The active account changed.')
         values = changes_from_web(changes)
-        await asyncio.wait_for(self.backend.save_notification_settings(target, values), 20)
+        backend = self.backend
+        await asyncio.wait_for(backend.save_notification_settings(target, values), 20)
+        self.check_backend_context(account, backend)
+        if self.system == 'iOS' and str(changes.get('sound', '')).startswith('ringtone:'):
+            from .notification_tones import prepare
+            self.loop.create_task(prepare(backend, account, changes['sound']))
         if values.get('show_previews') is False:
             peer = int(target) if str(target).removeprefix('-').isdigit() else None
             self.forget_notification_chats(account, peer)
@@ -7244,38 +7455,46 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         from .notification_settings import reactions_from_web
         if account != self.account:
             raise ValueError('The active account changed.')
-        client = self.backend.client
+        backend = self._tools_context(account)
+        client = backend.client
         current = await asyncio.wait_for(client(functions.account.GetReactionsNotifySettingsRequest()), 20)
-        await asyncio.wait_for(client(functions.account.SetReactionsNotifySettingsRequest(
+        self.check_backend_context(account, backend)
+        result = await asyncio.wait_for(client(functions.account.SetReactionsNotifySettingsRequest(
             reactions_from_web(current, changes))), 20)
+        self.check_backend_context(account, backend)
+        if result is False:
+            raise ValueError('Telegram did not save the notification settings.')
         return True
 
     async def api_ringtones(self):
         """The account's saved notification sounds (Telegram ringtones)."""
-        from telethon import functions
-        result = await asyncio.wait_for(self.backend.client(functions.account.GetSavedRingtonesRequest(hash=0)), 20)
-        items = []
-        for document in getattr(result, 'ringtones', ()) or ():
-            audio = next((a for a in getattr(document, 'attributes', ()) if type(a).__name__ == 'DocumentAttributeAudio'), None)
-            named = next((a for a in getattr(document, 'attributes', ()) if type(a).__name__ == 'DocumentAttributeFilename'), None)
-            title = getattr(audio, 'title', None) or getattr(named, 'file_name', None) or str(document.id)
-            items.append({'id': f'ringtone:{document.id}', 'title': self.text(str(title))[:60]})
-        return items
+        items = await self._account_tool(self.account, 'tone_items')
+        return [{**row, 'title': self.text(row['title'])} for row in items]
 
     async def api_notify_reset(self, account):
         """Telegram's 'Reset all notifications' (exceptions included)."""
         from telethon import functions
         if account != self.account:
             raise ValueError('The active account changed.')
-        await asyncio.wait_for(self.backend.client(functions.account.ResetNotifySettingsRequest()), 20)
+        backend = self._tools_context(account)
+        result = await asyncio.wait_for(backend.client(functions.account.ResetNotifySettingsRequest()), 20)
+        if result is False:
+            raise ValueError('Telegram did not reset the notification settings.')
+        backend.invalidate_notification_policy()
+        self.check_backend_context(account, backend)
         return True
 
     async def api_save_notify_contacts(self, enabled, account):
         from telethon import functions
         if account != self.account or type(enabled) is not bool:
             raise ValueError('Invalid notification setting.')
-        return await asyncio.wait_for(self.backend.client(functions.account.SetContactSignUpNotificationRequest(
+        backend = self._tools_context(account)
+        result = await asyncio.wait_for(backend.client(functions.account.SetContactSignUpNotificationRequest(
             silent=not enabled)), 20)
+        self.check_backend_context(account, backend)
+        if result is False:
+            raise ValueError('Telegram did not save the notification settings.')
+        return result
 
     async def api_siri_chats(self, account, peers=None):
         return self.siri_vocabulary.configure(self, account, peers)
@@ -7715,7 +7934,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 del secret_drafts[key]
         self.draft_store.remove_account(account)
         for owner in tuple(self.draft_store.records):
-            if owner.startswith(f'discussion:{account}:'):
+            if owner.startswith((f'discussion:{account}:', f'forum:{account}:')):
                 self.draft_store.remove(owner)
         self.draft_store.flush()
         legacy = self.root / 'mobile' / f'drafts-{account}.json'

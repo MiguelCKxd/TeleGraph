@@ -36,6 +36,12 @@ for (const [name, value] of [['--top', Q.get('top')], ['--bottom', Q.get('bottom
 const QUICK = ['👍', '❤', '😂', '😮', '😢', '🔥', '👏', '🎉'];
 
 const KEYS = [
+  /* Telegram tools */ 'Telegram tools', 'Mentions', 'Mark all mentions as read', 'Media calendar', 'Send as', 'Story albums', 'Public posts', 'Telegram Business', 'Quick replies', 'Requests and recent actions', 'Statistics', 'Next mention', 'Next month', 'Previous month', 'Mention',
+  /* Shared composer and presentation controls */ 'Invite links', 'Moderation', 'Restrict saving content', 'Caption below', 'Caption above', 'Search with bot', 'View as messages', 'Content protection', 'Caption above media',
+  /* cloud keys */ 'Unsupported draft. Changes stay on this device.', 'Address (up to 96 characters)', 'Your system may use its own sound for some notifications.', 'Next poll', 'Unread poll votes', 'Mark all poll votes as read', 'Search filters', 'Chat type', 'Video messages', 'Archived only', 'From date', 'To date', 'Type at least two characters or choose a media type.', 'Birthdays', 'Tomorrow', 'Telegram sounds', 'Add sound', 'Save for notifications', 'Play sound', 'Stop playback', 'Remove this sound from your account?', 'Sound limit reached.', 'Choose a shorter or smaller audio file.', 'Maximum duration', 'Maximum size', 'Business hours', 'Business location', 'Open 24 hours', 'Add interval', 'Next day', 'Opening time', 'Closing time', 'Include coordinates', 'Latitude', 'Longitude', 'Remove business hours', 'Remove business location', 'Telegram Business is unavailable for this account.', 'Enter valid coordinates.', 'Check the opening and closing times.', 'Next poll vote', 'GIF', 'Archived chats', 'Archived chats only', 'Clear', 'Check the date range.', 'Enter two characters or select a media type.', 'Today', 'Yesterday', 'Remove location', 'Use both coordinates or leave both blank.', 'Check the address and coordinates.', 'You need Telegram Business to edit this information.', 'Remove interval', 'Notification sounds', 'Upload sound', 'Remove sound', 'Remove this notification sound from your Telegram account?', 'Sound saved.', 'This audio file is too large.', 'Could not play this sound.', 'Manage sounds', 'Use this sound', 'No notification sounds yet.', 'System notification settings', 'Sound settings', 'Select a sound', 'Choose a time zone', 'Notification sound limits',
+
+  'Saved', 'Saved Tags', 'Tags', 'Search by tags', 'Tags require Telegram Premium.', 'Edit tag',
+  'Choose one or more tags to filter.', 'Could not save changes.', 'Remove the old reactions from this message before adding tags.',
   'Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors', 'Bottom bar style', 'Custom', 'Search bubble', 'Show tab labels', 'Tab color', 'Tab order', 'Third-party verification', 'Colored silhouettes', 'Move up', 'Move down', 'Música del perfil',
   'Business introduction', 'Full screen', 'Exit full screen', 'Mini app', 'Add to profile', 'No messages yet', 'Send a message or tap the sticker', 'Music', 'monthly users', 'Open in Telegram', 'Showing saved news', 'Shuffle', 'Repeat', 'Packs', 'View {count} packs',
   // 3.5.1 histories: retention choices and «Delete by period» presets.
@@ -155,11 +161,13 @@ const state = {
 // Calls that create something are not repeated (a lost answer could mean done).
 const NO_RETRY = new Set(['mini_app_open', 'mini_app_session', 'business_intro', 'profile_music_save', 'story_react', 'story_reply', 'story_share', 'story_hide', 'story_pin', 'story_delete', 'story_report', 'reply_to_notice', 'delete', 'delete_many', 'news_page', 'news_ad_event', 'native_dialog', 'download_open', 'download_cancel', 'download_retry', 'react', 'window_send', 'send_article', 'send_checklist', 'save_to_saved', 'share_contacts', 'bot_button', 'forum_create', 'forum_manage', 'contact_photo', 'suggest_birthday', 'forum_send', 'forum_forward', 'move_pin', 'scheduled_action', 'account.add', 'login.qr', 'restart', 'reset_settings', 'report_message', 'apply_chat_wallpaper', 'publish_story', 'voice_start', 'voice_stop', 'notify_reset', 'group_call_action', 'group_call_manage', 'send', 'send_files', 'send_voice', 'send_sticker', 'send_poll', 'poll_answer', 'poll_close', 'send_contact', 'forward', 'forward_many', 'create_group', 'create_community', 'member_admin', 'member_restrict', 'members_add', 'set_discussion', 'group_change', 'call_action', 'secret_start', 'secret_ttl', 'secret_rekey', 'secret_screenshot', 'secret_discard']);
 NO_RETRY.add('scheduled_edit');
+for (const method of ['telegram_panel', 'mentions', 'tone_change', 'poll_votes', 'business_hours', 'business_location']) NO_RETRY.add(method);
 for (const method of ['save_folder', 'delete_folder', 'reorder_folders', 'set_folder_tags', 'save_folder_link',
   'delete_folder_link', 'join_folder_link', 'answer_folder_updates']) NO_RETRY.add(method);
 for (const method of ['scan_qr', 'scan_qr_photo', 'approve_login', 'qr_export']) NO_RETRY.add(method);
 NO_RETRY.add('date_reminder');
 NO_RETRY.add('note_reminder');
+for (const method of ['saved_view', 'saved_tag', 'saved_tag_title', 'saved_order', 'saved_pin']) NO_RETRY.add(method);
 // Do not replay a privacy or exception change when a response was lost.
 for (const method of ['set_auto_download', 'reset_auto_download', 'set_auto_save', 'set_auto_save_exception',
   'remove_auto_save_exception', 'clear_auto_save_exceptions', 'set_privacy_rule', 'set_account_notifications',
@@ -578,11 +586,34 @@ const EVENTS = {
   companion_export_request(payload) { chatExporter.companion(payload); },
   notification_route() { openAndroidNotification().catch(() => {}); },
   // A draft changed on another device (or was sent from there).
+  ringtones({account}) {
+    if (state.account === account && currentSheetPanel?.classList.contains('tone-library')) toneLibrary();
+  },
   draft({ account, peer, thread_root, record }) {
+    if (state.locked || typeof record?.text !== 'string' ||
+        (thread_root != null && (!Number.isSafeInteger(thread_root) || thread_root <= 0))) return;
     const composer = thread_root == null ? peer : peer + '/' + thread_root;
     if (account !== state.account || draftWrites.has(draftKey(composer)) || failedDraftWrites.has(draftKey(composer))) return;
+    if (thread_root != null) {
+      if (!Number.isSafeInteger(peer) || !peer) return;
+      if (['custom', 'formats', 'files'].some(key => key in record && !Array.isArray(record[key]))) return;
+      record = {...emptyDraft(), ...record};
+    }
     state.drafts[composer] = record;
     if (thread_root != null) {
+      const preview = forumDraftPreview(record);
+      for (const page of pendingForumPages) {
+        if (page.account === account && page.peer === peer) page.changes.set(thread_root, preview);
+      }
+      if (state.open?.peer === peer && state.open.forumList) {
+        const row = state.open.forumList.topics.find(topic=>topic.id===thread_root);
+        const label = document.getElementById('topic-draft-'+thread_root);
+        if (row) Object.assign(row, preview);
+        if (row && label) {
+          label.hidden=!row.has_draft;
+          label.textContent=t('Draft')+(row.draft ? ' · '+row.draft : '');
+        }
+      }
       if (state.open && composerPeer() === composer && !state.editing && !state.open.sending)
         restoreComposer(document.getElementById('field'), record);
       return;
@@ -617,7 +648,8 @@ const EVENTS = {
     if (!(wasReady && state.stage === 'ready')) render();
     openAndroidNotification().catch(() => {});
   },
-  connection(value) { state.connection = value; updateStatus(); drawHeaderStatus(); },
+  connection(value) { state.connection = value; updateStatus(); drawHeaderStatus(); if (value === 'online') savedChanged(); },
+  saved_changed() { savedChanged(); },
   accounts(list) {
     state.accounts = list;
     if (state.view === 'settings') render();
@@ -633,9 +665,13 @@ const EVENTS = {
       const forum = list.find(chat => chat.id === win.peer && chat.forum);
       if (forum) showFloatingForum(win, forum);
     }
-    if (state.open && !state.open.thread) {
+    if (state.open && (!state.open.thread || state.open.topic)) {
       const current = list.find(item => item.id === state.open.peer);
-      if (current) { Object.assign(state.open.chat, current); updateReactionButton(); }
+      if (current) {
+        if (!state.open.thread) Object.assign(state.open.chat, current);
+        syncAuthor(current);
+        updateReactionButton();
+      }
     }
     if (state.view === 'archived') fetchArchived().catch(() => {});
     queueChatList();
@@ -656,6 +692,7 @@ const EVENTS = {
   // A chat changed without moving (read receipts, pending messages).
   chat_patch(chat) {
     if (chat.forum) showFloatingForum(state.windows.find(win => win.peer === chat.id), chat);
+    syncAuthor(chat);
     const index = state.chats.findIndex((item) => item.id === chat.id);
     if (index < 0) return;
     state.chats[index] = chat;
@@ -664,6 +701,7 @@ const EVENTS = {
     queueChatList();
   },
   chat(chat) {
+    syncAuthor(chat);
     if (chat.forum) showFloatingForum(state.windows.find(win => win.peer === chat.id), chat);
     const index = state.chats.findIndex((item) => item.id === chat.id);
     if (index >= 0) state.chats.splice(index, 1);
@@ -1402,6 +1440,13 @@ function chatListView(forwarding = false, archived = false) {
     oninput: (event) => { state.search = event.target.value; scroll.scrollTop = 0; drawChatList(); },
   }));
   const main = !forwarding && !archived;
+  if (main) {
+    search.classList.add('cloud-search');
+    search.append(h('button',{class:'btn',id:'public-posts',type:'button',onclick:()=>telegramTools('posts'),
+      title:t('Public posts'),'aria-label':t('Public posts')},'⌕'));
+    search.append(h('button',{class:'btn',id:'cloud-filter',type:'button',onclick:filterSearch,
+      'aria-pressed':String(!!globalFilters().kind),title:t('Search filters'),'aria-label':t('Search filters')},'☷'));
+  }
   const tabs = main ? h('div', { class: 'tabs', id: 'tabs', role: 'tablist', 'aria-label': t('Carpetas') }) : null;
   const list = h('div', { id: 'chatlist' });
   // Only reconcile the rows. Search keeps its focus, and the folder strip docks
@@ -1620,7 +1665,7 @@ function chatRow(chat, mode, selecting, formats) {
   const described = 'row-' + mode + '-' + chat.id;
   bottom.id = described + '-text'; when.id = described + '-when';
   label.setAttribute('aria-describedby', bottom.id + ' ' + when.id);
-  let activity = null, tick = null, flags = null, unread = null, heart = null;
+  let activity = null, tick = null, flags = null, unread = null, heart = null, poll = null;
   let tags = null, verified = null, verification = null, openApp = null;
   const body = h('div', {class:'body'}, top, bottom);
   const row = peerControl({class:'row peer-control', ...hold.events,
@@ -1737,6 +1782,11 @@ function chatRow(chat, mode, selecting, formats) {
       flags = rowIndicator(flags, bottom, unread, 'flags', symbols);
       last.flags = symbols;
     }
+    if (last.pollVotes !== chat.poll_votes) {
+      poll = rowIndicator(poll,bottom,unread,'badge',chat.poll_votes>0?'▥ '+chat.poll_votes:'');
+      poll?.setAttribute('aria-label',t('Unread poll votes')+' · '+chat.poll_votes);
+      last.pollVotes=chat.poll_votes;
+    }
     if (last.reactions !== chat.reactions) {
       heart = rowIndicator(heart, bottom, unread, 'badge reaction-count', chat.reactions > 0 ? '♥' : '');
       heart?.setAttribute('aria-label', t('Unread reactions') + ' · ' + chat.reactions);
@@ -1773,15 +1823,19 @@ function drawChatList() {
         .sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
     }
   }
-  const chats = source.filter((chat) => !query || chat.name.toLowerCase().includes(query));
+  const filters=mode==='chats' ? globalFilters() : {};
+  const filtered=!!filters.kind;
+  const remote=mode==='chats' && (query.length>=2 || filtered && filters.kind!=='all');
+  const chats = filtered && remote ? [] : source.filter((chat) => !query || chat.name.toLowerCase().includes(query));
   state.visibleChats = chats.map(chat => chat.id);
   let nextExpiry = updateListHeading(document.getElementById('chat-list-title'));
   if (!chats.length) {
     chatRows.rows.clear(); setChatListExpiry(nextExpiry);
     list.pinnedEnd = null; list.refreshEdge?.();
     const loading = !source.length && !folder && state.connection !== 'offline' && (mode !== 'archived' || state.archived === null);
-    const global = query.length >= 2 && mode === 'chats' ? globalSection(query) : null;
-    list.replaceChildren(h('div', { class: 'empty' }, loading ? t('Cargando...') : t('No hay chats.')), ...(global ? [global] : []));
+    const global = remote ? globalSection(query) : null;
+    if (global) list.replaceChildren(global);
+    else list.replaceChildren(h('div', { class: 'empty' }, loading ? t('Cargando...') : t('No hay chats.')));
     return;
   }
   const scroll = list.parentElement, top = scroll.scrollTop;
@@ -1809,7 +1863,7 @@ function drawChatList() {
   chatRows.rows = kept;
   // The results from Telegram stay mounted below the chats: a list update (typing, a new message)
   // must not rebuild them or clamp the scroll of someone reading them.
-  const global = query.length >= 2 && mode === 'chats' ? globalSection(query) : null;
+  const global = remote ? globalSection(query) : null;
   const archive = mode === 'chats' && !folder && !query && !selecting ? archiveRow() : null;
   const shade = !!state.appearance?.presentation?.pinned_background && mode !== 'forward' && !query;
   archive?.classList.toggle('tg-pinned', shade);
@@ -1857,49 +1911,6 @@ function showArchiveRow(shown) {
 
 // global search (chats, people and messages on Telegram) -----------------------------
 let globalTimer = null;
-function globalSection(query) {
-  const account = state.account, revision = state.accountRevision;
-  const scope = account + '|' + revision + '|' + query;
-  const existing = document.getElementById('global');
-  if (existing?.dataset.scope === scope) return existing;
-  const current = () => account === state.account && revision === state.accountRevision && !state.locked &&
-    listMode() === 'chats' && state.search.trim().toLowerCase() === query;
-  const section = h('div', { class: 'global', id: 'global', 'data-scope': scope }, h('div', { class: 'section-title' }, t('Search in Telegram')));
-  const show = (data) => {
-    // The section mounted now (a screen redrawn meanwhile has its own one for the same search).
-    const mounted = document.getElementById('global');
-    const shown = mounted?.dataset.scope === scope ? mounted : section;
-    if (!current()) return;
-    const rows = [];
-    for (const chat of data.chats) rows.push(peerControl({ class: 'row peer-control', onclick: () => openChat(chat.id, true, chat) },
-      avatar(chat.id, chat.name), h('div', { class: 'body' }, h('div', { class: 'top' }, nameWithStatus(chat.name, chat.emoji_status, true)))));
-    for (const item of data.messages) rows.push(h('div', { class: 'row', role: 'button',
-      onclick: () => openChat(item.peer, true, { id: item.peer, name: item.name }) },
-      avatar(item.peer, item.name),
-      h('div', { class: 'body' }, h('div', { class: 'top' }, h('span', { class: 'name' }, item.name), h('span', { class: 'when' }, shortTime(item.message && item.message.date))),
-        h('div', { class: 'bottom' }, h('span', { class: 'preview' }, (item.message && item.message.text) || '')))));
-    shown.replaceChildren(shown.firstChild, ...(rows.length ? rows : [h('div', { class: 'empty' }, t('Sin resultados.'))]));
-  };
-  if (state.global && state.global.query === query) { if (state.global.data) show(state.global.data); return section; }
-  section.append(h('div', { class: 'empty spinner' }, ''));
-  clearTimeout(globalTimer);
-  globalTimer = setTimeout(() => {
-    if (!current()) return;
-    const pending = state.global = { query, data: null };
-    api('search_global', { query }).then((data) => {
-      if (!current() || state.global !== pending) return;
-      pending.data = data; show(data);
-    }, (error) => {
-      if (!current() || state.global !== pending) return;
-      state.global = null;  // typing again or reopening the search asks again
-      const mounted = document.getElementById('global');
-      const shown = mounted?.dataset.scope === scope ? mounted : section;
-      shown.replaceChildren(shown.firstChild, h('div', { class: 'empty' }, error.message));
-    });
-  }, 600);
-  return section;
-}
-
 function chatsMenu() {
   sheet(t('Chats'), [
     [t('Edit folders'), () => folderManager()],
@@ -1908,7 +1919,7 @@ function chatsMenu() {
     [t('Noticias'), tgNews.open],
     ...(feature('stories') ? [[t('Stories'), openStories]] : []),
     ...(feature('call_history') ? [[t('Calls'), () => callsView(false)]] : []),
-    [t('Saved Messages'), () => attempt(() => api('saved_messages'), (me) => openChat(me.id, true, { id: me.id, name: t('Saved Messages') }))],
+    [t('Saved Messages'), () => attempt(() => api('saved_messages'), (me) => openChat(me.id, true, { id: me.id, self:true, name: t('Saved Messages') }))],
     [t('Nuevo chat'), newChat],
     [t('Nuevo grupo'), () => createCommunity(false)],
     [t('New channel'), () => createCommunity(true)],
@@ -1995,6 +2006,7 @@ function chatTools(chat, inChat) {
   const dial = state.callsAvailable && feature('calls') && chat.kind === 'user' && !chat.self;
   const community = state.groupCallsAvailable && feature('calls') && (chat.kind === 'group' || chat.kind === 'channel');
   const isSecret = chat.kind === 'secret';
+  const origin = inChat && isSavedChat(chat) && state.open?.bySource && state.open.savedFilter?.peer;
   return [
     dial ? [t('Call'), () => nativeCallAction('start', {peer: chat.id})] : null,
     dial ? [t('Video call'), () => nativeCallAction('start', {peer: chat.id, video: true})] : null,
@@ -2008,6 +2020,13 @@ function chatTools(chat, inChat) {
     PLATFORM === 'iOS' && !isSecret ? [t('Mostrar en Apple TV'), () => shareChatWithTV(chat, null, state.account)] : null,
     PLATFORM === 'iOS' ? [t('Desconectar Apple TV'), () => attempt(() => api('tv_disconnect'))] : null,
     [t('Shared media'), () => openShared(chat, 'photos')],
+    chat.forum ? [t('Forum view'),()=>telegramTools('forum_view',chat.id)] : null,
+    !isSecret ? [t('Telegram tools'),()=>telegramTools('tools',chat.id,inChat?state.open?.topic?.id:null)] : null,
+    !isSecret ? [t('Media calendar'),()=>telegramTools('calendar',chat.id,inChat?state.open?.topic?.id:null,
+      origin ? {saved_peer:origin} : {})] : null,
+    chat.can_admin ? [t('Requests and recent actions'),()=>telegramTools('admin',chat.id)] : null,
+    chat.can_view_stats && chat.id<=-1000000000000 ? [t('Statistics'),()=>telegramTools('stats',chat.id)] : null,
+    chat.kind==='user' && !chat.self && !chat.bot ? [t('Quick replies'),()=>telegramTools('shortcuts',chat.id)] : null,
     !isSecret ? [t('Pinned messages'), () => pinnedList(chat)] : null,
     !isSecret ? [t(isSavedChat(chat) ? 'Reminders' : 'Scheduled messages'), () => scheduledList(chat)] : null,
     [t('Chat background'), () => chatBackgroundMenu(chat)],
@@ -2161,7 +2180,7 @@ async function scheduledList(chat, thread_root) {
   if (!list || !valid()) return;
   if (!saved && !list.length) { toast(t('No scheduled messages.')); return; }
   const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString(state.language || undefined, {dateStyle:'short', timeStyle:'short'}) : '';
-  const title = m => m.when_online ? t('Send when online') : when(m.scheduled);
+  const title = m => [m.sender_name, m.when_online ? t('Send when online') : when(m.scheduled)].filter(Boolean).join(' · ');
   const target = state.open;
   const canEdit = () => valid() && target && target === state.open && target.peer === chat.id &&
     (target.thread?.root ?? null) === (thread_root ?? null) && !state.editing && !target.sending && !state.uploading;
@@ -2265,24 +2284,32 @@ async function switchAccount(key) {
 }
 
 // conversation --------------------------------------------------------------------
-async function openChat(peer, navigate = true, known = null, preview = false, newsSource = null) {
+async function openChat(peer, navigate = true, known = null, preview = false, newsSource = null, jumpFromSaved = false) {
   if (known?.forum) return openForumList(known, navigate);
   const account = state.account;
-  const request = state.openRequest = (state.openRequest || 0) + 1;
-  const current = () => account === state.account && request === state.openRequest && !state.locked && !unavailableWindow() && (!newsSource || newsSource.active());
+  const request = state.openRequest = (state.openRequest || 0) + 1, revision = state.accountRevision;
+  const current = () => revision === state.accountRevision && account === state.account && request === state.openRequest && !state.locked && !unavailableWindow() && (!newsSource || newsSource.active());
   rememberChatPlace();
   if (state.open && !(await saveDraft())) return;
   if (!current()) return;
   // The fresh history event can arrive before the request returns its cached page.
   const pending = state.openingChat = {account, peer, history: null};
-  let data;
-  try { data = await api('open', {peer, read: !preview, window: WINDOW_CHAT === peer, ...(newsSource ? {account} : {})}, newsSource?.signal); }
+  let data, bySource = false;
+  try {
+    data = await api('open', {peer, read: !preview, window: WINDOW_CHAT === peer, ...(newsSource ? {account} : {})}, newsSource?.signal);
+    if (!data || !current()) return;
+    const chat = data.chat || state.chats.find(row=>row.id === peer);
+    if (chat?.self || chat?.is_self || known?.self || data.is_self)
+      bySource = (await api('saved_view', {account}).catch(()=>false)) === true;
+  }
   catch (error) { if (current()) toast(error.message, 'error'); return; }
   finally { if (state.openingChat === pending) state.openingChat = null; }
   if (!data || !current()) return;
   if (data.forum) return openForumList(data.chat, navigate);
   if (pending.history) Object.assign(data, pending.history);
-  state.open = { peer, chat: data.chat || state.chats.find((item) => item.id === peer) || known || { id: peer, name: String(peer) },
+  const found = data.chat || state.chats.find((item) => item.id === peer) || known || {id:peer, name:String(peer)};
+  const isSelf = !!(found.self || found.is_self || known?.self || data.is_self);
+  state.open = { peer, chat: found, isSelf, preferredSaved:bySource, bySource:bySource && !jumpFromSaved,
     messages: data.messages, historyLoaded: !!pending.history || data.messages.length > 0, outbox: data.outbox.items.filter(item => item.thread_root == null), loadingOlder: false, done: false, status: '', typing: '', preview,
     // Automatic translation kept for this account and chat (shown from the saved translations).
     translate: data.translate || null, translated: data.translated || {}, translating: new Set(), originals: new Set() };
@@ -2307,7 +2334,7 @@ async function refreshOpenChat(open) {
   catch { return; }  // what is shown stays; the event stream brings the rest
   if (state.open !== open || account !== state.account || revision !== state.accountRevision || state.locked || !data) return;
   if (data.forum) { await openForumList(data.chat, false); return; }
-  if (data.chat) Object.assign(open.chat, data.chat);
+  if (data.chat) { Object.assign(open.chat, data.chat); syncAuthor(open.chat); }
   open.outbox = (data.outbox?.items || []).filter(item => item.thread_root == null);
   drawOutbox();
   const key = draftKey(open.peer), field = document.getElementById('field');
@@ -2518,6 +2545,10 @@ function draftSpans(record) {
 function restoreComposer(field, record) {
   if (!field || !state.open) return;
   record = record || emptyDraft();
+  if (record.unsupported && !field.dataset.protectedDraft)
+    toast(t('Unsupported draft. Changes stay on this device.'));
+  if (record.unsupported) field.dataset.protectedDraft='1';
+  else if (field.dataset) delete field.dataset.protectedDraft;
   const peer = composerPeer();
   const chars = record.custom.length ? [...record.text] : [];
   const offset = (index) => chars.slice(0, index).join('').length;
@@ -2586,6 +2617,304 @@ function newChat() {
   });
 }
 
+// Saved Messages always navigates inside the self chat. The source peer is only a filter.
+function savedHeader(open) {
+  const title = open.chat.name || t('Saved Messages');
+  return h('div', {class:'title with-avatar saved-header'},
+    h('button', {class:'saved-avatar', 'aria-label':t('Profile'), onclick:()=>openProfile(open.chat)},
+      avatar(open.peer, title, 'small')),
+    h('button', {class:'names saved-switch', 'aria-label':title, onclick:()=>showSaved(open, !open.bySource)},
+      h('span', {class:'name', dir:'auto'}, title), h('span', {class:'sub', id:'chat-status'})));
+}
+
+function showSaved(open, chats, search = false) {
+  const panel = document.getElementById('saved-browser'), scroll = document.getElementById('scroll');
+  if (state.open !== open || !panel || state.locked) return;
+  if (chats && panel.hidden && scroll) {
+    open.savedPlace = {top:scroll.scrollTop, end:scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight <= 4};
+    document.getElementById('field')?.blur();
+  }
+  open.bySource = chats;
+  panel.hidden = !chats;
+  document.querySelector('.saved-switch')?.setAttribute('title', chats ? t('View as Messages') : t('View as Chats'));
+  if (!chats) {
+    panel.replaceChildren();
+    panel.refreshSaved = null;
+    if (scroll && open.savedPlace) scroll.scrollTop = open.savedPlace.end ? scroll.scrollHeight : open.savedPlace.top;
+    open.savedPlace = null;
+    open.savedFilter = null;
+    return;
+  }
+  if (search) open.savedFilter = {all:true};
+  savedBrowser(panel, open);
+  if (search) panel.querySelector('input')?.focus();
+}
+
+function savedMenu(open) {
+  const account = state.account, revision = state.accountRevision;
+  const current = () => state.open === open && !state.locked && revision === state.accountRevision;
+  const option = (chats, title) => [(open.preferredSaved === chats ? '✓ ' : '') + title, async () => {
+    if (!current() || open.savingView) return;
+    open.savingView = true;
+    try {
+      const mode = await api('saved_view', {account, chats});
+      if (current()) {
+        open.preferredSaved = mode;
+        if (mode) open.savedFilter = null;
+        showSaved(open, mode);
+      }
+    } catch (error) { if (current()) toast(error.message, 'error'); }
+    finally { open.savingView = false; }
+  }];
+  return [option(false,t('View as Messages')), option(true,t('View as Chats')),
+    [t('Search Saved Messages'), () => { if (current()) showSaved(open, true, true); }]];
+}
+
+function savedChanged() {
+  const active = document.querySelector('.saved-browser:not([hidden])');
+  active?.refreshSaved?.();
+  const open = state.open;
+  if (!open?.tagTitles || !isSavedChat(open.chat)) return;
+  clearTimeout(open.tagTimer);
+  open.tagTimer = setTimeout(()=>loadSavedTitles(open), 220);
+}
+
+async function loadSavedTitles(open) {
+  const revision = state.accountRevision;
+  if (state.open !== open || state.locked || state.view !== 'chat') return;
+  const ticket = open.tagRequest = (open.tagRequest || 0)+1;
+  const data = await api('saved_tags', {account:state.account}).catch(()=>null);
+  if (open.tagRequest !== ticket) return;
+  if (!data || state.open !== open || revision !== state.accountRevision || state.locked) return;
+  open.tagTitles = new Map(data.tags.map(row=>[row.value,row.title]));
+  document.querySelectorAll('#messages [data-saved-tag]').forEach(node=>{
+    node.textContent = open.tagTitles.get(node.dataset.savedTag) || '';
+  });
+}
+
+function savedTagChip(value, title, action, on = false) {
+  return h('button', {class:'saved-chip', type:'button', 'aria-pressed':String(on), onclick:action},
+    reactionEmoji(value), title ? h('span', {dir:'auto'}, title) : null);
+}
+
+function editSavedTitle(tag, current, refresh) {
+  const input = h('input', {type:'text', 'aria-label':t('Tag name'), placeholder:t('Tag name'), value:tag.title});
+  formSheet(t('Edit tag name'), [h('div', {class:'saved-tools'}, reactionEmoji(tag.value), input)], t('Done'), async ()=>{
+    if (!current()) return;
+    const title = input.value.trim();
+    if (Array.from(title).length > 12) { toast(t('Tag names can have up to 12 characters.'), 'error'); return false; }
+    try {
+      await api('saved_tag_title', {account:state.account, value:tag.value, title});
+      if (current()) { savedChanged(); refresh?.(); }
+    } catch (error) { if (current()) toast(error.message,'error'); return false; }
+  });
+}
+
+async function savedTagEditor(message, me, current) {
+  if (!current()) return;
+  if (message.legacy_reactions) return toast(t('Remove the old reactions before adding tags.'));
+  const account = state.account;
+  const data = await attempt(()=>api('saved_tags', {account}));
+  if (!current() || !data) return;
+  if (!data.premium) return toast(t('Saved message tags require Telegram Premium.'));
+  const choices = h('div', {class:'saved-tags'});
+  const values = new Map(data.tags.map(tag=>[tag.value,tag.title]));
+  for (const value of [...data.defaults,...(message.saved_tags || [])]) if (!values.has(value)) values.set(value,'');
+  let busy = false;
+  const apply = async value => {
+    if (busy || !current() || !value) return;
+    busy = true;
+    const enabled = !message.saved_tags?.includes(value);
+    try {
+      const result = await api('saved_tag', {account, id:message.id, value, enabled});
+      if (!current()) return;
+      message.saved_tags = result.saved_tags;
+      const item = state.open?.peer === me && state.open.messages.find(row=>row.id === message.id);
+      if (item) {
+        item.saved_tags = result.saved_tags;
+        item.reactions = result.saved_tags.map(v=>[v,1,true]);
+        if (state.view === 'chat') replaceMessage(item);
+      }
+      values.set(value, values.get(value) || '');
+      draw();
+      savedChanged();
+    } catch (error) { if (current()) toast(error.message,'error'); }
+    finally { busy = false; }
+  };
+  function draw() {
+    choices.replaceChildren(...Array.from(values, ([value,title]) =>
+      savedTagChip(value, title, ()=>apply(value), message.saved_tags?.includes(value))));
+  }
+  draw();
+  const input = h('input', {type:'text', 'aria-label':t('Emoji or custom emoji ID'), placeholder:t('Choose emoji'), maxlength:32});
+  const add = h('div', {class:'saved-tools'}, input, symbolButton('+', t('Add tag'), ()=>apply(input.value.trim())));
+  const options = [choices, add, button(t('Custom emoji'), ()=>stickerPicker(true, doc=>apply(String(doc.id))))];
+  for (const tag of data.tags) options.push(h('button', {class:'item saved-edit', onclick:()=>editSavedTitle(tag,current)},
+    reactionEmoji(tag.value), ' ', tag.title, ' · ', t('Edit tag name')));
+  formSheet(t('Edit tags'), options, t('Done'), ()=>!busy);
+  input.blur();
+}
+
+function savedBrowser(panel, owner, profile = false) {
+  const account = state.account, revision = state.accountRevision;
+  const filter = owner.savedFilter ||= profile ? {peer:owner.peer, name:owner.name} : {};
+  const selected = filter.tags ||= [];
+  // A layout change may replace the field before the debounce timer fires.
+  const text = filter.typed ?? filter.query ?? '';
+  filter.query = text.trim();
+  const input = h('input', {type:'search', value:text, placeholder:t('Search Saved Messages'),
+    'aria-label':t('Search Saved Messages'), maxlength:256});
+  const current = () => !state.locked && account === state.account && revision === state.accountRevision &&
+    panel.isConnected && !panel.hidden && panel.contains(input) &&
+    (profile ? state.view === 'shared' && state.shared === owner : state.view === 'chat' && state.open === owner);
+  const scope = h('div', {class:'saved-tools'});
+  const tags = h('div', {class:'saved-tags', 'aria-label':t('Filter by tags'), role:'group'});
+  const list = h('div', {class:'scroll saved-rows'});
+  const status = h('div', {class:'saved-status', role:'status'});
+  const search = h('form', {class:'saved-tools', onsubmit:e=>{e.preventDefault();reload();}}, input,
+    symbolButton('×', t('Clear filters'), ()=>{input.value='';selected.length=0;filter.all=false;reload();}));
+  panel.replaceChildren(scope, search, tags, list, status);
+  let rows = [], catalogue = [], premium = false, me, sequence = 0, tagRequest = 0, timer, refreshTimer, writing = false;
+  const history = () => !!(filter.peer || filter.all || selected.length || filter.query);
+  function paintTools() {
+    scope.replaceChildren();
+    if (!profile && (filter.peer || filter.all)) {
+      scope.append(symbolButton('‹', t('All saved chats'), ()=>{
+        owner.savedFilter = {restore:filter.previous};
+        savedBrowser(panel,owner);
+      }),
+        h('strong', {dir:'auto'}, filter.name || t('All Messages')));
+    }
+    const names = new Map(catalogue.map(row=>[row.value,row]));
+    for (const value of selected) if (!names.has(value)) names.set(value,{value});
+    tags.replaceChildren(...Array.from(names.values(), tag=>savedTagChip(tag.value,
+      [tag.title,tag.count].filter(Boolean).join(' · '), ()=>{
+        const at = selected.indexOf(tag.value);
+        if (at < 0) selected.push(tag.value); else selected.splice(at,1);
+        reload();
+      }, selected.includes(tag.value))));
+  }
+  async function loadTags() {
+    const ticket = ++tagRequest;
+    const response = await api('saved_tags', {account, peer:filter.peer ?? null}).catch(()=>null);
+    if (!current() || ticket !== tagRequest || !response) return;
+    catalogue = response.tags;
+    paintTools();
+    for (const node of list.querySelectorAll('[data-saved-tag]'))
+      node.textContent = catalogue.find(tag=>tag.value===node.dataset.savedTag)?.title || '';
+  }
+  function options(row) {
+    const pins = rows.filter(r=>r.pinned).map(r=>r.id), at = pins.indexOf(row.id);
+    async function update(delta) {
+      if (!current() || writing) return;
+      writing = true;
+      try {
+        if (delta) {
+          [pins[at],pins[at+delta]] = [pins[at+delta],pins[at]];
+          await api('saved_order', {account,peers:pins});
+        } else await api('saved_pin',{account,peer:row.id,pinned:!row.pinned});
+        if (current()) panel.refreshSaved();
+      } catch (error) { if (current()) toast(error.message,'error'); }
+      finally { writing = false; }
+    }
+    sheet(row.name, [[row.pinned ? t('Unpin chat') : t('Pin chat'), ()=>update(0)],
+      at>0 && [t('Move up'),()=>update(-1)], at>=0 && at<pins.length-1 && [t('Move down'),()=>update(1)]].filter(Boolean));
+  }
+  async function openItem(row) {
+    if (!current()) return;
+    if (!history()) {
+      owner.savedFilter = {peer:row.id, name:row.name, previous:{top:list.scrollTop, rows, cursor:filter.cursor, premium, me, catalogue}};
+      savedBrowser(panel,owner);
+      return;
+    }
+    const open = profile ? await openChat(me,true,{id:me, self:true, name:t('Saved Messages')},false,null,true) : owner;
+    if (!open || state.open !== open || state.accountRevision !== revision || state.locked || open.peer !== me) return;
+    showSaved(open,false);
+    await jumpTo(row.id);
+  }
+  function rowNode(row) {
+    const result = history();
+    const label = row.self ? t('My Notes') : row.anonymous ? t('Hidden Author') : row.name;
+    const text = result ? row.caption || row.text || row.filename || row.kind || t('Go to message') : label;
+    const sub = result ? (row.saved_tags || []).map(value=>h('span', {class:'saved-label'}, reactionEmoji(value),
+      h('span', {'data-saved-tag':value}, catalogue.find(tag=>tag.value===value)?.title || ''))) : row.preview;
+    const action = result ? premium && !row.service && symbolButton('＋',t('Edit tags'),()=>savedTagEditor(row,me,current))
+      : symbolButton('⋯',t('More options'),()=>options(row));
+    return h('div', {class:'saved-row'}, h('button', {class:'saved-open', onclick:()=>openItem(row)},
+      result ? null : avatar(row.anonymous ? null : row.id,label,'small'),
+      h('span', {class:'saved-text'}, h('strong', {dir:'auto'},text), h('span', {dir:'auto'}, sub)),
+      h('small', {}, row.pinned ? '📌 ' : '',shortTime(row.date))), action);
+  }
+  async function load(offset, keep = false) {
+    if (!current()) return;
+    const ticket = ++sequence, result = history();
+    const params = result ? {account,peer:filter.peer ?? null,query:filter.query || '',tags:selected.slice(),offset:offset||0}
+      : {account,offset:offset||''};
+    status.replaceChildren(t('Cargando...'));
+    try {
+      const page = await api(result ? 'saved_history' : 'saved_dialogs', params);
+      if (!current() || ticket !== sequence) return;
+      me=page.me;
+      premium=page.premium;
+      if (!offset) {
+        const top = keep ? list.scrollTop : 0;
+        rows=[];
+        list.replaceChildren();
+        list.scrollTop = 0;
+        if (premium && (!catalogue.length || keep)) loadTags();
+        if (!premium) { catalogue=[]; paintTools(); }
+        if (keep) list.restoreTop = top;
+      }
+      const seen = new Set(rows.map(r=>r.id));
+      for (const row of result ? page.messages : page.dialogs) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        if (!result && (row.self || row.anonymous)) row.name = row.self ? t('My Notes') : t('Hidden Author');
+        rows.push(row);
+        list.append(rowNode(row));
+      }
+      if (keep) list.scrollTop = list.restoreTop || 0;
+      filter.cursor = page.next;
+      status.replaceChildren();
+      if (page.next && page.next !== offset) status.append(button(t('Load more'), ()=>load(page.next)));
+      else if (!rows.length) status.append(filter.query || selected.length ? t('No results') :
+        filter.peer ? t('No messages saved from this chat.') : t('No saved messages yet.'));
+    } catch (error) {
+      if (current() && ticket === sequence) status.replaceChildren(error.message, button(t('Retry'),()=>load(offset,keep)));
+    }
+  }
+  function reload() {
+    clearTimeout(timer);
+    filter.typed = input.value;
+    filter.query = input.value.trim();
+    paintTools();
+    list.replaceChildren();
+    load();
+  }
+  input.addEventListener('input', ()=>{
+    sequence++;
+    filter.typed = input.value;
+    clearTimeout(timer);
+    clearTimeout(refreshTimer);
+    timer=setTimeout(()=>{if(current()) reload();},300);
+  });
+  panel.refreshSaved = ()=>{
+    filter.previous = null;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(()=>{ if(current() && input.value.trim()===filter.query) load(null,true); },250);
+  };
+  if (filter.restore) {
+    const restore = filter.restore;
+    filter.restore = null;
+    ({rows, me, premium, catalogue} = restore);
+    filter.cursor = restore.cursor;
+    list.append(...rows.map(rowNode));
+    if (restore.cursor) status.append(button(t('Load more'), ()=>load(restore.cursor)));
+    requestAnimationFrame(()=>{if (current()) list.scrollTop = restore.top;});
+  } else queueMicrotask(()=>load());
+  paintTools();
+}
+
 function chatView(kept = null) {
   const open = state.open;
   if (open.forumList) return forumListView(open);
@@ -2593,7 +2922,7 @@ function chatView(kept = null) {
   const wide = WIDE() && !listCoversAll();
   const bar = h('div', { class: 'bar conversation-header' }, WINDOW_CHAT !== null && !thread ? null
       : backButton(),
-    peerControl({ class: 'title with-avatar peer-control', onclick: () => openProfile(chat) }, avatar(chat.id, chat.name, 'small'),
+    !thread && isSavedChat(chat) ? savedHeader(open) : peerControl({ class: 'title with-avatar peer-control', onclick: () => openProfile(chat) }, avatar(chat.id, chat.name, 'small'),
       h('div', { class: 'names' }, nameWithStatus(open.topic?.title || (thread ? t('Comments') : chat.name), thread ? null : chat.emoji_status, true), h('span', { class: 'sub', id: 'chat-status' }, thread?.channel.name || ''))),
     wide && !thread && WINDOW_CHAT === null ? h('button', { class: 'btn', title: t('Open chat in new window'), onclick: () => openChatWindow(chat) }, '⧉') : null,
     chat.kind === 'secret' && !thread ? h('button', { class: 'btn', title: t('Clave de cifrado y autodestrucción'), onclick: () => secretChatSheet(chat) }, '🔒') : null,
@@ -2620,7 +2949,14 @@ function chatView(kept = null) {
   const selectionBar = h('div', { class: 'selection-bar', id: 'selection-bar', hidden: true });
   const joinBar = h('div', { class: 'join-bar', id: 'join-bar', hidden: true },
     h('button', { class: 'btn primary', type: 'button', title: t('Unirse al grupo o canal'), onclick: joinOpenChat }, t('Unirse')));
-  return [bar, previewBar, pinned, selectionBar, scroll, down, reactionButton(open), joinBar, readonly ? h('div', { class: 'readonly' }, t('Este chat es de solo lectura.')) : composer()].filter(Boolean);
+  const saved = !thread && isSavedChat(chat) ? h('section', {class:'saved-browser', id:'saved-browser', hidden:true}) : null;
+  if (saved) {
+    bar.classList.add('saved-bar');
+    bar.querySelector('.saved-switch').title = open.bySource ? t('View as Messages') : t('View as Chats');
+  }
+  if (saved && open.bySource) queueMicrotask(()=>{ if (saved.isConnected && open === state.open) showSaved(open, true); });
+  const jumps = h('div', {class:'chat-jumps'}, down, reactionButton(open), pollButton(open), mentionButton(open));
+  return [bar, saved, previewBar, pinned, selectionBar, scroll, jumps, joinBar, readonly ? h('div', { class: 'readonly' }, t('Este chat es de solo lectura.')) : composer()].filter(Boolean);
 }
 
 // Complete the mounted conversation in the same task as the new DOM. Restoring
@@ -2723,6 +3059,8 @@ async function acknowledgeReactions(open, action, ids = []) {
 }
 
 function updateReactionButton() {
+  syncPollButton(state.open);
+  syncMentions(state.open);
   const open = state.open, node = document.getElementById('next-reaction');
   if (!open || !node) return;
   const count = reactionSource(open)?.reactions || 0;
@@ -2938,6 +3276,7 @@ function conversationMenu(chat) {
   }
   const person = chat.kind === 'user' && !(state.open && state.open.isSelf) && !chat.self;
   sheet(chat.name, [
+    ...(isSavedChat(chat) ? savedMenu(state.open) : []),
     ...chatTools(chat, true),
     chat.has_link ? [t('Debate vinculado'), () => openLinkedDiscussion(chat)] : null,
     chat.forum ? [t('Todos los temas'), () => openForumList(chat, false)] : null,
@@ -3232,17 +3571,27 @@ function messageNode(message) {
       swiping = false;
     } },
     h('div', { class: 'head' }, state.selection ? h('span', { class: 'mark' }, state.selection.has(message.id) ? '☑ ' : '☐ ') : null,
-      h('span', { class: 'who', style:peerInk(message) ? 'color:' + peerInk(message) : null }, message.sender), h('time', {class: 'header-clock'}, messageClock(message))),
+      h('span', { class: 'who', style:peerInk(message) ? 'color:' + peerInk(message) : null }, message.sender, message.member_tag ? h('small',{class:'member-tag'},' · '+message.member_tag) : null,
+        message.via_username ? ' · @'+message.via_username : ''), h('time', {class: 'header-clock'}, messageClock(message))),
     // 5.1.1: «Reenviado de X» opens the original chat at the original message, as in Telegram.
     message.forwarded ? h('div', { class: 'meta forward-origin', role: 'button', title: t('Open the original message'),
       onclick: (event) => { event.stopPropagation(); if (!state.selection) openForwardOrigin(message); } },
       '» ' + t('reenviado') + (message.forward_from ? ' · ' + message.forward_from : '')) : null,
-    message.reply_to ? h('div', { class: 'reply', role: 'button', onclick: (event) => { event.stopPropagation(); jumpTo(message.reply_to); } },
-      replied ? [replied.sender + ': ', richText((replied.text || '').replace(/\s+/g, ' '), replied.custom_emojis || [], false)] : '↩ ' + t('Go to message')) : null,
-    message.visual ? mediaNode(message) : null,
+    message.reply_to ? h('div', { class: 'reply', role: 'button', onclick: (event) => { event.stopPropagation(); if(message.quote_peer && message.quote_peer!==state.open.peer) {
+        const source=state.chats.find(x=>x.id===message.quote_peer);
+        if(source) openChat(source.id,true,source).then(()=>{if(state.open?.peer===source.id)jumpTo(message.reply_to);});
+        else toast(t('This message is no longer available in this chat.'),'error');
+      } else jumpTo(message.reply_to); } },
+      message.quote_text || message.reply_quote || (replied ? [replied.sender + ': ', richText((replied.text || '').replace(/\s+/g, ' '), replied.custom_emojis || [], false)] : '↩ ' + t('Go to message'))) : null,
+    message.effect_id ? h('button',{class:'effect-repeat',title:t('Replay effect'),onclick:e=>{
+      e.stopPropagation(); if(!state.selection) telegramTools('effects',state.open.peer,state.open.topic?.id,{message_id:message.id});
+    }},message.effect_emoji||'✨') : null,
+    message.webpage && message.caption_above ? webpageNode(message) : null,
+    message.visual && !message.caption_above ? mediaNode(message) : null,
     !message.poll && (message.visual ? message.caption : message.text) ? messageText(message) : null,
     fileNode(message),
-    message.webpage ? webpageNode(message) : null,
+    message.visual && message.caption_above ? mediaNode(message) : null,
+    message.webpage && !message.caption_above ? webpageNode(message) : null,
     message.poll ? pollNode(message) : null,
     message.keyboard ? keyboardNode(message) : null,
     message.kind === 'conference' && state.groupCallsAvailable ? h('button', { class: 'comments-button', onclick: (event) => { event.stopPropagation(); if (!state.selection) conferenceInvitation(message); } }, '📞 ' + t('Join call')) : null,
@@ -3261,7 +3610,11 @@ function reactionEmoji(value) {
 // A tap toggles the reaction. Holding its chip opens a read-only list, never the bubble menu.
 function messageReactions(message, peer) {
   if (!message.reactions?.length) return null;
-  const revision = state.accountRevision;
+  const revision = state.accountRevision, open = state.open;
+  if (message.saved_tags?.length && open?.peer === peer && isSavedChat(open.chat) && !open.tagTitles) {
+    open.tagTitles = new Map();
+    queueMicrotask(()=>loadSavedTitles(open));
+  }
   return h('div', {class:'reactions'}, message.reactions.map(([value, count, chosen]) => {
     let chip, pending = false;
     const valid = () => state.accountRevision === revision && !state.locked && chip.isConnected;
@@ -3269,10 +3622,15 @@ function messageReactions(message, peer) {
       if (!valid() || pending || message.id <= 0) return;
       const chat = state.open?.peer === peer ? state.open.chat : state.chats?.find?.(c => c.id === peer);
       if (chat?.kind === 'secret' || chat?.kind === 'channel') return;
+      // A newer menu may already have been opened and dismissed by the time the list arrives.
+      const visit = ++sheetGeneration;
+      const current = () => valid() && visit === sheetGeneration && !currentSheetPanel;
       pending = true;
-      const data = await attempt(() => api('reaction_list', {account:state.account, peer, id:message.id, value, offset}));
-      pending = false;
-      if (!valid() || !data || currentSheetPanel) return;
+      let data;
+      try { data = await api('reaction_list', {account:state.account, peer, id:message.id, value, offset}); }
+      catch (error) { if (current()) toast(error.message, 'error'); return; }
+      finally { pending = false; }
+      if (!current() || !data) return;
       const items = data.people.map(person => [person.name + ' · ' + new Date(person.date * 1000)
         .toLocaleString(state.language || undefined, {dateStyle:'short', timeStyle:'short'}), () => {
           if (valid()) openProfile({id:person.peer, name:person.name});
@@ -3290,7 +3648,8 @@ function messageReactions(message, peer) {
       ...events, onclick:event => {
         event.stopPropagation();
         if (!hold.fired && valid()) react(message, value, peer);
-      }}, reactionEmoji(value), ' ' + count);
+      }}, reactionEmoji(value), message.saved_tags?.includes(String(value)) ?
+        h('span', {'data-saved-tag':String(value)}, state.open?.tagTitles?.get(String(value)) || '') : ' ' + count);
     return chip;
   }));
 }
@@ -4159,11 +4518,13 @@ function stickerUrl(id) {
 function emojiStatusBadge(status) {
   if (!status) return null;
   const label = t('Emoji status') + ' · ' + t('View pack');
-  return h('button', {type: 'button', class: 'emoji-status', title: label, 'aria-label': label,
+  const badge=h('button', {type: 'button', class: 'emoji-status', title: label, 'aria-label': label,
     onclick: (event) => {
       event.stopPropagation();
       if (!state.selection) packView({id: status}, true);
     }}, customEmoji(status, '★', false));
+  observeStatusTint(badge,String(status));
+  return badge;
 }
 function peerControl({ onclick, ...attrs }, ...children) {
   const node = h('div', { ...attrs, role: 'group' }, ...children);
@@ -4673,7 +5034,15 @@ function notePlayed(message, peer, account, revision) {
   if (!message.media_unread || message.out || (!message.voice && !message.round) || state.locked ||
       state.account !== account || revision !== state.accountRevision || state.open?.preview) return;
   message.media_unread = false;
-  api('played', {account, peer, id:message.id}).catch(() => {});
+  const view=state.open;
+  api('played', {account, peer, id:message.id}).then(result=>{
+    if (state.account===account && state.open===view && view?.peer===peer &&
+        Number.isInteger(result?.mention_count) && reactionSource(view)) {
+      message.unseen_mention=false;
+      reactionSource(view).mentions=result.mention_count;
+      syncMentions(view);
+    }
+  }).catch(() => {});
 }
 
 function musicQueue(items, account, profile, redraw) {
@@ -4756,6 +5125,7 @@ function webpageNode(message) {
   if (page.photo && peer != null && state.settings?.photo_previews !== false) card.append(h('img', { alt: '', loading: 'lazy', decoding: 'async',
     src: '/media?' + resourceAuth() + '&peer=' + peer + '&id=' + message.id + '&thumb=1',
     onerror: (event) => event.target.remove() }));
+  if (message.preview_size==='small') card.classList.add('small-preview');
   return card;
 }
 
@@ -5324,7 +5694,7 @@ function drawOutbox() {
   const scroll = document.getElementById('scroll');
   const stick = nearBottom(scroll);
   container.replaceChildren(...(state.open.outbox || []).map((item) => h('div', { class: 'msg out ' + (item.state === 'failed' ? 'failed' : 'pending') },
-    h('div', { class: 'head' }, h('span', { class: 'who' }, t('Tu'))),
+    h('div', { class: 'head' }, h('span', { class: 'who' }, item.sender_name || t('Tu'))),
     h('div', { class: 'text' }, item.text),
     h('div', { class: 'meta message-footer' }, h('time', {class: 'bubble-clock'}, item.created ? new Date(item.created * 1000).toLocaleTimeString(state.language || undefined, {hour: '2-digit', minute: '2-digit'}) : ''), item.state === 'failed' ? '⚠ ' + t('No enviado') + (item.error ? ': ' + item.error : '') : '◷ ' + t('Pendiente de envio')),
     item.state === 'sending' ? null : h('div', {},
@@ -5400,6 +5770,7 @@ function composer() {
     readonly: !!state.open && draftSends.has(draftKey(composerPeer())),
     oninput: (event) => {
       resizeComposer(event.target);
+      quickReplyShortcut(event);
       composerMode();
       if (state.open) updateDraftEmoji(composerPeer(), event.target.value, event.detail?.emoji);
       if (state.open && state.formats[composerPeer()]) { refreshFormats(event.target.value); drawFormatPreview(); }
@@ -5418,10 +5789,12 @@ function composer() {
         event.preventDefault(); cancelComposerContext();
       }
     } });
+  const attach = symbolButton('+', t('Adjuntar'), attachMenu);
+  attach.id = 'attach-button';
   return h('div', { class: 'composer' }, context, h('div', { class: 'attachments', id: 'attachments' }),
     formatBar(field),
     h('div', { class: 'format-preview', id: 'format-preview', hidden: true }),
-    h('div', { class: 'line', id: 'composer-line' }, symbolButton('+', t('Adjuntar'), attachMenu),
+    h('div', { class: 'line', id: 'composer-line' }, authorControl(state.open), attach,
       iconButton('emoji', t('Custom emoji') + ' / ' + t('Stickers'), () => stickerPicker(true), 'sticker-button'),
       h('div', { class: 'composer-field' }, field, h('span', { class: 'composer-prompt', 'aria-hidden': 'true' }, prompt),
         selectionFormat(field)),
@@ -5608,7 +5981,9 @@ function composerMode() {
   if (!line || !field) return;
   const writing = Boolean(field.value.trim() || state.attachments.length || state.editing);
   line.classList.toggle('writing', writing);
-  line.firstElementChild.hidden = !!state.editing && !state.editing.edit_media;
+  const attach = line.querySelector('#attach-button'), author = line.querySelector('#author-choice');
+  if (attach) attach.hidden = !!state.editing && !state.editing.edit_media;
+  if (author) author.hidden = !!state.editing;
   const submit = line.querySelector('.send-button');
   if (submit) {
     submit.textContent = state.editing ? '✓' : '>';
@@ -5798,6 +6173,14 @@ function cancelComposerContext() {
 }
 
 // attachments (phase 2) --------------------------------------------------------------
+function composeTool(mode,extra={}) {
+  const open=state.open, field=document.getElementById('field');
+  if(!open || open.chat.kind==='secret' || open.thread && !open.topic || state.editing || !field || state.attachments.length) return;
+  const draft=draftContents(composerPeer(open),field.value);
+  telegramTools('compose',open.peer,open.topic?.id || null,
+    {mode,text:draft.text,spans:draft.formats,custom:draft.custom,reply_to:draft.reply,...extra},null,field);
+}
+
 function attachMenu() {
   const chat = state.open.chat;
   const isSecret = chat.kind === 'secret';
@@ -5817,6 +6200,11 @@ function attachMenu() {
   const items = [
     [t('Gallery'), () => chooseFiles('gallery')],
     [t('Camera'), () => chooseFiles('camera')],
+    ...(!isSecret && (!state.open.thread || state.open.topic) && !state.attachments.length ? [
+      [t('Inline bot'),()=>composeTool('bot')],
+      [t('Link preview'),()=>composeTool('preview')],
+      ...(chat.kind==='user' && !chat.self?[[t('Message effects'),()=>composeTool('effects')]]:[])
+    ]:[]),
     [t('Audio') + ' · ' + t('Voice message'), voiceRecorder],
     [t('Archivo de audio'), () => chooseFiles('audio', {accept: 'audio/*'})],
     [t('Archivo'), () => chooseFiles('any')],
@@ -6576,6 +6964,8 @@ function drawAttachments() {
       drawAttachments(); saveDraft();
     }))),
     ...(state.uploading ? [h('div', { class: 'chip' }, h('span', { class: 'spinner' }, t('Enviando...') + ' '))] : []),
+    ...(!state.editing && state.open?.chat.kind!=='secret' && state.attachments.length && state.attachments.every(f=>isPhotoAttachment(f)||String(f.type||f.name).match(/video|[.](mp4|mov|webm)$/i)) ?
+      [button(t(state.open.captionAbove?'Caption above':'Caption below'),()=>{state.open.captionAbove=!state.open.captionAbove;drawAttachments();})] : []),
     ...(!state.editing && state.attachments.some(isPhotoAttachment) ? [photoQualityControl(state, value => {
       if (state.open?.sending) return;
       state.photo_quality = value; saveDraft();
@@ -6627,10 +7017,11 @@ async function send(options = {}) {
     if (!(await write) || state.open !== open) return;
     const result = options.reminder
       ? await api('note_reminder', {account, peer:open.peer, text, spans:formats, custom, reply_to:reply, clear_draft:true, ...options.reminder})
-      : files.length ? await api('send_files', {...params, keys: files, caption: text, spans: formats, custom, photo_quality})
+      : files.length ? await api('send_files', {...params, keys: files, caption: text, spans: formats, custom, photo_quality, ...(open.captionAbove?{caption_above:true}:{})})
       : await api('send', {...params, text, spans: formats, custom});
     if (result && state.open === open) {
       for (const file of state.attachments) if (file.preview?.startsWith('blob:')) URL.revokeObjectURL(file.preview);
+      open.captionAbove=false;
       state.drafts[peer] = emptyDraft();
       restoreComposer(document.getElementById('field'), state.drafts[peer]);
       drawChatList();
@@ -6660,7 +7051,9 @@ function stickerPreview(doc, custom, use, viewPack) {
     h('div', {class: 'sticker-preview-art'}, art),
     doc.emoji ? h('span', {class: 'sticker-preview-emoji'}, doc.emoji) : null,
     h('div', {class: 'actions'}, button(t(custom ? 'Add' : 'Enviar'), show(use), 'primary'),
-      viewPack ? button(t('View pack'), show(viewPack)) : null, button(t('Cerrar'), close)));
+      viewPack ? button(t('View pack'), show(viewPack)) : null,
+      doc.savedGifAction && state.open && state.open.chat.kind!=='secret' ? button(t('Saved GIFs'),show(()=>
+        telegramTools('gif',state.open.peer,state.open.topic?.id,{document_id:String(doc.id)}))) : null, button(t('Cerrar'), close)));
   panel.append(preview);
   preview.querySelector('button').focus({preventScroll: true});
 }
@@ -6754,7 +7147,7 @@ function stickerPicker(custom, onChoose = null, gifs = false, expanded = false, 
       attempt(() => api('send_sticker', {...destination, id: doc.id}), () => consumeReply(open, destination.reply_to));
     }
   };
-  const cell = doc => stickerGridCell(doc, custom, () => use(doc),
+  const cell = doc => stickerGridCell(gifs ? {...doc,savedGifAction:true} : doc, custom, () => use(doc),
     doc.standard || onChoose || gifs ? null : () => packView(doc, custom));
   const clearRecent = () => stickerConfirm(panel, t(custom ? 'Clear recent emoji' : 'Clear recent stickers'), async () => {
     if (!current()) return;
@@ -7415,8 +7808,21 @@ function startReply(message) {
 }
 
 // Long press does not select text; this sheet shows it selectable (desktop: copy / select).
-function selectTextSheet(message) {
-  const area = h('textarea', { readonly: true, rows: 10, class: 'select-text' }); area.value = message.text || '';
+function selectTextSheet(message,quote=false) {
+  const area = h('textarea', { readonly: true, rows: 10, class: 'select-text' }); area.value = (message.visual ? message.caption : message.text) || '';
+  if (quote) {
+    const current=state.open;
+    formSheet(t('Quote selection'),[area],t('Quote'),async()=>{
+      if(current!==state.open || current.sending) return false;
+      const start=area.selectionStart,end=area.selectionEnd;
+      const part=end>start ? area.value.slice(start,end) : area.value;
+      if(!part.trim() || part.length>1024) {toast(t('Shorten the quote.'),'error');return false;}
+      closeSheet();
+      composeTool('quote',{message_id:message.id,quote:part,quote_offset:end>start ? start : 0});
+      return false;
+    });
+    area.focus();area.select();return;
+  }
   formSheet(t('Select text'), [area], t('Copy text'), async () => {
     const start = area.selectionStart, end = area.selectionEnd;
     await copy(end > start ? area.value.slice(start, end) : area.value);
@@ -7430,10 +7836,23 @@ function messageMenu(message) {
   const words = (message.visual ? message.caption : message.text) || '';
   const items = [
     [t('Responder'), () => startReply(message)],
-    [t('Copy text'), () => copy(words)],
-    [t('Select text'), () => selectTextSheet(message)],
+    ...(!message.protected && !state.open.chat.protected ? [[t('Copy text'), () => copy(words)],
+      [t('Select text'), () => selectTextSheet(message)]] : []),
+    ...(!isSecret && !message.service && words && !state.editing && !state.attachments.length &&
+      (!state.open.thread || state.open.topic) && !message.protected && !state.open.chat.protected ?
+        [[t('Quote selection'),()=>selectTextSheet(message,true)]] : []),
   ];
   const open = state.open, chat = open.chat, revision = state.accountRevision;
+  if (!isSecret && message.gif && !chat.protected && !message.protected)
+    items.push([t('Saved GIFs'),()=>telegramTools('gif',open.peer,open.topic?.id,{message_id:message.id})]);
+  if (!isSecret && message.effect_id)
+    items.push([t('Replay effect'),()=>telegramTools('effects',open.peer,open.topic?.id,{message_id:message.id})]);
+  if (chat.kind==='group' && message.sender_id>0 && chat.can_admin)
+    items.push([t('Member tags'),()=>telegramTools('tags',open.peer,null,{user_id:message.sender_id})]);
+  if (isSavedChat(chat) && !open.thread && !message.service && message.id > 0) {
+    items.unshift([t('Edit tags'), ()=>savedTagEditor(message,open.peer,
+      ()=>state.accountRevision === revision && state.open === open && !state.locked && state.view === 'chat')]);
+  }
   if (message.out && !message.service && !isSavedChat(chat) && !open.isSelf && message.date &&
       Date.now()/1000 - message.date <= 7*86400 && (chat.kind === 'group' || (chat.kind === 'user' && message.read))) {
     const current = () => state.open === open && state.accountRevision === revision && !state.locked;
@@ -7456,11 +7875,14 @@ function messageMenu(message) {
   if (!isSecret && !message.service && (message.visual ? message.caption : message.text) && message.kind !== 'poll') items.push(
     [t('Translation'), () => translateMessage(message)], [t('Summarize with Telegram AI'), () => summarizeMessage(message)]);
   if (!isSecret && (message.voice || message.round)) items.push([t('Transcribe audio'), () => transcribeMessage(message)]);
-  if (message.kind && !message.service && message.kind !== 'poll') items.push(
+  if (!message.protected && !chat.protected && message.kind && !message.service && message.kind !== 'poll') items.push(
     [t('Open'), () => openFile(message)], [t('Save'), () => openFile(message, state.open.peer, 'save')],
     [t('Share'), () => openFile(message, state.open.peer, 'share')]);
   if (!isSecret && message.edit_text != null && (!message.edit_until || message.edit_until > Date.now() / 1000))
     items.push([t('Editar'), () => beginMessageEdit(message)]);
+  if (!isSecret && !message.protected && !state.open.chat.protected && message.kind === 'audio' && message.id>0) {
+    items.push(soundAction(message,open.peer));
+  }
   if (!isSecret && !message.protected && !state.open.chat.protected && message.kind === 'audio' && !message.voice) {
     items.push([t('Add to profile'), addSongFromChat(message, state.open.peer)]);
   }
@@ -7478,7 +7900,7 @@ function messageMenu(message) {
       items.push([t('Copy link'), () => copy(url)]);
     }
   }
-  if (!isSecret && !message.protected) items.push([t('Reenviar'), () => chooseForwardTarget({peer: state.open.peer, id: message.id})],
+  if (!isSecret && !message.protected && !chat.protected) items.push([t('Reenviar'), () => chooseForwardTarget({peer: state.open.peer, id: message.id})],
     [t('Save to Saved Messages'), () => attempt(() => api('save_to_saved', { peer: state.open.peer, id: message.id }), (result) => {
       if (result && result.queued) queuedNote(result); else toast(t('Saved.'));
     })]);
@@ -7604,8 +8026,9 @@ async function forwardTo(chat, topic_id = null) {
 }
 
 // sheets ---------------------------------------------------------------------------
-let sheetReturnFocus = null, currentSheetPanel = null;
+let sheetReturnFocus = null, currentSheetPanel = null, sheetGeneration = 0;
 function activateSheet(layer) {
+  ++sheetGeneration;
   if (window.tgNativeDialogs?.sync()) {
     // A rich sheet can arrive asynchronously while the system owns the tap.
     layer.replaceChildren();
@@ -7657,7 +8080,10 @@ function activateSheet(layer) {
 
 function sheet(title, items, quick = null, native = true) {
   if (window.tgNativeDialogs?.sync()) return;
-  if (native && window.tgNativeDialogs?.menu(title, items, quick, () => sheet(title, items, quick, false))) return;
+  if (native && window.tgNativeDialogs?.menu(title, items, quick, () => sheet(title, items, quick, false))) {
+    ++sheetGeneration;
+    return;
+  }
   const layer = document.getElementById('sheet-layer');
   const panel = h('div', { class: 'sheet', onclick: (event) => event.stopPropagation() }, h('h3', {}, title));
   if (quick) panel.append(h('div', { class: 'quick' }, quick.map(([label, action]) =>
@@ -7710,6 +8136,7 @@ async function loadContacts() {
 }
 
 function contactsView() {
+  loadBirthdays();
   const bar = h('div', { class: 'bar' }, backButton(), h('div', { class: 'title' }, t('Contactos')), statusNode(),
     symbolButton('+', t('Actions'), () => sheet(t('Contactos'), [
       [t('Add contact'), () => contactForm(null)],
@@ -7747,7 +8174,7 @@ function drawContacts() {
     [t('Edit contact'), () => contactForm({ id: item.id, first: item.first, last: item.last, phone: item.phone })],
     [t('Delete contact'), () => deleteContact({ id: item.id, name: item.name }), 'danger'],
   ]);
-  list.replaceChildren(...(contacts.length ? contacts.map((item) => {
+  list.replaceChildren(...(!query && !chosen ? birthdayRows() : []), ...(contacts.length ? contacts.map((item) => {
     const hold = holdContextMenu(() => menu(item), 550), on = chosen && chosen.has(item.id);
     return peerControl({ class: 'row peer-control' + (on ? ' selected' : ''),
     ...hold.events,
@@ -7930,7 +8357,7 @@ function openProfile(chat) {
 }
 
 const PROFILE_SECTIONS = [['info', 'Informacion'], ['photos', 'Photos'], ['files', 'Files'], ['audio', 'Audio'], ['voice', 'Voice messages'],
-  ['links', 'Links'], ['gifs', 'GIF'], ['polls', 'Encuestas'], ['posts', 'Publicaciones'], ['gifts', 'Regalos'],
+  ['links', 'Links'], ['gifs', 'GIF'], ['saved', 'Saved'], ['polls', 'Encuestas'], ['posts', 'Publicaciones'], ['gifts', 'Regalos'],
   ['profile_music', 'Música del perfil'], ['similar', 'Canales similares'], ['settings', 'Ajustes']];
 const PROFILE_TABS = new Set(['posts', 'gifts', 'profile_music', 'similar']);
 
@@ -8113,14 +8540,19 @@ function profileView() {
 
   const gated = { polls: 'polls', posts: 'stories', gifts: 'stars_gifts', links: 'links' };
   const sections = PROFILE_SECTIONS.filter(([key]) => !card.contact_hidden_sections?.includes(key) &&
+    (key !== 'saved' || canBrowseSaved(data)) &&
     (!gated[key] || feature(gated[key])) && (key !== 'similar' || data.kind === 'channel') &&
     (key !== 'profile_music' || data.kind === 'user') && !(data.loading && key !== 'info'));
+  if(data.id && !data.is_secret && !data.loading && !data.bot && feature('stories')) sections.push(['albums','Story albums']);
+  if(canManage) sections.push(['admin','Requests and recent actions']);
+  if(rights.can_view_stats && data.id<=-1000000000000) sections.push(['stats','Statistics']);
   const order = card.contact_section_order;
   if (order) sections.sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
   const current = sections.some(([key]) => key === state.profileSection) ? state.profileSection :
     sections.find(([key]) => key === 'info' || key === 'settings' || PROFILE_TABS.has(key))?.[0] || 'info';
   const selector = h('select', { class: 'profile-section', 'aria-label': t('Informacion'), onchange: (event) => {
     const key = event.target.value;
+    if(['albums','stats','admin'].includes(key)) {event.target.value=current;telegramTools(key,data.id);return;}
     if (PROFILE_TABS.has(key) || key === 'info' || key === 'settings') selectSection(key);
     else { event.target.value = current; openShared(data, key); }
   } }, sections.map(([key, label]) => h('option', { value: key, selected: key === current }, t(label))));
@@ -8606,9 +9038,16 @@ async function commonGroups(data) {
 
 // shared media of a chat ----------------------------------------------------------------
 const SHARED_KINDS = [['photos', 'Photos and videos'], ['files', 'Files'], ['audio', 'Audio'], ['voice', 'Voice messages'], ['links', 'Links'], ['gifs', 'GIF'], ['polls', 'Encuestas']];
+function canBrowseSaved(data) {
+  return WINDOW_CHAT === null && !data.loading && !data.error && !data.is_self && !data.self && !data.card?.contact_hidden_sections?.includes('saved') &&
+    ['user','channel','group'].includes(data.kind);
+}
 function openShared(data, kind) {
-  state.shared = { peer: data.id, name: data.name, kind, items: null, account: state.account, revision: state.accountRevision };
+  const profile = state.profile?.id === data.id ? state.profile : data;
+  if (kind === 'saved' && !canBrowseSaved(profile)) return;
+  state.shared = { peer: data.id, name: data.name, profile, kind, items: null, account: state.account, revision: state.accountRevision };
   if (state.view === 'shared') render(); else go('shared');
+  if (kind === 'saved') return;
   const shared = state.shared, revision = state.accountRevision;
   attempt(() => api('shared_media', {peer: data.id, kind, account: state.account}), (items) => {
     if (state.shared === shared && revision === state.accountRevision) {
@@ -8637,10 +9076,22 @@ function sharedView() {
   const bar = h('div', { class: 'bar' }, backButton(),
     h('div', { class: 'title' }, t('Shared media'), h('span', { class: 'sub' }, shared.name)), statusNode());
   const visual = ['photos', 'photos_only', 'videos'].includes(shared.kind);
-  const tabs = h('div', { class: 'tabs' }, SHARED_KINDS.map(([kind, label]) => h('button', { class: 'tab' +
+  if(visual && shared.profile?.kind!=='secret') bar.append(symbolButton('▦',t('Media calendar'),()=>telegramTools('calendar',shared.peer)));
+  const kinds = [...SHARED_KINDS];
+  if (shared.profile && canBrowseSaved(shared.profile)) {
+    kinds.splice(kinds.length-1,0,['saved','Saved']);
+    const order = shared.profile.card?.contact_section_order;
+    if (order) kinds.sort(([a],[b])=>order.indexOf(a)-order.indexOf(b));
+  }
+  const tabs = h('div', { class: 'tabs' }, kinds.map(([kind, label]) => h('button', { class: 'tab' +
     (shared.kind === kind || (kind === 'photos' && visual) ? ' on' : ''),
     onclick: () => openShared({ id: shared.peer, name: shared.name }, kind) }, t(label))));
   let content;
+  if (shared.kind === 'saved') {
+    const panel = h('section', {class:'saved-browser'});
+    savedBrowser(panel,shared,true);
+    return [bar,tabs,panel];
+  }
   if (shared.items === null) content = h('div', { class: 'empty spinner' }, t('Cargando...') + ' ');
   else if (!shared.items.length) content = h('div', { class: 'empty' }, t('Sin resultados.'));
   else if (visual || shared.kind === 'gifs') content = h('div', { class: 'grid' }, shared.items.map((message) =>
@@ -8703,6 +9154,7 @@ function devicesView() {
       [7, 30, 90, 183, 365].map((days) => h('option', { value: days, selected: days === data.ttl_days }, t('{days} days', { days }))));
     box.replaceChildren(
       h('div', { class: 'section' }, h('h4', {}, t('This device')), ...mine.map(row)),
+      button(t('Connected websites'),()=>telegramTools('websites')),
       h('div', { class: 'section' }, h('h4', {}, t('Other sessions')),
         others.length ? others.map(row) : h('div', { class: 'muted' }, t('No other sessions.')),
         others.length ? button(t('End all other sessions'), () => confirmThen(t('Sign out every other device? Only this one stays signed in.'),
@@ -9056,6 +9508,7 @@ async function telegramNotifications() {
   if (!options) return;
   const {current, ringtones} = options;
   sheet(t('Telegram settings (synchronized)'), [
+    [t('Telegram sounds'), toneLibrary],
     [t('Private chats'), () => notificationForm(t('Private chats'), 'private', current.private, account, ringtones)],
     [t('Groups'), () => notificationForm(t('Groups'), 'groups', current.groups, account, ringtones)],
     [t('Channels'), () => notificationForm(t('Channels'), 'channels', current.channels, account, ringtones)],
@@ -9565,7 +10018,13 @@ function settingsView() {
       state.accounts.length > 1 ? button(t('Cuentas'), () => tgAccountOptions.open('account_notifications')) : null,
       ['Android', 'iOS'].includes(PLATFORM) ? lookToggle('keep_connected', t('Keep connected in the background')) : null,
       PLATFORM === 'Android' ? note(t('Android keeps TG-ASCII connected with a permanent notification, so new messages arrive with the app closed. Uses more battery.')) : null)],
-    account: (searching = false) => [searching ? searchLinks('account', 'My profile', ['First name', 'Last name', 'Username', 'Bio']) : myProfileSection(), accountsSection(toggle), lockSection(),
+    account: (searching = false) => [
+      section(t('Telegram tools'),button(t('Telegram tools'),()=>telegramTools()),
+        button(t('Blocked users'),()=>telegramTools('privacy')),button(t('Connected websites'),()=>telegramTools('websites')),
+        button(t('Story albums'),()=>telegramTools('stories'))),
+      section('Telegram Business',button(t('Telegram Business'),()=>telegramTools('business')), button(t('Business hours'),()=>businessPanel('hours')),
+        button(t('Business location'),()=>businessPanel('location'))),
+      searching ? searchLinks('account', 'My profile', ['First name', 'Last name', 'Username', 'Bio']) : myProfileSection(), accountsSection(toggle), lockSection(),
       section(null, button(t('Privacy'), () => tgAccountOptions.open('privacy_rules'))),
       PLATFORM === 'iOS' ? section('Siri', button(t('Nombres de chats para Siri'), chooseSiriChats)) : null],
     premium: (searching = false) => [searching ? searchLinks('premium', 'Telegram Premium', [

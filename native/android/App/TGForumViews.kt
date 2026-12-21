@@ -104,6 +104,21 @@ internal fun TGTopicIcon(store: TGStore, topic: TGForumTopic, size: Dp, square: 
 /** «Tema cerrado · Oculto» in the language of the app. */
 private fun TGForumTopic.status(store: TGStore): String = statusKeys.joinToString(" · ") { store.t(it) }
 
+@Composable
+internal fun TGTopicDraftLabel(store: TGStore, topic: TGForumTopic) {
+    if (!topic.hasDraft) return
+    val theme = LocalTGTheme.current
+    val label = store.t("Draft") + if (topic.draft.isBlank()) "" else " · " + topic.draft
+    Text(label, style = theme.small(0.86f, theme.danger), maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+internal fun TGUnsupportedDraftNotice(store: TGStore) {
+    val theme = LocalTGTheme.current
+    Text(store.t("Unsupported draft. Changes stay on this device."), style = theme.small(0.86f, theme.secondary),
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+}
+
 /** The icon of a choice of a topic's menu in «Moderno». */
 private fun topicIcon(name: String): ImageVector = when (name) {
     "chat" -> TGModernIcons.Chat
@@ -143,7 +158,10 @@ internal fun TGForumScreen(store: TGStore, chats: TGChatsState, seed: TGChat, op
     var prompt by remember { mutableStateOf<TGTopicPrompt?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     val mine = state.peer == chat.id
-    LaunchedEffect(chat.id) { forums.show(chat.id) }
+    LaunchedEffect(chat.id) {
+        forums.show(chat.id)
+        if (chat.forumAsMessages && store.panel.value == null) store.openPanel("forum_timeline", chat.id)
+    }
     TGTopicSearch(forums, state, search)
     val openTopic: (TGForumTopic) -> Unit = { open(TGRoute.Topic(chat, it)) }
 
@@ -155,6 +173,7 @@ internal fun TGForumScreen(store: TGStore, chats: TGChatsState, seed: TGChat, op
                 TGBarTitle(chat.name,
                     modifier = Modifier.clickable(role = Role.Button, onClickLabel = store.t("Profile")) { open(TGRoute.Profile(chat)) },
                     leading = { TGChatAvatar(store, chat, theme.emDp(2.1f)) })
+                TGSymbolButton("☷", store.t("Forum view"), { store.openPanel("forum_view", chat.id) })
                 TGConnectionStatus(store, shell.connection) { scope.launch { store.chats.reconnect() } }
             }
             Row(
@@ -213,6 +232,7 @@ internal fun TGForumScreen(store: TGStore, chats: TGChatsState, seed: TGChat, op
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.1f))) {
                                     Text(topic.title, style = theme.style(TGTextStyle.BODY, color = theme.title).copy(fontWeight = theme.titleWeight),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    TGTopicDraftLabel(store, topic)
                                     if (status.isNotEmpty()) {
                                         Text(status, style = theme.small(0.82f, theme.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -220,6 +240,14 @@ internal fun TGForumScreen(store: TGStore, chats: TGChatsState, seed: TGChat, op
                                 if (topic.pinned) {
                                     Text("⌖", style = theme.small(1f, theme.muted),
                                         modifier = Modifier.semantics { contentDescription = store.t("Fijar") })
+                                }
+                                if (topic.mentions > 0) {
+                                    Text("@" + topic.mentions, style = theme.small(0.85f, theme.controlStrong),
+                                        modifier = Modifier.semantics { contentDescription = store.t("Unread mentions") + " · " + topic.mentions })
+                                }
+                                if (topic.pollVotes > 0) {
+                                    Text("✓" + topic.pollVotes, style = theme.small(0.85f, theme.controlStrong),
+                                        modifier = Modifier.semantics { contentDescription = store.t("Unread poll votes") + " · " + topic.pollVotes })
                                 }
                                 if (topic.reactions > 0) {
                                     Text("♡" + topic.reactions, style = theme.small(0.85f, theme.controlStrong))
@@ -271,7 +299,10 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
     var prompt by remember { mutableStateOf<TGTopicPrompt?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     val mine = state.peer == chat.id
-    LaunchedEffect(chat.id) { forums.show(chat.id) }
+    LaunchedEffect(chat.id) {
+        forums.show(chat.id)
+        if (chat.forumAsMessages && store.panel.value == null) store.openPanel("forum_timeline", chat.id)
+    }
     TGTopicSearch(forums, state, search)
     val focus = LocalFocusManager.current
     val openTopic: (TGForumTopic) -> Unit = {
@@ -293,6 +324,9 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                         Spacer(Modifier.size(10.dp))
                         Text(chat.name, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(),
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.tgHeading())
+                    }
+                    IconButton({ store.openPanel("forum_view", chat.id) }) {
+                        Icon(TGModernIcons.Chat, store.t("Forum view"), tint = theme.controlStrong)
                     }
                     if (mine && state.canCreate) {
                         IconButton({ prompt = TGTopicPrompt.Create }) { Icon(Icons.Filled.Add, store.t("Crear tema"), tint = theme.controlStrong) }
@@ -354,6 +388,7 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(topic.title, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title),
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        TGTopicDraftLabel(store, topic)
                                         if (status.isNotEmpty()) {
                                             Text(status, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary),
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -361,6 +396,14 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                                     }
                                     if (topic.pinned) {
                                         Icon(TGModernIcons.Pin, store.t("Fijar"), tint = theme.secondary, modifier = Modifier.size(16.dp))
+                                    }
+                                    if (topic.mentions > 0) {
+                                        Text("@" + topic.mentions, style = theme.small(0.85f, theme.controlStrong),
+                                            modifier = Modifier.semantics { contentDescription = store.t("Unread mentions") + " · " + topic.mentions })
+                                    }
+                                    if (topic.pollVotes > 0) {
+                                        Text("✓" + topic.pollVotes, style = theme.small(0.85f, theme.controlStrong),
+                                            modifier = Modifier.semantics { contentDescription = store.t("Unread poll votes") + " · " + topic.pollVotes })
                                     }
                                     if (topic.reactions > 0) {
                                         Text("♡" + topic.reactions, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong))

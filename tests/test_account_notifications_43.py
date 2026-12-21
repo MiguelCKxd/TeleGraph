@@ -65,7 +65,8 @@ class AccountNotificationWiring(TestCase):
     def test_the_core_follows_each_account(self):
         core = self.read('src/tg_ascii_mobile/core.py')
         for check in ("if not self.notify_pref('notifications', key) or reading_here():",
-                      "policy['sound'] and self.notify_pref('notify_sound', key),",
+                      "audible = policy['sound'] and self.notify_pref('notify_sound', key)",
+                      "if audible and tone_file:",
                       "private = protected or not self.notify_pref('notify_preview', key)",
                       "if self.prefs and not self.notify_pref('notifications', key):",
                       "self.account_notify.forget(key)"):

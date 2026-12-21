@@ -47,6 +47,7 @@ struct ChatListView: View {
                         }
                         if !chat.badges.caption.isEmpty {
                             Text(chat.badges.caption).font(Theme.mono(11, bold: true))
+                                .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                                 .foregroundStyle(Theme.strong).privacySensitive()
                         }
                         if let audience = chat.audience {
@@ -200,13 +201,42 @@ struct WatchTopicsView: View {
     var body: some View {
         List {
             if chat.has_link == true { WatchDiscussionLink(chat: chat, openChat: openChat) }
+            if chat.account != nil, chat.protected != true {
+                NavigationLink {
+                    WatchTelegramPanel(chat: chat, topic: nil, initial: WatchTelegramAction(
+                        page: chat.forum_as_messages == true ? "forum_timeline" : "forum_view", title: chat.name))
+                } label: { Label(chat.name, systemImage: "bubble.left.and.bubble.right") }
+            }
             ForEach(topics) { topic in
-                NavigationLink { ChatView(chat: chat, topic: topic, openChat: openChat) } label: {
+                NavigationLink {
+                    ChatView(chat: chat, topic: topic, openChat: openChat, votesCleared: {
+                        // Returning refreshes the first page. Keep later pages
+                        // accurate too, without replacing them or losing scroll.
+                        if let index = topics.firstIndex(where: { $0.id == topic.id }) {
+                            topics[index].unread_poll_votes = 0
+                            topics[index].poll_votes = 0
+                        }
+                    }, mentionsChanged: { count in
+                        if let index = topics.firstIndex(where: { $0.id == topic.id }) {
+                            topics[index].mentions = count
+                            topics[index].unread_mentions = count
+                        }
+                    }, draftChanged: { present in
+                        if let index = topics.firstIndex(where: { $0.id == topic.id }), topics[index].has_draft != present {
+                            topics[index].has_draft = present
+                        }
+                    })
+                } label: {
                     VStack(alignment: .leading) {
                         Text(topic.title)
+                        if topic.has_draft == true {
+                            Text(L("Borrador", "Draft")).font(.caption2).foregroundStyle(.orange).privacySensitive()
+                        }
                         if topic.unread_count > 0 { Text("\(topic.unread_count) " + L("sin leer", "unread")).font(.caption2) }
                         if !topic.badges.caption.isEmpty {
-                            Text(topic.badges.caption).font(.caption2).privacySensitive()
+                            Text(topic.badges.caption).font(.caption2)
+                                .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                                .privacySensitive()
                                 .accessibilityLabel(topic.badges.spoken)
                         }
                         if topic.closed { Text(L("Tema cerrado", "Closed topic")).font(.caption2) }
@@ -307,6 +337,9 @@ struct ChatView: View {
     let chat: ChatItem
     var topic: WatchTopic? = nil
     let openChat: (ChatItem) -> Void
+    var votesCleared: (() -> Void)? = nil
+    var mentionsChanged: ((Int) -> Void)? = nil
+    var draftChanged: ((Bool) -> Void)? = nil
     @EnvironmentObject var appearance: Appearance
     @State private var messages: [MessageItem] = []
     @State private var selectedMessage: MessageItem?
@@ -420,10 +453,16 @@ struct ChatView: View {
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         if first {
+                            if group, let tag = message.member_tag, !tag.isEmpty {
+                                Text(tag).font(Theme.mono(10, bold: true)).foregroundStyle(Theme.muted).privacySensitive()
+                            }
                             Text(message.sender).font(Theme.mono(10, bold: group)).foregroundStyle(paint?.foreground ?? Theme.muted)
                         }
                         if !appearance.look.bubbles { Text(clock).font(Theme.mono(9)).foregroundStyle(Theme.muted) }
-                        if !isSecret, appearance.look.photo_previews != false, message.preview_kind != nil {
+                        if let quote = message.reply_quote, !quote.isEmpty {
+                            Text("❯ " + quote).font(Theme.mono(10)).foregroundStyle(Theme.muted).lineLimit(2).privacySensitive()
+                        }
+                        if !isSecret, message.protected != true, chat.protected != true, appearance.look.photo_previews != false, message.preview_kind != nil {
                             WatchMessagePreview(chat: chat, message: message).id(message.edited_at)
                         }
                         Text(translations[String(message.id)] ?? message.text)
@@ -476,6 +515,13 @@ struct ChatView: View {
                             .font(Theme.mono(11))
                     }
                 }
+                if !isSecret {
+                    WatchCloudActions(chat: chat, topic: topic, votesCleared: votesCleared, draftChanged: draftChanged)
+                    if chat.account != nil {
+                        WatchMentionButton(chat: chat, topic: topic, changed: mentionsChanged)
+                        WatchTelegramTools(chat: chat, topic: topic)
+                    }
+                }
                 if topic?.can_send != false {
                     LazyVGrid(columns: [GridItem(), GridItem(), GridItem()]) {
                         ForEach(quick, id: \.self) { item in
@@ -494,6 +540,7 @@ struct ChatView: View {
             .navigationTitle(topic?.title ?? chat.name)
             .sheet(isPresented: $recordingVoice) { WatchVoiceView(chat: chat, topic: topic) }
             .sheet(item: $selectedMessage) { message in
+                NavigationStack {
                 List {
                     if let edited = message.edited_at {
                         Text(L("Editado", "Edited") + " · " + dateString(edited))
@@ -503,8 +550,24 @@ struct ChatView: View {
                     } else if let time = readDetails?.timestamp ?? readDetails?.readers?.first?.date {
                         Text(L("Leído", "Read") + " · " + dateString(time))
                     }
+                    if let quote = message.reply_quote { Text("❯ " + quote).font(.caption).privacySensitive() }
                     Text(message.text).privacySensitive()
-                    if !isSecret && message.editable == true {
+                    if !isSecret, chat.account != nil, message.protected != true, chat.protected != true, !message.expired {
+                        if message.gif == true || message.preview_kind == "gif" {
+                            NavigationLink("GIF") {
+                                WatchTelegramPanel(chat: chat, topic: topic, initial: WatchTelegramAction(
+                                    page: "gif", title: "GIF", args: ["message_id": .number(message.id)]))
+                            }
+                        }
+                        if message.effect_id != nil {
+                            let emoji = message.effect_emoji ?? "✨"
+                            NavigationLink(emoji) {
+                                WatchTelegramPanel(chat: chat, topic: topic, initial: WatchTelegramAction(
+                                    page: "effects", title: emoji, args: ["message_id": .number(message.id)]))
+                            }
+                        }
+                    }
+                    if !isSecret && message.editable == true && !message.expired && message.protected != true {
                         WatchMessageEditor(chat: chat, message: message) {
                             selectedMessage = nil
                             await load(quiet: true)
@@ -516,6 +579,15 @@ struct ChatView: View {
                     let details = try? await engine.request(chat.request("message_dates", parameters: ["id": message.id, "group": chat.kind == "group"]), as: WatchReadDetails.self)
                     if !Task.isCancelled && selectedMessage?.id == message.id { readDetails = details }
                 }
+            }
+            }
+            .task(id: messages.compactMap(\.expires_at).min()) {
+                guard let earliest = messages.compactMap(\.expires_at).min() else { return }
+                let delay = earliest - Date().timeIntervalSince1970
+                if delay > 0 { try? await Task.sleep(for: .seconds(min(delay, 31_536_000))) }
+                guard !Task.isCancelled else { return }
+                if selectedMessage?.expired == true { selectedMessage = nil }
+                messages.removeAll { $0.expired }
             }
             // 5.1: the refresh runs only while the chat is on screen with the wrist raised. It used to read the phase
             // captured when the chat opened, so it never stopped; and coming back it refreshes at once.
@@ -613,7 +685,7 @@ struct ChatView: View {
             guard current == generation else { return }  // a newer request answers instead
             let oldest = latest.first?.id ?? Int64.max
             // A successful empty history invalidates older cached messages. Transport errors are handled below.
-            let merged = latest.isEmpty ? [] : messages.filter { $0.id < oldest } + latest
+            let merged = latest.isEmpty ? [] : (messages.filter { $0.id < oldest } + latest).filter { !$0.expired }
             problem = nil
             // 5.1: an unchanged page is neither drawn nor written again (every 15 s while the chat is open).
             if merged != messages {
@@ -638,7 +710,7 @@ struct ChatView: View {
             let known = Set(messages.map(\.id))
             let added = older.filter { !known.contains($0.id) }
             noOlder = added.isEmpty
-            if !added.isEmpty { messages = added + messages }
+            if !added.isEmpty { messages = added.filter { !$0.expired } + messages }
         } catch {
             if !PhoneError.isCancellation(error) { problem = error.localizedDescription }
         }
@@ -1057,6 +1129,514 @@ private struct WatchGreeting: View {
             art = nil
             await refresh()
             attempt += 1
+        }
+    }
+}
+
+/// The topic editor is separate from quick replies. Dictation returning text
+/// must never submit a message or replace a Telegram draft on its own.
+private struct WatchCloudActions: View {
+    let chat: ChatItem
+    let topic: WatchTopic?
+    let votesCleared: (() -> Void)?
+    let draftChanged: ((Bool) -> Void)?
+    @EnvironmentObject private var engine: Engine
+    @State private var cleared = false
+    @State private var showPoll = false
+    @State private var confirm = false
+    @State private var marking = false
+    @State private var failure: String?
+
+    private var count: Int {
+        if let topic { return topic.badges.pollVotes ?? 0 }
+        return chat.poll_votes ?? 0
+    }
+
+    var body: some View {
+        if chat.account != nil, count > 0, !cleared {
+            Button { if !confirm { showPoll = true } } label: {
+                Label("\(count) " + L("Votos de encuestas pendientes", "Unread poll votes"), systemImage: "chart.bar")
+                    .font(Theme.mono(12)).privacySensitive()
+            }
+            .disabled(marking)
+            .simultaneousGesture(LongPressGesture().onEnded { _ in
+                if !marking { confirm = true }
+            })
+            .accessibilityAction(named: Text(L("Marcar todos los votos como vistos", "Mark all poll votes as read"))) {
+                confirm = true
+            }
+            .alert(L("Marcar todos los votos como vistos", "Mark all poll votes as read"), isPresented: $confirm) {
+                Button(L("Marcar todos los votos como vistos", "Mark all poll votes as read")) {
+                    Task { await markAll() }
+                }
+                Button(L("Cancelar", "Cancel"), role: .cancel) {}
+            }
+            .sheet(isPresented: $showPoll) {
+                WatchPollSheet(chat: chat, topic: topic, count: count) {
+                    showPoll = false
+                    cleared = true
+                    votesCleared?()
+                }
+            }
+            if let failure { Text(failure).font(.caption2) }
+        }
+        if chat.account != nil, let topic, topic.can_send {
+            NavigationLink {
+                WatchTopicDraftEditor(chat: chat, topic: topic, draftChanged: draftChanged)
+            } label: {
+                Label(L("Editar borrador", "Edit draft"), systemImage: "square.and.pencil").font(Theme.mono(12))
+            }
+        }
+    }
+
+    @MainActor private func markAll() async {
+        guard !marking else { return }
+        marking = true
+        failure = nil
+        defer { marking = false }
+        do {
+            let request = chat.request("poll_votes", topic: topic, parameters: ["action": "all", "count": count])
+            let page = try await engine.request(request, as: WatchPollPage.self)
+            if !Task.isCancelled, page.count == 0 {
+                cleared = true
+                votesCleared?()
+            }
+        } catch {
+            if !PhoneError.isCancellation(error) { failure = error.localizedDescription }
+        }
+    }
+}
+
+private struct WatchPollSheet: View {
+    let chat: ChatItem
+    let topic: WatchTopic?
+    let count: Int
+    let cleared: () -> Void
+    @EnvironmentObject private var engine: Engine
+    @State private var page: WatchPollPage?
+    @State private var confirm = false
+    @State private var busy = false
+    @State private var failure: String?
+
+    var body: some View {
+        ScrollViewReader { reader in
+            List {
+                if let poll = page?.poll {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let date = poll.date {
+                            Text(Date(timeIntervalSince1970: date), style: .date).font(.caption2)
+                        }
+                        Text(poll.question).font(.headline)
+                        ForEach(poll.answers.indices, id: \.self) { index in
+                            let answer = poll.answers[index]
+                            HStack {
+                                Text(answer.text)
+                                Spacer()
+                                if let votes = answer.votes { Text(votes.formatted()).monospacedDigit() }
+                            }
+                            .font(.caption)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .privacySensitive()
+                    .id("poll")
+                }
+                if busy { ProgressView() }
+                if let failure { Text(failure).font(.caption2) }
+                Button(page == nil ? L("Reintentar", "Retry") : L("Encuesta siguiente", "Next poll")) {
+                    Task { await load() }
+                }.disabled(busy)
+                if page?.poll != nil {
+                    Button(L("Marcar todos los votos como vistos", "Mark all poll votes as read")) {
+                        confirm = true
+                    }.disabled(busy)
+                }
+            }
+            .onChange(of: page?.id) { _, _ in reader.scrollTo("poll", anchor: .top) }
+            .task { if page == nil { await load() } }
+            .alert(L("Marcar todos los votos como vistos", "Mark all poll votes as read"), isPresented: $confirm) {
+                Button(L("Marcar todos los votos como vistos", "Mark all poll votes as read")) {
+                    Task { await load(markAll: true) }
+                }
+                Button(L("Cancelar", "Cancel"), role: .cancel) {}
+            }
+        }
+    }
+
+    @MainActor private func load(markAll: Bool = false) async {
+        guard !busy else { return }
+        busy = true
+        failure = nil
+        defer { busy = false }
+        do {
+            let request = chat.request("poll_votes", topic: topic,
+                                       parameters: ["action": markAll ? "all" : "next", "count": count])
+            let result = try await engine.request(request, as: WatchPollPage.self)
+            guard !Task.isCancelled else { return }
+            if result.count == 0 { cleared(); return }
+            guard !markAll, let id = result.id, id > 0, result.poll != nil else {
+                failure = L("Sin resultados.", "No results.")
+                return
+            }
+            page = result
+            // No read receipt is sent until the user expressly accepts.
+            confirm = result.last == true
+        } catch {
+            if PhoneError.isLocked(error) { page = nil }
+            if !PhoneError.isCancellation(error) { failure = error.localizedDescription }
+        }
+    }
+}
+
+private struct WatchTopicDraftEditor: View {
+    let chat: ChatItem
+    let topic: WatchTopic
+    let draftChanged: ((Bool) -> Void)?
+    @EnvironmentObject private var engine: Engine
+    @Environment(\.dismiss) private var dismiss
+    @State private var original: String?
+    @State private var text = ""
+    @State private var busy = false
+    @State private var confirmClear = false
+    @State private var failure: String?
+    @State private var protected = false
+
+    var body: some View {
+        List {
+            if busy { ProgressView() }
+            if protected {
+                Text(L("Abre este borrador en Telegram para editarlo.", "Open this draft in Telegram to edit it."))
+            } else if let original {
+                TextField(L("Mensaje", "Message"), text: $text)
+                    .font(Theme.mono(13)).privacySensitive().disabled(busy)
+                if text.unicodeScalars.count > 4096 {
+                    Text("\(text.unicodeScalars.count) / 4096").font(.caption).foregroundStyle(.red)
+                }
+                Button(L("Guardar", "Save")) { Task { await update(to: text) } }
+                    .disabled(busy || text == original || text.isEmpty || text.unicodeScalars.count > 4096)
+                if !original.isEmpty {
+                    Button(L("Borrar borrador", "Clear draft"), role: .destructive) { confirmClear = true }
+                        .disabled(busy)
+                }
+            }
+            if let failure { Text(failure).font(.caption2) }
+            if !busy && (failure != nil || protected) {
+                Button(L("Reintentar", "Retry")) { Task { await update() } }
+            }
+        }
+        .navigationTitle(L("Editar borrador", "Edit draft"))
+        .alert(L("Borrar borrador", "Clear draft"), isPresented: $confirmClear) {
+            Button(L("Borrar borrador", "Clear draft"), role: .destructive) { Task { await update(to: "") } }
+            Button(L("Cancelar", "Cancel"), role: .cancel) {}
+        }
+        .task { if original == nil { await update() } }
+    }
+
+    @MainActor private func update(to value: String? = nil) async {
+        guard !busy else { return }
+        busy = true
+        failure = nil
+        defer { busy = false }
+        var values: [String: Any] = ["action": "get"]
+        if let value, let original {
+            values = ["action": "set", "expected": original, "text": value]
+        }
+        do {
+            let request = chat.request("topic_draft", topic: topic, parameters: values)
+            let result = try await engine.request(request, as: WatchTopicDraft.self)
+            guard !Task.isCancelled else { return }
+            protected = result.protected == true
+            if protected { draftChanged?(true) }
+            if result.conflict == true {
+                original = nil
+                failure = L("El borrador cambió en otro dispositivo.", "Draft changed on another device.")
+            } else if let remote = result.text, !protected {
+                draftChanged?(!remote.isEmpty)
+                if value == remote { dismiss() }
+                else { original = remote; text = remote }
+            } else { original = nil }
+        } catch {
+            if PhoneError.isLocked(error) { original = nil; text = "" }
+            if !PhoneError.isCancellation(error) { failure = error.localizedDescription }
+        }
+    }
+}
+
+private struct WatchMentionButton: View {
+    let chat: ChatItem
+    let topic: WatchTopic?
+    let changed: ((Int) -> Void)?
+    @EnvironmentObject private var engine: Engine
+    @State private var count: Int?
+    @State private var show = false
+    @State private var confirm = false
+    @State private var busy = false
+    @State private var error: String?
+    private var remaining: Int {
+        count ?? (topic == nil ? chat.mentions : topic?.badges.mentions) ?? 0
+    }
+
+    var body: some View {
+        Group {
+            if remaining > 0 || show {
+                Button { if !confirm { show = true } } label: {
+                    Label("\(remaining) " + L("Menciones", "Mentions"), systemImage: "at")
+                        .font(Theme.mono(12)).privacySensitive()
+                }
+                .disabled(busy)
+                .simultaneousGesture(LongPressGesture().onEnded { _ in if !busy { confirm = true } })
+                .accessibilityAction(named: Text(L("Marcar todas las menciones como leídas", "Mark all mentions as read"))) {
+                    confirm = true
+                }
+                .alert(L("Marcar todas las menciones como leídas", "Mark all mentions as read"), isPresented: $confirm) {
+                    Button(L("Marcar todas las menciones como leídas", "Mark all mentions as read")) {
+                        Task { await all() }
+                    }
+                    Button(L("Cancelar", "Cancel"), role: .cancel) {}
+                }
+                .sheet(isPresented: $show) {
+                    WatchMentionReader(chat: chat, topic: topic, count: remaining, changed: update)
+                }
+                if let error { Text(error).font(.caption2) }
+            }
+        }
+    }
+
+    private func update(_ number: Int) {
+        count = max(0, number)
+        changed?(max(0, number))
+    }
+
+    @MainActor private func all() async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let request = chat.request("mentions", topic: topic, parameters: ["action": "all", "count": remaining])
+            let page = try await engine.request(request, as: WatchMentionPage.self)
+            if !Task.isCancelled { update(page.count) }
+        } catch {
+            if !PhoneError.isCancellation(error) { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct WatchMentionReader: View {
+    let chat: ChatItem
+    let topic: WatchTopic?
+    let count: Int
+    let changed: (Int) -> Void
+    @EnvironmentObject private var engine: Engine
+    @Environment(\.scenePhase) private var phase
+    @State private var page: WatchMentionPage?
+    @State private var left: Int?
+    @State private var busy = false
+    @State private var error: String?
+    @State private var seen: Int64?
+    @State private var confirm = false
+    private var remaining: Int { left ?? count }
+
+    var body: some View {
+        ScrollViewReader { reader in
+            List {
+                if let id = page?.id, let text = page?.text, !text.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let when = page?.date { Text(Date(timeIntervalSince1970: when).formatted()).font(.caption2) }
+                        Text(text).font(Theme.mono(14))
+                    }
+                    .privacySensitive()
+                    .id(id)
+                    // Only the visible foreground reader can acknowledge the
+                    // item, never the chat list or an unplayed voice message.
+                    .task(id: phase == .active && !confirm) {
+                        guard phase == .active, !confirm, page?.needs_playback != true, seen != id else { return }
+                        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                        guard !Task.isCancelled, !busy, page?.id == id else { return }
+                        await load("seen", id: id)
+                    }
+                }
+                if let error { Text(error).font(.caption2) }
+                if busy { ProgressView() }
+                else if remaining > 0 {
+                    Button(L("Siguiente mención", "Next mention")) { Task { await load("next") } }
+                    Button(L("Marcar todas las menciones como leídas", "Mark all mentions as read")) { confirm = true }
+                } else if page == nil {
+                    Text(L("Sin resultados.", "No results."))
+                }
+            }
+            .onChange(of: page?.id) { _, id in if let id { reader.scrollTo(id, anchor: .top) } }
+            .task { if page == nil { await load("next") } }
+            .alert(L("Marcar todas las menciones como leídas", "Mark all mentions as read"), isPresented: $confirm) {
+                Button(L("Marcar todas las menciones como leídas", "Mark all mentions as read")) { Task { await load("all") } }
+                Button(L("Cancelar", "Cancel"), role: .cancel) {}
+            }
+        }
+    }
+
+    @MainActor private func load(_ operation: String, id: Int64? = nil) async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        var body: [String: Any] = ["action": operation, "count": remaining]
+        if let id { body["ids"] = [id] }
+        do {
+            let result = try await engine.request(chat.request("mentions", topic: topic, parameters: body),
+                                                  as: WatchMentionPage.self)
+            guard !Task.isCancelled else { return }
+            left = max(0, result.count)
+            changed(result.count)
+            if operation == "next", result.count > 0 {
+                guard let id = result.id, id > 0, let text = result.text, !text.isEmpty else {
+                    error = L("Sin resultados.", "No results.")
+                    return
+                }
+                page = result
+            } else if let id { seen = id }
+        } catch {
+            if PhoneError.isLocked(error) { page = nil }
+            if !PhoneError.isCancellation(error) { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct WatchTelegramTools: View {
+    let chat: ChatItem
+    let topic: WatchTopic?
+
+    var body: some View {
+        link("calendar", L("Calendario multimedia", "Media calendar"), "calendar")
+        if topic?.can_send != false {
+            if chat.can_send_as == true || (chat.can_send_as == nil && chat.id <= -1_000_000_000_000) {
+                let name = chat.sender_name ?? ""
+                link("identity", L("Enviar como", "Send as") + (name.isEmpty ? "" : " · " + name), "person.crop.circle")
+            }
+            if chat.kind == "user", chat.id > 0, chat.is_self != true, topic == nil {
+                link("shortcuts", L("Respuestas rápidas", "Quick replies"), "text.bubble")
+            }
+        }
+    }
+
+    private func link(_ page: String, _ label: String, _ icon: String) -> some View {
+        NavigationLink {
+            WatchTelegramPanel(chat: chat, topic: topic, initial: WatchTelegramAction(page: page, title: label))
+        } label: {
+            Label(label, systemImage: icon).font(Theme.mono(12)).privacySensitive()
+        }
+    }
+}
+
+private struct WatchTelegramPanel: View {
+    let chat: ChatItem
+    let topic: WatchTopic?
+    let initial: WatchTelegramAction
+    @EnvironmentObject private var engine: Engine
+    @State private var result: WatchTelegramPage?
+    @State private var history: [WatchTelegramPage] = []
+    @State private var busy = false
+    @State private var failure: String?
+    @State private var confirm: WatchTelegramAction?
+    @State private var notice: String?
+    @State private var generation = 0
+
+    var body: some View {
+        ScrollViewReader { reader in
+            List {
+                if !history.isEmpty {
+                    Button { result = history.popLast(); failure = nil; generation += 1 } label: {
+                        Label(L("Volver", "Back"), systemImage: "chevron.backward")
+                    }.disabled(busy).id("top")
+                }
+                if let notice { Text(notice).font(.caption) }
+                if let info = result?.info, !info.isEmpty { Text(info).font(.caption) }
+                if let month = result?.month { Text(month).font(.headline) }
+                if let message = result?.open?.message {
+                    if let date = message.date { Text(Date(timeIntervalSince1970: date).formatted()).font(.caption2) }
+                    Text(message.text ?? L("Sin resultados.", "No results."))
+                }
+                if let failure { Text(failure).font(.caption) }
+                if busy { ProgressView() }
+                else if result == nil { Button(L("Reintentar", "Retry")) { run(initial) } }
+                let buttons = result?.buttons ?? []
+                ForEach(buttons.indices, id: \.self) { i in
+                    let action = buttons[i]
+                    if action.allowed(in: initial.page) {
+                        Button(action.title) { run(action) }.disabled(busy)
+                    }
+                }
+                let rows = result?.rows ?? []
+                ForEach(rows.indices, id: \.self) { index in
+                    let row = rows[index]
+                    if let action = row.action, action.allowed(in: initial.page) {
+                        Button { run(action) } label: { label(row) }.disabled(busy)
+                    } else { label(row) }
+                }
+                if let action = result?.more, action.allowed(in: initial.page), !["quick_send", "gif_apply"].contains(action.page) {
+                    Button(action.title) { run(action, more: true) }.disabled(busy)
+                }
+                if let result, buttons.isEmpty && rows.isEmpty && result.open == nil && result.info == nil && result.done != true {
+                    Text(L("Sin resultados.", "No results."))
+                }
+            }
+            .privacySensitive()
+            .navigationTitle(result?.title ?? initial.title)
+            .onChange(of: generation) { _, _ in
+                if !history.isEmpty { reader.scrollTo("top", anchor: .top) }
+            }
+            .task { if result == nil { await load(initial) } }
+            .alert(confirm?.title ?? "", isPresented: Binding(
+                get: { confirm != nil }, set: { if !$0 { confirm = nil } }
+            ), presenting: confirm) { action in
+                Button(action.title) { Task { await load(action, confirmed: true) } }
+                Button(L("Cancelar", "Cancel"), role: .cancel) {}
+            } message: { action in Text(chat.name + "\n" + (action.confirm ?? "")) }
+        }
+    }
+
+    private func label(_ row: WatchTelegramPage.Row) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text((row.selected == true ? "✓ " : "") + row.title).font(Theme.mono(14))
+            if let detail = row.detail, !detail.isEmpty { Text(detail).font(.caption) }
+        }
+        .accessibilityAddTraits(row.selected == true ? .isSelected : [])
+    }
+
+    private func run(_ action: WatchTelegramAction, more: Bool = false) {
+        guard !busy else { return }
+        if !(action.confirm ?? "").isEmpty { confirm = action; return }
+        Task { await load(action, more: more) }
+    }
+
+    @MainActor private func load(_ action: WatchTelegramAction, more: Bool = false, confirmed: Bool = false) async {
+        guard !busy, action.allowed(in: initial.page), (action.confirm ?? "").isEmpty || confirmed else { return }
+        busy = true
+        failure = nil
+        notice = nil
+        defer { busy = false }
+        do {
+            let request = chat.request("telegram_panel", topic: topic,
+                parameters: ["page": action.page, "args": (action.args ?? [:]).mapValues(\.raw), "confirmed": confirmed])
+            let page = try await engine.request(request, as: WatchTelegramPage.self)
+            guard !Task.isCancelled else { return }
+            if let open = page.open, open.peer != chat.id || (action.page != "forum_open" && open.topic_id != topic?.id) || open.message == nil {
+                failure = L("Sin resultados.", "No results.")
+                return
+            }
+            notice = page.notice
+            if page.done == true {
+                result = history.popLast() ?? page
+            } else if more {
+                result?.rows?.append(contentsOf: page.rows ?? [])
+                result?.more = page.more
+            } else {
+                if let result, action.replace != true { history.append(result) }
+                result = page
+            }
+            if !more { generation += 1 }
+        } catch {
+            if PhoneError.isLocked(error) { result = nil; history.removeAll() }
+            if !PhoneError.isCancellation(error) { failure = error.localizedDescription }
         }
     }
 }

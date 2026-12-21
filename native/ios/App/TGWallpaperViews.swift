@@ -390,33 +390,36 @@ extension TGPattern {
         context.scaleBy(x: fit, y: fit)
         context.translateBy(x: -box.minX, y: -box.minY)
 
-        context.saveGState()
-        context.concatenate(CGAffineTransform(a: box.width, b: 0, c: 0, d: box.height, tx: box.minX, ty: box.minY))
-        let turn = CGAffineTransform(translationX: -0.5, y: -0.5)
-            .concatenating(CGAffineTransform(rotationAngle: rotation * .pi / 180))
-            .concatenating(CGAffineTransform(translationX: 0.5, y: 0.5))
-        let tones = colors.map { value in
-            CGColor(srgbRed: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255,
-                    blue: CGFloat(value & 0xff) / 255, alpha: 1)
+        func paint(_ colors: [UInt32], _ field: CGImage?, inverted: Bool) {
+            context.saveGState()
+            context.concatenate(CGAffineTransform(a: box.width, b: 0, c: 0, d: box.height, tx: box.minX, ty: box.minY))
+            let turn = CGAffineTransform(translationX: -0.5, y: -0.5)
+                .concatenating(CGAffineTransform(rotationAngle: rotation * .pi / 180))
+                .concatenating(CGAffineTransform(translationX: 0.5, y: 0.5))
+            let tones = colors.map { value in
+                CGColor(srgbRed: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255,
+                        blue: CGFloat(value & 0xff) / 255, alpha: 1)
+            }
+            let stops = tones.count == 1 ? [tones[0], tones[0]] : tones
+            let places = stops.indices.map { CGFloat($0) / CGFloat(max(1, stops.count - 1)) }
+            context.clip(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+            if inverted {
+                context.setFillColor(CGColor(gray: 0, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+                context.setAlpha(opacity)
+            }
+            if let field {
+                context.translateBy(x: 0, y: 1)
+                context.scaleBy(x: 1, y: -1)
+                context.interpolationQuality = .high
+                context.draw(field, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            } else if let gradient = CGGradient(colorsSpace: space, colors: stops as CFArray, locations: places) {
+                context.drawLinearGradient(gradient, start: CGPoint(x: 0.5, y: 0).applying(turn), end: CGPoint(x: 0.5, y: 1).applying(turn),
+                                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
+            context.restoreGState()
         }
-        let stops = tones.count == 1 ? [tones[0], tones[0]] : tones
-        let places = stops.indices.map { CGFloat($0) / CGFloat(max(1, stops.count - 1)) }
-        context.clip(to: CGRect(x: 0, y: 0, width: 1, height: 1))
-        if white {
-            context.setFillColor(CGColor(gray: 0, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
-            context.setAlpha(opacity)
-        }
-        if let field {
-            context.translateBy(x: 0, y: 1)
-            context.scaleBy(x: 1, y: -1)
-            context.interpolationQuality = .high
-            context.draw(field, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        } else if let gradient = CGGradient(colorsSpace: space, colors: stops as CFArray, locations: places) {
-            context.drawLinearGradient(gradient, start: CGPoint.zero.applying(turn), end: CGPoint(x: 0, y: 1).applying(turn),
-                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        }
-        context.restoreGState()
+        paint(colors, field, inverted: white)
 
         // The whole drawing at the pattern's intensity (where paths cross it is not darker).
         let brightness = Self.brightness(colors)
@@ -424,7 +427,7 @@ extension TGPattern {
         if !white {
             context.setAlpha(opacity)
             // The editor asks for a full-contrast neutral mask once, then recolors it locally.
-            if brightness > 0.01 && !(colors == [0xffffff] && opacity == 1) { context.setBlendMode(.softLight) }
+            if patternColors.isEmpty && brightness > 0.01 && !(colors == [0xffffff] && opacity == 1) { context.setBlendMode(.softLight) }
         }
         context.beginTransparencyLayer(auxiliaryInfo: nil)
         if white {
@@ -454,6 +457,11 @@ extension TGPattern {
                 context.strokePath()
                 context.restoreGState()
             }
+        }
+        if !patternColors.isEmpty {
+            // Complete the alpha mask before painting. Overlapping paths must not darken twice.
+            context.setBlendMode(.sourceIn)
+            paint(patternColors, patternField, inverted: false)
         }
         context.endTransparencyLayer()
     }
@@ -568,14 +576,32 @@ private struct TGWallpaperGallery: View {
     /// 5.1: nil until chosen: it opens on the theme's own (the light ones showed first in a dark theme, then a
     /// tap later the grid changed under the finger).
     @State private var chosenDark: Bool?
-    private var dark: Bool { chosenDark ?? (theme.dark && hasDark) }
+    @State private var filter = 0
+    @State private var search = ""
+    private var hasLight: Bool { records.contains { !$0.dark } }
+    private var dark: Bool { chosenDark ?? (!hasLight || (theme.dark && hasDark)) }
 
-    private var shown: [TGGalleryWallpaper] { records.filter { $0.dark == dark } }
+    private var shown: [TGGalleryWallpaper] {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return records.filter { record in
+            record.dark == dark && (filter == 0 || filter == (record.pattern ? 1 : record.hasFile ? 2 : 3))
+                && (term.isEmpty || record.name.localizedStandardContains(term))
+        }
+    }
     private var hasDark: Bool { records.contains(where: \.dark) }
 
     private var grid: some View {
         ScrollView {
-            if hasDark {
+            TextField(store.t("Buscar"), text: $search)
+                .textFieldStyle(.roundedBorder).padding(.horizontal, 16)
+            Picker(store.t("Background"), selection: $filter) {
+                Text(store.panelText("All")).tag(0)
+                Text(store.t("Pattern")).tag(1)
+                Text(store.t("Image")).tag(2)
+                Text(store.t("Color")).tag(3)
+            }
+            .pickerStyle(.segmented).padding(.horizontal, 16)
+            if hasDark && hasLight {
                 Picker("", selection: Binding(get: { dark }, set: { chosenDark = $0 })) {
                     Text(store.t("Light")).tag(false)
                     Text(store.t("Dark")).tag(true)
@@ -584,6 +610,7 @@ private struct TGWallpaperGallery: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
             }
+            if shown.isEmpty { Text(store.t("No backgrounds available")).foregroundStyle(theme.secondary) }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
                 ForEach(shown) { record in
                     Button { wallpapers.then { wallpapers.pick(chat, record) } } label: {
@@ -635,7 +662,13 @@ struct TGGalleryTile: View {
     @State private var picture: UIImage?
     /// 5.1: where each background's picture is, once the core has said: a tile scrolled back into view asked the core
     /// again, downloaded the picture again and decoded it at full size on the main thread (the grid stuttered).
-    @MainActor private static var places: [String: URL] = [:]
+    private struct Key: Hashable {
+        let owner: String?
+        let record: TGGalleryWallpaper
+    }
+    private var key: Key { Key(owner: wallpapers.store.account, record: record) }
+    @State private var loadedKey: Key?
+    @MainActor private static var places: [Key: URL] = [:]
     private static let side: CGFloat = 180
 
     private var fill: some View {
@@ -654,7 +687,7 @@ struct TGGalleryTile: View {
         Color.clear
             .aspectRatio(9.0 / 16.0, contentMode: .fit)
             .overlay {
-                if let shown = picture ?? Self.places[record.id].flatMap({ TGPictureCache.cached($0, side: Self.side) }) {
+                if let shown = (loadedKey == key ? picture : nil) ?? Self.places[key].flatMap({ TGPictureCache.cached($0, side: Self.side) }) {
                     Image(uiImage: shown).resizable().scaledToFill()
                 } else {
                     fill
@@ -663,17 +696,21 @@ struct TGGalleryTile: View {
             .clipShape(shape)
             .overlay(shape.stroke(theme.text.opacity(0.12), lineWidth: 1))
             .contentShape(shape)
-            .task(id: record.id) {
-                guard picture == nil else { return }
+            .task(id: key) {
+                let key = self.key
+                guard loadedKey != key || picture == nil else { return }
+                if Self.places.count > 768 { Self.places.removeAll(keepingCapacity: true) }
                 let url: URL
-                if let known = Self.places[record.id] {
+                if let known = Self.places[key] {
                     url = known
                 } else {
                     guard let found = await wallpapers.preview(record) else { return }
-                    Self.places[record.id] = found
+                    guard !Task.isCancelled else { return }
+                    Self.places[key] = found
                     url = found
                 }
                 if let image = await TGPictureCache.load(url, side: Self.side, scale: scale), !Task.isCancelled {
+                    loadedKey = key
                     picture = image
                 }
             }
@@ -764,37 +801,81 @@ private struct TGWallpaperEditorSheet: View {
         .accessibilityLabel(store.t("Preview"))
     }
 
-    /// One colour, changed with the system's picker; «+» adds one (four at most) and «−» takes the last away;
-    /// «Restablecer» gives the background's own colours back.
-    private func colors(_ editor: TGWallpaperEditor) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-        HStack(spacing: 12) {
-            ForEach(Array(editor.colors.enumerated()), id: \.offset) { index, value in
-                ColorPicker(store.t("Color") + " \(index + 1)", selection: Binding(get: { tgHexColor(value) }, set: { color in
-                    let hex = tgHex(color)
-                    wallpapers.change { if index < $0.colors.count { $0.colors[index] = hex } }
-                }), supportsOpacity: false)
-                .labelsHidden()
-                .accessibilityLabel(store.t("Color") + " \(index + 1)")
+    @State private var selection: Int?
+    @State private var silhouetteSelection: Int?
+    @State private var valid = true
+    @State private var silhouetteValid = true
+
+    private func colors(_ editor: TGWallpaperEditor, silhouettes: Bool = false) -> some View {
+        let field: WritableKeyPath<TGWallpaperEditor, [String]> = silhouettes ? \.patternColors : \.colors
+        let stops = editor[keyPath: field]
+        let index = silhouettes ? $silhouetteSelection : $selection
+        let okay = silhouettes ? $silhouetteValid : $valid
+        return VStack(alignment: .leading, spacing: 10) {
+            TGFlow(spacing: 8) {
+                ForEach(Array(stops.enumerated()), id: \.offset) { i, value in
+                    Button {
+                        index.wrappedValue = i == index.wrappedValue ? nil : i
+                        okay.wrappedValue = true
+                    } label: {
+                        Circle().fill(tgHexColor(value)).frame(width: 31, height: 31)
+                            .padding(3).overlay(Circle().stroke(index.wrappedValue == i ? theme.strong : theme.line, lineWidth: 2))
+                    }.buttonStyle(.plain)
+                    .accessibilityLabel(store.t("Color") + " \(i + 1) " + value)
+                }
+                if stops.count < 4 {
+                    button("+") {
+                        wallpapers.change { $0[keyPath: field].append(["#79a9ba", "#f79a78", "#83caa2", "#9658d7"][stops.count]) }
+                        index.wrappedValue = stops.count
+                    }.accessibilityLabel(store.t("Add"))
+                }
+                if stops.count > 1 {
+                    button("−") {
+                        index.wrappedValue = nil
+                        okay.wrappedValue = true
+                        wallpapers.change { if $0[keyPath: field].count > 1 { $0[keyPath: field].removeLast() } }
+                    }.accessibilityLabel(store.t("Remove"))
+                }
             }
-            if editor.colors.count < 4 {
-                button("+") { wallpapers.change { $0.colors.append("#79a9ba") } }
-                    .accessibilityLabel("+")
+            if let i = index.wrappedValue, stops.indices.contains(i) {
+                TGThemeColorField(store: store, hex: Binding(get: { stops[i] }, set: { value in
+                    wallpapers.change { if $0[keyPath: field].indices.contains(i) { $0[keyPath: field][i] = value } }
+                }), valid: okay).id(i)
             }
-            if editor.colors.count > 1 {
-                button("−") { wallpapers.change { $0.colors.removeLast() } }
-                    .accessibilityLabel("−")
+            if !silhouettes && !editor.ownColorsShown {
+                Button(store.t("Restablecer")) {
+                    selection = nil
+                    valid = true
+                    wallpapers.change { $0.colors = $0.ownColors }
+                }.buttonStyle(.plain).foregroundStyle(theme.controlStrong)
             }
-            Spacer(minLength: 0)
         }
-        if !editor.ownColorsShown {
-            if modern {
-                Button(store.t("Restablecer")) { wallpapers.change { $0.colors = $0.ownColors } }
-                    .font(theme.font(.body)).foregroundStyle(theme.controlStrong).buttonStyle(.plain)
-            } else {
-                TGButton(store.t("Restablecer")) { wallpapers.change { $0.colors = $0.ownColors } }
-            }
+    }
+
+    @ViewBuilder
+    private func patternSettings(_ editor: TGWallpaperEditor) -> some View {
+        let independent = !editor.patternColors.isEmpty
+        if !independent {
+            TGComposeToggle(label: store.t("Colored silhouettes"),
+                            isOn: Binding(get: { editor.intensity < 0 }, set: { on in
+                                wallpapers.change { $0.intensity = (on ? -1 : 1) * (editor.intensity == 0 ? 50 : abs(editor.intensity)) }
+                            }), modern: modern)
         }
+        TGComposeToggle(label: store.panelText("Independent silhouette colors"), isOn: Binding(get: { independent }, set: { on in
+            silhouetteSelection = nil
+            silhouetteValid = true
+            wallpapers.change {
+                $0.patternColors = on ? ["#4480ee", "#b864ec"] : []
+                if on { $0.intensity = max(1, abs($0.intensity)) }
+            }
+        }), modern: modern)
+        if independent {
+            colors(editor, silhouettes: true)
+            Text(store.panelText("Only on this device")).font(.footnote).foregroundStyle(theme.secondary)
+        }
+        slider(store.t("Intensity"), shown: "\(editor.intensity)%", value: editor.intensity,
+               range: (independent ? 0 : -100)...100, step: modern ? 1 : 5) { value in
+            wallpapers.change { $0.intensity = value }
         }
     }
 
@@ -860,18 +941,14 @@ private struct TGWallpaperEditorSheet: View {
                             wallpapers.change { $0.rotation = value }
                         }
                     }
-                    if editor.pattern {
-                        TGComposeToggle(label: store.t("Colored silhouettes"),
-                                        isOn: Binding(get: { editor.intensity < 0 }, set: { on in
-                                            wallpapers.change { $0.intensity = (on ? -1 : 1) * (editor.intensity == 0 ? 50 : abs(editor.intensity)) }
-                                        }), modern: modern)
-                        slider(store.t("Intensity"), shown: "\(editor.intensity)", value: editor.intensity, range: -100...100, step: 10) { value in
-                            wallpapers.change { $0.intensity = value }
-                        }
-                    }
+                    if editor.pattern { patternSettings(editor) }
                     TGComposeToggle(label: store.t("Motion"), isOn: Binding(get: { editor.motion }, set: { on in wallpapers.change { $0.motion = on } }),
                                     modern: false)
                     if editor.blurs {
+                        slider(store.panelText("Dim image"), shown: "\(editor.dimming)%", value: editor.dimming,
+                               range: 0...100, step: modern ? 1 : 5) { value in
+                            wallpapers.change { $0.dimming = value }
+                        }
                         TGComposeToggle(label: store.t("Blur"), isOn: Binding(get: { editor.blur }, set: { on in wallpapers.change { $0.blur = on } }),
                                         modern: false)
                     }
@@ -891,7 +968,7 @@ private struct TGWallpaperEditorSheet: View {
             HStack(spacing: theme.emLength(0.4)) {
                 Spacer(minLength: 0)
                 if editor.busy { TGSpinner(color: theme.strong) }
-                TGButton(store.t("Apply"), primary: true, action: apply).disabled(editor.busy)
+                TGButton(store.t("Apply"), primary: true, action: apply).disabled(editor.busy || !valid || !silhouetteValid)
                 TGButton(store.t("Cancelar")) { wallpapers.closeEditor() }.disabled(editor.busy)
                 Spacer(minLength: 0)
             }
@@ -920,18 +997,14 @@ private struct TGWallpaperEditorSheet: View {
                     .listRowBackground(theme.text.opacity(0.06))
                 }
                 Section {
-                    if editor.pattern {
-                        TGComposeToggle(label: store.t("Colored silhouettes"),
-                                        isOn: Binding(get: { editor.intensity < 0 }, set: { on in
-                                            wallpapers.change { $0.intensity = (on ? -1 : 1) * (editor.intensity == 0 ? 50 : abs(editor.intensity)) }
-                                        }), modern: modern)
-                        slider(store.t("Intensity"), shown: "\(editor.intensity)", value: editor.intensity, range: -100...100, step: 10) { value in
-                            wallpapers.change { $0.intensity = value }
-                        }
-                    }
+                    if editor.pattern { patternSettings(editor) }
                     TGComposeToggle(label: store.t("Motion"), isOn: Binding(get: { editor.motion }, set: { on in wallpapers.change { $0.motion = on } }),
                                     modern: true)
                     if editor.blurs {
+                        slider(store.panelText("Dim image"), shown: "\(editor.dimming)%", value: editor.dimming,
+                               range: 0...100, step: modern ? 1 : 5) { value in
+                            wallpapers.change { $0.dimming = value }
+                        }
                         TGComposeToggle(label: store.t("Blur"), isOn: Binding(get: { editor.blur }, set: { on in wallpapers.change { $0.blur = on } }),
                                         modern: true)
                     }
@@ -968,7 +1041,7 @@ private struct TGWallpaperEditorSheet: View {
                     if editor.busy {
                         ProgressView().tint(theme.strong)
                     } else {
-                        Button(store.t("Apply"), action: apply).bold().foregroundStyle(theme.controlStrong)
+                        Button(store.t("Apply"), action: apply).bold().foregroundStyle(theme.controlStrong).disabled(!valid || !silhouetteValid)
                     }
                 }
             }

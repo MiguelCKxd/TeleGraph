@@ -207,7 +207,25 @@ fun main(args: Array<String>): Unit = runBlocking {
     report.put("filter", ids(store.chats.state.value.rows()))
     val global = chats { it.global != null }
     report.put("global", JSONObject().put("chats", global.global!!.chats.size).put("messages", global.global!!.messages.size))
+    store.chats.search("de")
+    store.chats.filterSearch(org.tgas.nativeui.TGGlobalFilters(scope = "users"))
+    val firstPageSearch = chats { it.global?.filters?.scope == "users" }.global!!
+    check(firstPageSearch.next.isNotEmpty() && firstPageSearch.messages.size == 10)
+    store.chats.nextSearchPage()
+    store.chats.nextSearchPage()
+    val secondPageSearch = chats { !it.searching && it.global?.next != firstPageSearch.next }.global!!
+    check(secondPageSearch.messages.size == 20 && secondPageSearch.messages.take(10) == firstPageSearch.messages)
+    check(secondPageSearch.messages.distinctBy { it.peer to it.id }.size == 20)
+    check(secondPageSearch.next == "expired")
+    store.chats.nextSearchPage()
+    val restarted = chats { !it.searching }
+    check(restarted.searchError == null && restarted.global == firstPageSearch)
+    store.chats.filterSearch(org.tgas.nativeui.TGGlobalFilters(kind = "gifs", archived = true))
     store.chats.search("")
+    val onlyArchived = chats { !it.searching && it.global?.filters?.archived == true }.global!!
+    check(onlyArchived.messages.isEmpty() && onlyArchived.filters.kind == "gifs")
+    store.chats.clearSearch()
+    check(store.chats.state.value.global == null && !store.chats.state.value.filters.active)
     store.chats.markRead(list.chats[1])
     report.put("read", chats { s -> s.chats.first { it.id == 201L }.unread == 0 }.chats.first { it.id == 201L }.hasUnread)
     store.chats.archive(list.chats.first { it.id == 205L }, true)
@@ -478,6 +496,16 @@ suspend fun forums(store: TGStore, report: JSONObject, forum: org.tgas.nativeui.
     report.put("topic_open", JSONObject().put("first", inGeneral.messages.size).put("start", inGeneral.reachedStart)
         .put("all", olderTopic.messages.size).put("only", olderTopic.messages.all { it.topicId == general.id })
         .put("write", inGeneral.canWrite))
+    val topicOwner = requireNotNull(inGeneral.account)
+    fun pollCount(owner: String, topic: Long, count: Int) =
+        store.conversation.applyReactionRead(forum.id, owner, topic, count, count == 0, emptyList(), polls = true)
+    pollCount(topicOwner, general.id, 3)
+    pollCount("wrong-owner", general.id, 0)
+    pollCount(topicOwner, avisos.id, 0)
+    check(store.conversation.state.value.topic?.pollVotes == 3)
+    check(store.conversation.state.value.topic?.reactions == inGeneral.topic?.reactions)
+    pollCount(topicOwner, general.id, 0)
+    check(store.conversation.state.value.topic?.pollVotes == 0)
     store.conversation.edited("Hola tema")
     val topicSent = store.conversation.submit()
     val arrived = talk { s -> s.messages.any { it.body == "Hola tema" } && s.pending.isEmpty() }.messages.last { it.body == "Hola tema" }
@@ -490,6 +518,35 @@ suspend fun forums(store: TGStore, report: JSONObject, forum: org.tgas.nativeui.
         .put("pinned", inAvisos.pinned.first().body.startsWith("Avisos:")).put("only", inAvisos.messages.all { it.topicId == avisos.id }))
     store.conversation.open(forum.id, general)
     report.put("topic_draft", talk { !it.loading && it.topic?.id == general.id && it.composerText.isNotEmpty() }.composerText)
+    // A second client saves, clears and edits a forum draft. A delayed update must never cross topics,
+    // windows or accounts, or replace local keystrokes that have yet to be committed to state.
+    fun remoteTopicDraft(topic: Long, text: String, owner: String? = store.state.value.account, unsupported: Boolean = false) {
+        val data = JSONObject().put("peer", forum.id).put("thread_root", topic).put("account", owner)
+            .put("record", JSONObject().put("text", text).put("unsupported", unsupported))
+        val event = org.tgas.nativeui.TGEvent("draft", data, store.state.value.account)
+        store.conversation.receive(event)
+        store.forums.receiveDraft(event)
+    }
+    remoteTopicDraft(avisos.id, "Otro tema")
+    remoteTopicDraft(general.id, "Otra cuenta", "wrong-owner")
+    check(store.conversation.state.value.composerText == "Borrador del tema")
+    remoteTopicDraft(general.id, "Desde otro dispositivo")
+    check(store.conversation.state.value.composerText == "Desde otro dispositivo")
+    remoteTopicDraft(general.id, "")
+    check(store.conversation.state.value.composerText.isEmpty())
+    store.conversation.edited("Escritura local")
+    remoteTopicDraft(general.id, "", unsupported = true)
+    check(store.conversation.state.value.draftUnsupported)
+    check(store.forums.state.value.topics!!.first { it.id == general.id }.hasDraft)
+    check(store.conversation.state.value.composerText == "Escritura local")
+    remoteTopicDraft(general.id, "")
+    check(!store.conversation.state.value.draftUnsupported)
+    check(!store.forums.state.value.topics!!.first { it.id == general.id }.hasDraft)
+    check(org.tgas.nativeui.TGForumTopic.from(JSONObject().put("id", 1).put("has_draft", true))!!.hasDraft)
+    check(general.withDraft(JSONObject().put("reply", 13)).hasDraft)
+    check(general.withDraft(JSONObject().put("files", JSONArray().put("file"))).hasDraft)
+    remoteTopicDraft(general.id, "Cambios tardíos")
+    check(store.conversation.state.value.composerText == "Escritura local")
     store.conversation.edited("")
     store.conversation.open(forum.id, firstPage.topics!!.first { it.title == "Solo lectura" })
     report.put("topic_closed", talk { !it.loading && it.topic?.title == "Solo lectura" }.canWrite)
@@ -2000,6 +2057,15 @@ suspend fun floatingWindows(store: TGStore, forum: org.tgas.nativeui.TGChat, rep
     val topic = topics.first { it.canSend }
     windows.topic(forum.id, topic)
     windows.edit(forum.id, "mensaje en un tema")
+    fun windowProtection(value: Boolean) {
+        val data = JSONObject().put("peer", forum.id).put("thread_root", topic.id).put("account", owner)
+            .put("record", JSONObject().put("text", "").put("unsupported", value))
+        windows.receive(org.tgas.nativeui.TGEvent("draft", data, owner))
+        val after = windows.state.value.items.first { it.peer == forum.id }
+        check(after.draftUnsupported == value && after.draft.text == "mensaje en un tema")
+    }
+    windowProtection(true)
+    windowProtection(false)
     windows.send(forum.id)
     withTimeout(8000) { windows.state.first { state -> state.items.any { it.peer == forum.id &&
         it.messages.any { message -> message.body == "mensaje en un tema" && message.topicId == topic.id } } } }
@@ -2680,6 +2746,11 @@ private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
             ad_seen = asyncio.Event()
 
             async def delay_close(name, params):
+                if name == 'global_page' and params.get('query') == 'de' and params.get('scope') == 'users':
+                    if params.get('offset') == 'expired':
+                        raise ValueError('Invalid search cursor.')
+                    if params.get('offset') == '10':
+                        return {**await call(name, params), 'next': 'expired'}
                 if name == 'test_ad_seen':
                     return await asyncio.wait_for(ad_seen.wait(), 10)
                 if name == 'chats' and core.stage == 'loading':
@@ -2769,7 +2840,7 @@ private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
         self.assertEqual(report['list']['palette'], [900 % 7, 201 % 7, 1000000301 % 7, 202 % 7])
         self.assertEqual(report['folder'], [201, 900, 202, 203, 205, 206])  # the folder's own pin first
         self.assertEqual(report['filter'], [201])
-        self.assertEqual(report['global'], {'chats': 1, 'messages': 1})  # «mañana»
+        self.assertEqual(report['global'], {'chats': 1, 'messages': 7})  # every matching «mañana»
         self.assertFalse(report['read'])
         self.assertEqual(report['archived'][0], 205)
         self.assertEqual(report['moved'], [-1001000000301, 900, 201])
@@ -3231,7 +3302,8 @@ private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
         # Phase 3o: «Cuenta» (Siri only on iOS), «Telegram Premium» and the search, which finds their options
         tabs = report['account_tabs']
         account = ['a:edit_account', 'm:first', 'm:last', 'm:username', 'm:about', 'c:', 'c:', 'a:account_add', 'a:delete_account',
-                   'a:devices', 'a:qr_code', 'a:scan_qr', 's:ask_account_startup', 'k:biometric', 'k:delay', 'a:lock_now',
+                   'a:devices', 'a:privacy_panel', 'a:ttl', 'a:business_panel', 'a:telegram_tools',
+                   'a:qr_code', 'a:scan_qr', 's:ask_account_startup', 'k:biometric', 'k:delay', 'a:lock_now',
                    'a:lock_change', 'a:lock_disable']
         account += ['pv:' + key for key in ('Phone number', 'Last seen and online', 'Profile photo', 'Bio', 'Birthday',
                                               'Forwarded messages', 'Calls', 'Peer-to-peer calls', 'Groups and channels',

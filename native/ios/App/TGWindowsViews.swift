@@ -191,6 +191,24 @@ private struct TGWindowPanel: View {
     }
 }
 
+/// Only the visible mention, never the entire window, observes focus changes.
+@available(iOS 17.0, *)
+private struct TGWindowMentionReceipt: View {
+    let acknowledge: @MainActor () async -> Void
+    @State private var active = false
+
+    var body: some View {
+        Color.clear.allowsHitTesting(false)
+            .tgOnScenePhase(initial: true) { active = $0 == .active }
+            .task(id: active) {
+                guard active else { return }
+                do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+                guard !Task.isCancelled else { return }
+                await acknowledge()
+            }
+    }
+}
+
 @available(iOS 17.0, *)
 private struct TGWindowConversation: View {
     @ObservedObject var model: TGWindowChat
@@ -205,6 +223,12 @@ private struct TGWindowConversation: View {
         return baseTheme.conversation(wallpapers.look.palette(model.id, dark: baseTheme.dark))
     }
     @State private var bottomVisible = true
+    @State private var cloud: TGCloudEntry?
+    @State private var selected: TGMessage?
+    @State private var target: TGMessage?
+    @State private var visibleMention: Int64?
+    @State private var reading = false
+    @State private var confirmMentions = false
     private var store: TGStore { model.store }
 
     var body: some View {
@@ -221,7 +245,12 @@ private struct TGWindowConversation: View {
                     LazyVStack(alignment: .leading) {
                         ForEach(topics) { topic in
                             Button { Task { await model.choose(topic) } } label: {
-                                Label(topic.title, systemImage: topic.closed ? "lock" : "number")
+                                HStack {
+                                    Label(topic.title, systemImage: topic.closed ? "lock" : "number")
+                                    if topic.mentions > 0 {
+                                        Text("@\(topic.mentions)").accessibilityLabel(store.t("Mentions") + " " + String(topic.mentions))
+                                    }
+                                }
                             }.disabled(model.loading)
                         }
                         if model.moreTopics != nil {
@@ -260,6 +289,73 @@ private struct TGWindowConversation: View {
                 composer
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: model.topic?.id) { target = nil; selected = nil; visibleMention = nil; cloud = nil }
+        .sheet(item: $cloud, onDismiss: { selected = target; target = nil }) { entry in
+            TGCloudPanel(store: store, entry: entry, peer: model.id, topic: model.topic?.id,
+                         args: entry == .calendar ? ["compact": true] : [:]) { destination in
+                guard model.context, destination["peer"]?.int == model.id,
+                      destination["topic_id"]?.int == model.topic?.id else { return }
+                target = TGMessage(destination["message"])
+                visibleMention = nil
+            }.environment(\.tgTheme, theme)
+        }
+        .sheet(item: $selected) { msg in
+            NavigationStack {
+                ScrollView {
+                    message(msg).padding()
+                        .background {
+                            if visibleMention == msg.id {
+                                TGWindowMentionReceipt {
+                                    guard model.context, selected?.id == msg.id else { return }
+                                    _ = await model.readMention("seen", exposed: msg.id)
+                                    if visibleMention == msg.id { visibleMention = nil }
+                                }
+                            }
+                        }
+                }
+                .toolbar { Button(store.t("Cerrar")) { selected = nil } }
+                .navigationTitle(model.topic?.title ?? model.chat.name)
+                .navigationBarTitleDisplayMode(.inline)
+            }.environment(\.tgTheme, theme)
+        }
+    }
+
+    @ViewBuilder private var tools: some View {
+        let chat = model.chat
+        if model.context, chat.kind != "secret" {
+            Menu {
+                ForEach(TGCloudEntry.tools(for: chat).filter { $0 != .tools }) { item in
+                    Button { cloud = item } label: { Label(store.t(item.title), systemImage: item.icon) }
+                }
+            } label: {
+                Image(systemName: "plus.circle").frame(minWidth: 32, minHeight: 40)
+            }
+            .accessibilityLabel(store.t("Telegram tools"))
+            if model.mentionCount > 0 {
+                Button {
+                    guard !reading else { return }
+                    reading = true
+                    Task {
+                        defer { reading = false }
+                        guard let message = await model.readMention("next") else { return }
+                        visibleMention = message.canSeeMention ? message.id : nil
+                        selected = message
+                    }
+                } label: { Text("@\(model.mentionCount)").lineLimit(1).minimumScaleFactor(0.75) }
+                .contextMenu { Button(store.t("Mark all mentions as read")) { confirmMentions = true } }
+                .disabled(reading || model.loading)
+                .accessibilityLabel(store.t("Next mention"))
+                .accessibilityValue(String(model.mentionCount))
+                .accessibilityAction(named: Text(store.t("Mark all mentions as read"))) { confirmMentions = true }
+                .alert(store.t("Mark all mentions as read"), isPresented: $confirmMentions) {
+                    Button(store.t("Mark all mentions as read")) {
+                        reading = true
+                        Task { _ = await model.readMention("all"); reading = false }
+                    }
+                    Button(store.t("Cancelar"), role: .cancel) {}
+                }
+            }
+        }
     }
 
     private func message(_ msg: TGMessage) -> some View {
@@ -326,6 +422,7 @@ private struct TGWindowConversation: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 3) {
+            if model.unsupportedDraft { TGDraftNotice(store: store) }
             if model.account == store.account && model.chat.kind == "bot" {
                 TGMiniAppMenu(store: store, chat: model.chat)
             }
@@ -339,12 +436,19 @@ private struct TGWindowConversation: View {
                 }.font(.caption)
             }
             if !model.files.isEmpty { Text(model.files.map(\.name).joined(separator: " · ")).font(.caption).lineLimit(2) }
+            if model.quality != "original", !model.files.isEmpty, model.files.allSatisfy(\.captionMedia) {
+                Toggle(store.panelText("Caption above media"), isOn: $model.captionAbove)
+            }
             if model.files.contains(where: \.isPhoto) {
                 Picker(store.t("Photo quality"), selection: Binding(get: { model.quality }, set: model.quality)) {
                     ForEach(TGAttachment.qualities, id: \.0) { id, label in Text(store.t(label)).tag(id) }
                 }
             }
+            if model.context, model.canWrite {
+                TGCloudComposer(store: store, chat: model.chat, text: model.text)
+            }
             HStack {
+                tools
                 TextField(store.t("Escribe un mensaje"), text: Binding(get: { model.text }, set: model.edit), axis: .vertical)
                     .lineLimit(1...4).textFieldStyle(.roundedBorder)
                     .disabled(!model.canWrite)

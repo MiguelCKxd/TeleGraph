@@ -37,6 +37,8 @@ public struct TGWallpaperOptions: Hashable, Sendable {
     public var intensity: Int?
     public var motion: Bool?
     public var blur: Bool?
+    public var dimming: Int?
+    public var patternColors: [String] = []
 
     init() {}
 
@@ -47,6 +49,8 @@ public struct TGWallpaperOptions: Hashable, Sendable {
         intensity = value["intensity"]?.int.map { Int($0) }
         motion = value["motion"]?.bool
         blur = value["blur"]?.bool
+        dimming = value["dimming"]?.int.map { min(100, max(0, Int($0))) }
+        patternColors = value["pattern_colors"]?.array?.prefix(4).compactMap(\.string).filter(tgColor) ?? []
     }
 }
 
@@ -86,6 +90,7 @@ public struct TGGalleryWallpaper: Identifiable, Hashable, Sendable {
     public var pattern = false
     public var motion = false
     public var blur = false
+    public var dimming = 0
     public var intensity: Int?
     public var rotation: Int?
     /// 4.1: made for dark mode (Telegram's own dark ones and those of its themes' night versions).
@@ -102,6 +107,7 @@ public struct TGGalleryWallpaper: Identifiable, Hashable, Sendable {
             record.pattern = item["pattern"]?.bool ?? false
             record.motion = item["motion"]?.bool ?? false
             record.blur = item["blur"]?.bool ?? false
+            record.dimming = min(100, max(0, Int(item["dimming"]?.int ?? (record.pattern ? nil : item["intensity"]?.int) ?? 0)))
             record.intensity = item["intensity"]?.int.map { Int($0) }
             record.rotation = item["rotation"]?.int.map { Int($0) }
             record.dark = item["dark"]?.bool ?? false
@@ -114,9 +120,10 @@ public struct TGGalleryWallpaper: Identifiable, Hashable, Sendable {
 public struct TGChatPalette: Hashable, Sendable {
     let id: String
     var accent, outbox, incoming: String
-    var outgoing, colors: [String]
+    var outgoing, colors, incomingColors, accentColors: [String]
     var animated, motion: Bool
-    var pattern: String
+    var pattern, photo: String
+    var blur: Bool
     var intensity, rotation: Int
     var file: String?
 
@@ -129,13 +136,19 @@ public struct TGChatPalette: Hashable, Sendable {
         accent = tint
         outbox = color("outbox") ?? tint
         incoming = color("incoming") ?? "#ffffff"
+        incomingColors = list("incoming_colors")
+        accentColors = list("accent_colors")
+        if let first = incomingColors.first { incoming = first }
+        if let first = accentColors.first { accent = first }
         outgoing = list("outgoing")
         if outgoing.isEmpty { outgoing = [tint] }
         colors = list("colors")
         animated = value["animated"]?.bool ?? false
         motion = value["motion"]?.bool ?? false
         pattern = value["pattern"]?.string ?? ""
-        intensity = Int(value["intensity"]?.int ?? 50)
+        blur = value["blur"]?.bool ?? false
+        photo = value["photo"]?.string ?? ""
+        intensity = min(100, max(photo.isEmpty ? -100 : 0, Int(value["intensity"]?.int ?? (photo.isEmpty ? 50 : 0))))
         rotation = Int(value["rotation"]?.int ?? 0)
         file = value["file"]?.string.flatMap { tgWallpaperFile($0) ? $0 : nil }
     }
@@ -228,12 +241,14 @@ public struct TGWallpaperEditor: Hashable, Sendable {
     public var key: String?
     public var record: TGGalleryWallpaper?
     public var colors = [tgDefaultWallpaper]
+    public var patternColors = [String]()
     /// 0 to 315, in steps of 45.
     public var rotation = 0
     /// -100 to 100: how much the pattern shows (colors inside the silhouettes under 0).
     public var intensity = 50
     public var motion = false
     public var blur = false
+    public var dimming = 0
     public var sync = ""
     /// The preview's file (/chat-wallpaper with preview), once the core drew it.
     public var preview: String?
@@ -245,7 +260,7 @@ public struct TGWallpaperEditor: Hashable, Sendable {
     public var editableColors: Bool { source == "fill" || record?.pattern == true || !(record?.colors.isEmpty ?? true) }
     public var pattern: Bool { record?.pattern == true }
     /// Blur is for pictures: not for a fill nor a pattern.
-    public var blurs: Bool { !(source == "fill" || pattern) }
+    public var blurs: Bool { source == "image" || (record?.hasFile == true && !pattern) }
     /// Phase 3p: what «Restablecer» gives back: the Telegram background's colours, or the app's green.
     public var ownColors: [String] {
         let own = Array((record?.colors ?? []).prefix(4))
@@ -274,7 +289,13 @@ public struct TGWallpaperEditor: Hashable, Sendable {
             object["colors"] = .array(colors.map(JSONValue.string))
             object["rotation"] = .number(Double(rotation))
         }
-        if pattern { object["intensity"] = .number(Double(intensity)) }
+        if blurs { object["dimming"] = .number(Double(dimming)) }
+        if pattern {
+            object["intensity"] = .number(Double(intensity))
+            if !patternColors.isEmpty {
+                object["pattern_colors"] = .array(patternColors.map(JSONValue.string))
+            }
+        }
         return .object(object)
     }
 
@@ -297,6 +318,8 @@ public struct TGWallpaperEditor: Hashable, Sendable {
         editor.colors = colors.isEmpty ? [tgDefaultWallpaper] : colors
         editor.rotation = (((options.rotation ?? record?.rotation ?? 0) / 45 * 45) % 360 + 360) % 360
         editor.intensity = min(100, max(-100, options.intensity ?? record?.intensity ?? 50))
+        editor.dimming = options.dimming ?? record?.dimming ?? 0
+        editor.patternColors = options.patternColors
         editor.motion = options.motion ?? record?.motion ?? false
         editor.blur = options.blur ?? record?.blur ?? false
         if let sync = current?.sync, editor.syncChoices.contains(sync) { editor.sync = sync }
@@ -331,6 +354,8 @@ public struct TGPattern: @unchecked Sendable {
     /// White in the neutral SVG is the negative intensity marker.
     public let white: Bool
     let field: CGImage?
+    let patternColors: [UInt32]
+    let patternField: CGImage?
     public let opacity: CGFloat
     public let shapes: [TGPatternShape]
 
@@ -390,7 +415,8 @@ public struct TGPattern: @unchecked Sendable {
         parser.delegate = reader
         guard parser.parse(), let box = reader.viewBox, !reader.shapes.isEmpty else { return nil }
         return TGPattern(viewBox: box, colors: reader.colors.isEmpty ? [0xd6e2d1] : reader.colors, rotation: reader.rotation,
-                         white: reader.white, field: colorField(reader.colors), opacity: reader.opacity, shapes: reader.shapes)
+                         white: reader.white && reader.patternColors.isEmpty, field: colorField(reader.colors),
+                         patternColors: reader.patternColors, patternField: colorField(reader.patternColors), opacity: reader.opacity, shapes: reader.shapes)
     }
 
     /// The numbers of an SVG list («1,2 3», «-.5-.5»); nil when something else is in it.
@@ -652,6 +678,8 @@ struct TGPathScanner {
 private final class TGPatternReader: NSObject, XMLParserDelegate {
     var viewBox: CGRect?
     var colors: [UInt32] = []
+    var patternColors: [UInt32] = []
+    private var readingBackground = false
     var rotation: CGFloat = 0
     var white = false
     var opacity: CGFloat = 0.5
@@ -668,20 +696,25 @@ private final class TGPatternReader: NSObject, XMLParserDelegate {
         var matrix = parent?.matrix ?? .identity
         switch (parent?.name, name) {
         case (nil, "svg"):
+            patternColors = attributes["data-pattern-colors"]?.split(separator: ",").prefix(4).compactMap { part in
+                tgColor(String(part)) ? UInt32(part.dropFirst(), radix: 16) : nil
+            } ?? []
             if let box = attributes["viewBox"].flatMap(TGPattern.numbers), box.count == 4, box[2] > 0, box[3] > 0 {
                 viewBox = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
             }
         case ("defs", "linearGradient"):
+            readingBackground = colors.isEmpty
+            guard readingBackground else { break }
             let turn = attributes["gradientTransform"] ?? ""
             if let found = turn.range(of: "rotate\\(\\s*[-+0-9.eE]+", options: .regularExpression),
                let value = Double(turn[found].dropFirst("rotate(".count).trimmingCharacters(in: .whitespaces)) {
                 rotation = CGFloat(value)
             }
-        case ("linearGradient", "stop"):
+        case ("linearGradient", "stop") where readingBackground && colors.count < 4:
             if let color = attributes["stop-color"], tgColor(color), let value = UInt32(color.dropFirst(), radix: 16) {
                 colors.append(value)
             }
-        case ("svg", "g") where !groupFound:
+        case ("svg", "g") where !groupFound, ("mask", "g") where !groupFound && !patternColors.isEmpty:
             // The drawing: black or white, at the pattern's intensity.
             groupFound = true
             white = attributes["fill"] == "white"
@@ -981,7 +1014,7 @@ public final class TGWallpapers: ObservableObject {
         guard let owner = account, current(owner) else { throw CancellationError() }
         let records = TGGalleryWallpaper.list(try await api.wallpaperGallery(account: .string(owner)))
         guard current(owner) else { throw CancellationError() }
-        return records.filter(\.pattern)
+        return records.filter(\.hasFile)
     }
 
     func setTheme(_ chat: TGChat, id: String, dark: Bool, name: String = "", settings: JSONValue? = nil) async throws {

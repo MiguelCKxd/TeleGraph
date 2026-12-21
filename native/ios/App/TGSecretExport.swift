@@ -552,7 +552,7 @@ extension TGRoute {
     /// The chat a screen of the stack is about (its profile, its topic or a post's comments too).
     var peer: Int64? {
         switch self {
-        case .chat(let chat), .profile(let chat), .topic(let chat, _), .comments(let chat, _): chat.id
+        case .chat(let chat), .profile(let chat, _), .topic(let chat, _), .comments(let chat, _): chat.id
         case .archive, .contacts, .settings, .devices, .stories, .news, .calls: nil
         }
     }

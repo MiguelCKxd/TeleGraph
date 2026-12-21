@@ -81,7 +81,15 @@ async def perform(core, request, protected_data_available):
         ids = ids & selected if ids else selected
         if not ids:
             return []
+    # SiriKit supplies searchTerms, not a Telegram-specific mention flag.
+    # Filter only rows in the authorized conversation or notification set.
+    # Do not broaden an arbitrary free-text query into a cross-chat search.
+    from tg_ascii.i18n import tr
     terms = [term.casefold() for term in request.get('terms', [])]
+    markers = {'mentions', 'menciones', tr('Mentions').casefold(), '@'}
+    mentions = bool(requested or ids) and any(t in markers for t in terms)
+    if mentions:
+        terms = [term for term in terms if term not in markers]
     records = []
     async for dialog in backend.client.iter_dialogs(limit=100):
         check()
@@ -89,7 +97,8 @@ async def perform(core, request, protected_data_available):
             continue
         if ids and not any(peer == dialog.id for peer, _ in ids):
             continue
-        if request.get('unread') and not dialog.unread_count:
+        if (request.get('unread') and not dialog.unread_count
+                and not (mentions and getattr(dialog.dialog, 'unread_mentions_count', 0))):
             continue
         if from_notification:
             policy = await backend.notification_policy(dialog.id, platform='iOS')
@@ -101,17 +110,38 @@ async def perform(core, request, protected_data_available):
             check()
             if raw is None:
                 continue
-            if request.get('unread') and raw.id <= dialog.dialog.read_inbox_max_id:
+            # Apply the same protection to all Siri routes (including exact
+            # notification IDs), not only the mentions shortcut. Check the
+            # source and sender again before exposing a preview in the car.
+            origins = (raw, getattr(raw, 'chat', None), getattr(raw, 'sender', None),
+                       getattr(peers[dialog.id], 'entity', None), peers[dialog.id])
+            if (any(getattr(item, 'noforwards', False) or getattr(item, 'protected', False) for item in origins)
+                    or getattr(raw, 'ttl_period', None) or getattr(raw, 'expires_at', None)
+                    or getattr(getattr(raw, 'media', None), 'ttl_seconds', None)):
+                continue
+            if mentions:
+                if not getattr(raw, 'mentioned', False) or (request.get('unread') and not getattr(raw, 'media_unread', False)):
+                    continue
+            elif request.get('unread') and raw.id <= dialog.dialog.read_inbox_max_id:
                 if ids:
                     continue
                 break
-            if raw.out or not raw.raw_text or (ids and (dialog.id, raw.id) not in ids):
+            if raw.out or (ids and (dialog.id, raw.id) not in ids):
                 continue
-            if any(term not in raw.raw_text.casefold() for term in terms):
+            restrict = getattr(core, 'restriction', None)
+            if restrict and restrict(raw, getattr(raw, 'chat', None), getattr(peers[dialog.id], 'entity', None)) is not None:
+                continue
+            text = raw.raw_text
+            if not text:
+                from .shared_poll import shared_poll
+                text = shared_poll(raw)
+            if not text or any(term not in text.casefold() for term in terms):
                 continue
             message = backend.message(raw)
+            if getattr(raw, 'mentioned', False) and getattr(raw, 'media_unread', False):
+                text = tr('Mention') + ' · ' + text
             records.append({'id': identifier(account, dialog.id, raw.id), 'chat': identifier(account, dialog.id),
-                            'name': message.sender or dialog.name, 'text': raw.raw_text, 'date': raw.date.timestamp(),
+                            'name': message.sender or dialog.name, 'text': text, 'date': raw.date.timestamp(),
                             'sender': identifier(account, raw.sender_id or dialog.id)})
             if len(records) == 20:
                 return records if not from_notification or preview_allowed() else []

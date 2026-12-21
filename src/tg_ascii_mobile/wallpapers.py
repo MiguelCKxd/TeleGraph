@@ -40,7 +40,23 @@ def wallpaper_options(options, original=None):
         settings.rotation = None
     if 'intensity' in options:
         settings.intensity = max(-100, min(100, int(options['intensity'])))
+    if 'dimming' in options and 'intensity' not in options:
+        settings.intensity = max(0, min(100, int(options['dimming'])))
+    extra = options.get('pattern_colors')
+    if extra:
+        if not isinstance(extra,list) or len(extra)>4 or not all(isinstance(v,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',v) for v in extra):
+            raise ValueError('Invalid pattern colors')
+        # A local drawing hint. The Telegram TL serializer writes only its declared fields.
+        settings._pattern_colors = tuple(int(v[1:],16) for v in extra)
     return settings
+
+
+def cloud_identity(record,settings):
+    return hashlib.sha256(f"531/{record.id}/{getattr(getattr(record,'document',None),'id','')}/".encode()+bytes(settings)).hexdigest()
+
+
+def image_dimming(settings):
+    return max(0,min(100,int(getattr(settings,'intensity',0) or 0)))
 
 
 def telegram_wallpaper_link(wallpaper, settings):
@@ -97,6 +113,10 @@ def web_pattern(source, target, settings):
     svg = ET.Element('svg', xmlns='http://www.w3.org/2000/svg', viewBox=viewbox, preserveAspectRatio='xMidYMid slice')
     defs = ET.SubElement(svg, 'defs')
     colors = [getattr(settings, field) for field in COLOR_FIELDS if getattr(settings, field, None) is not None] or [0xd6e2d1]
+    colors = [value & 0xffffff for value in colors]
+    extra = getattr(settings,'_pattern_colors',())
+    if extra:
+        svg.set('data-pattern-colors',','.join(f'#{value:06x}' for value in extra))
     gradient = ET.SubElement(defs, 'linearGradient', id='gradient', x2='0', y2='1',
                              gradientTransform=f'rotate({settings.rotation or 0} .5 .5)')
     for index, color in enumerate(colors):
@@ -117,13 +137,13 @@ def web_pattern(source, target, settings):
         return ET.SubElement(svg, 'image', width='100%', height='100%', preserveAspectRatio='none',
                              href='data:image/png;base64,' + base64.b64encode(pixels.getvalue()).decode('ascii'))
 
-    if intensity < 0:
+    if intensity < 0 and not extra:
         ET.SubElement(svg, 'rect', width='100%', height='100%', fill='black')
     else:
         paint_gradient()
     ink = 'white' if intensity < 0 else 'black'
     group = ET.SubElement(svg, 'g', fill=ink, opacity=str(abs(intensity) / 100))
-    if intensity >= 0:
+    if intensity >= 0 and not extra:
         # Keep the native sign marker (fill=white means negative) independent of the web ink.
         filters = 'filter:invert(1);' if light <= .30 else ''
         blend = 'mix-blend-mode:soft-light' if light > .01 and not (colors == [0xffffff] and intensity == 100) else ''
@@ -172,7 +192,23 @@ def web_pattern(source, target, settings):
     geometry(source_svg, group)
     if not group.findall('.//path'):
         raise ValueError('Unsupported pattern geometry')
-    if intensity < 0:
+    if extra:
+        mask = ET.SubElement(defs,'mask',id='silhouette',style='mask-type:alpha')
+        svg.remove(group)
+        mask.append(group)
+        foreground = ET.SubElement(svg,'g',mask='url(#silhouette)')
+        colors = extra
+        if len(extra)<3:
+            custom = ET.SubElement(defs,'linearGradient',id='pigment',x2='0',y2='1',
+                                   gradientTransform=f'rotate({settings.rotation or 0} .5 .5)')
+            for index,value in enumerate(extra):
+                ET.SubElement(custom,'stop',offset=str(index),attrib={'stop-color':f'#{value:06x}'})
+            ET.SubElement(foreground,'rect',width='100%',height='100%',fill='url(#pigment)')
+        else:
+            layer=paint_gradient()
+            svg.remove(layer)
+            foreground.append(layer)
+    elif intensity < 0:
         # Multiply the gradient by the opaque black field with the white silhouettes above it.
         paint_gradient().set('style', 'mix-blend-mode:multiply')
     ET.ElementTree(svg).write(target, encoding='utf-8')
@@ -204,7 +240,15 @@ def gallery_preview(record, source, destination, size=GALLERY_PREVIEW):
                 mask = ImageOps.invert(drawing.convert('L'))
             intensity = getattr(settings, 'intensity', None)
             intensity = 50 if intensity is None else max(-100, min(100, intensity))
-            image = compose(image, mask, colors, intensity)
+            extra = getattr(settings,'_pattern_colors',())
+            if extra:
+                layer = wallpaper_options({'colors':[f'#{color:06x}' for color in extra], 'rotation':settings.rotation or 0})
+                ink = gradient(extra).resize(size,Image.Resampling.BICUBIC) if len(extra)>2 else fill_image(layer,size)
+                image = Image.composite(ink,image,mask.point(lambda x:round(x*abs(intensity)/100)))
+            else:
+                image = compose(image, mask, colors, intensity)
+    if source and not getattr(record,'pattern',False) and image_dimming(settings):
+        image = image.point(lambda x:round(x*(100-image_dimming(settings))/100))
     image.save(destination, format='JPEG', quality=85)
     return Path(destination)
 
@@ -241,22 +285,55 @@ class ChatWallpapers(ChatThemes):
         self.check_active_account(account)
         from telethon import functions, types
         backend = self.backend
-        result = await backend.client(functions.account.GetWallPapersRequest(0))
+        from tg_ascii.sticker_search import cached
+        result = await cached(backend,('wallpaper-gallery',getattr(backend,'_theme_version',0)),
+                              lambda:backend.client(functions.account.GetWallPapersRequest(0)),ttl=120)
         self.check_active_account(account)
         records = [(str(item.id), item, bool(getattr(item, 'dark', False))) for item in result.wallpapers]
         # 4.1: the dark backgrounds too, as Telegram's chat themes give them for night and tinted mode.
         for index, item in enumerate(await self._dark_wallpapers(backend, [item for _, item, _ in records])):
             records.append((f'{item.id}-d{index}', item, True))
         self.check_active_account(account)
+        self.check_backend_context(account,backend)
+        names = {}
+        # Older installations used -dN as a saved key. Preserve these aliases
+        # and use stable per-look ids for the additional day & library entries.
+        from telethon import errors
+        async def library():
+            return await backend.client(functions.account.GetThemesRequest(self._theme_format(),0))
+        try:
+            fmt = self._theme_format()
+            saved = await cached(backend,('mobile-themes',fmt,getattr(backend,'_theme_version',0)),library,ttl=300)
+            themes = list(getattr(saved,'themes',None) or [])
+        except (errors.RPCError, ConnectionError, OSError, ValueError, TypeError, AttributeError):
+            themes = []
+        self.check_backend_context(account,backend)
+        themes += list(getattr(backend,'_wallpaper_chat_themes',()))
+        seen = {(self._wallpaper_look(item),dark):key for key,item,dark in records}
+        for theme in themes:
+            for variant in getattr(theme,'settings',None) or []:
+                item = getattr(variant,'wallpaper',None)
+                if not isinstance(item,(types.WallPaper,types.WallPaperNoFile)):
+                    continue
+                dark = isinstance(variant.base_theme,(types.BaseThemeNight,types.BaseThemeTinted))
+                look = (self._wallpaper_look(item),dark)
+                key = seen.get(look)
+                if not key:
+                    key = f'{item.id}-v'+hashlib.sha256(repr(look).encode()).hexdigest()[:16]
+                    records.append((key,item,dark))
+                    seen[look]=key
+                if getattr(theme,'title',None):
+                    names.setdefault(key,theme.title)
         self._wallpaper_catalog = (backend, {key: item for key, item, _ in records})
-        return [dict(id=key, name=getattr(item, 'slug', '') or str(item.id),
-                     colors=[f'#{getattr(item.settings, field):06x}' for field in COLOR_FIELDS
+        return [dict(id=key, name=names.get(key) or getattr(item, 'slug', '') or str(item.id),
+                     colors=[f'#{getattr(item.settings, field) & 0xffffff:06x}' for field in COLOR_FIELDS
                              if getattr(getattr(item, 'settings', None), field, None) is not None],
                      has_file=isinstance(item, types.WallPaper), pattern=bool(getattr(item, 'pattern', False)),
                      motion=bool(getattr(getattr(item, 'settings', None), 'motion', False)),
                      blur=bool(getattr(getattr(item, 'settings', None), 'blur', False)),
                      intensity=getattr(getattr(item, 'settings', None), 'intensity', None),
                      rotation=getattr(getattr(item, 'settings', None), 'rotation', None),
+                     dimming=image_dimming(getattr(item,'settings',None)) if not getattr(item,'pattern',False) else 0,
                      dark=dark)
                 for key, item, dark in records]
 
@@ -264,14 +341,17 @@ class ChatWallpapers(ChatThemes):
     def _wallpaper_look(item):
         settings = getattr(item, 'settings', None)
         return (getattr(item, 'id', None),
-                tuple(getattr(settings, field, None) for field in COLOR_FIELDS + ('intensity', 'rotation')))
+                tuple(getattr(settings, field, None) for field in COLOR_FIELDS + ('intensity', 'rotation','blur','motion')))
 
     async def _dark_wallpapers(self, backend, known):
         """4.1: the backgrounds of the night and tinted versions of Telegram's chat themes, each once and none
         already listed; nothing when Telegram does not give them."""
         from telethon import errors, functions, types
         try:
-            result = await backend.client(functions.account.GetChatThemesRequest(0))
+            from tg_ascii.sticker_search import cached
+            result = await cached(backend,('wallpaper-theme-list',getattr(backend,'_theme_version',0)),
+                                  lambda:backend.client(functions.account.GetChatThemesRequest(0)),ttl=300)
+            backend._wallpaper_chat_themes = tuple(getattr(result,'themes',None) or ())
         except (errors.RPCError, ConnectionError, OSError, ValueError, TypeError):
             return []
         seen = {self._wallpaper_look(item) for item in known}
@@ -297,7 +377,7 @@ class ChatWallpapers(ChatThemes):
         record = catalog.get(str(id)) if owner is backend else None
         if record is None:
             raise ValueError('Reopen the wallpaper gallery')
-        identity = hashlib.sha256(b'52/' + repr(self._wallpaper_look(record)).encode()).hexdigest()[:32]
+        identity = hashlib.sha256(b'531/' + repr(self._wallpaper_look(record)).encode()).hexdigest()[:32]
         folder = self.wallpaper_dir(account) / 'gallery'
         folder.mkdir(mode=0o700, exist_ok=True)
         name = identity + '.jpg'
@@ -340,7 +420,22 @@ class ChatWallpapers(ChatThemes):
         elif source and getattr(record, 'pattern', False):
             await asyncio.to_thread(gallery_preview, record, source, target, (900, 1200))
         else:
-            await asyncio.to_thread(render_wallpaper, record, source, target)
+            if source and image_dimming(settings):
+                def shade():
+                    from PIL import Image,ImageOps,ImageFilter
+                    with Image.open(source) as picture:
+                        if picture.width*picture.height>30_000_000:
+                            raise ValueError('Wallpaper is too large')
+                        resized=ImageOps.fit(ImageOps.exif_transpose(picture).convert('RGB'),(900,1200))
+                        if settings.blur:
+                            resized=resized.filter(ImageFilter.BoxBlur(24))
+                        shade_factor = (100-image_dimming(settings))/100
+                        resized.point(lambda x:round(x*shade_factor)).save(target,format='JPEG',quality=90)
+                await asyncio.to_thread(shade)
+            elif not source and getattr(settings,'third_background_color',None) is not None:
+                await asyncio.to_thread(gallery_preview,record,None,target,(900,1200))
+            else:
+                await asyncio.to_thread(render_wallpaper, record, source, target)
         return target
 
     async def api_follow_chat_wallpapers(self, account, enabled):
@@ -379,13 +474,18 @@ class ChatWallpapers(ChatThemes):
             await self._receive_theme(account, backend, str(peer), full, before)
         wallpaper = getattr(full, 'wallpaper', None)
         if follow and wallpaper:
+            current = self.chat_wallpapers(account).get(str(peer),{})
+            if (current.get('options',{}).get('pattern_colors') and current.get('cloud_identity') ==
+                    cloud_identity(wallpaper,wallpaper_options({},getattr(wallpaper,'settings',None)))
+                    and self.chat_wallpaper_file(account,current.get('file'))):
+                return dict(file=current['file'],motion=bool(current.get('motion')))
             return await self._remote_background(account, backend, wallpaper)
 
     async def _remote_background(self, account, backend, wallpaper):
         settings = wallpaper_options({}, getattr(wallpaper, 'settings', None))
         # Telegram refreshes a document's file_reference even if the artwork is unchanged.
         doc = getattr(wallpaper, 'document', None)
-        identity = hashlib.sha256(f"52/{wallpaper.id}/{getattr(doc, 'id', '')}/".encode() + bytes(settings)).hexdigest()[:32]
+        identity = hashlib.sha256(f"531/{wallpaper.id}/{getattr(doc, 'id', '')}/".encode() + bytes(settings)).hexdigest()[:32]
         folder = self.wallpaper_dir(account)
         vector = getattr(getattr(wallpaper, 'document', None), 'mime_type', '') == 'application/x-tgwallpattern'
         name = identity + ('.svg' if vector else '.jpg')
@@ -505,6 +605,8 @@ class ChatWallpapers(ChatThemes):
                 target_file.replace(folder / target_file.name)
                 records[target] = dict(file=target_file.name, motion=bool(settings.motion), sync=sync, source=source,
                                        options=options or {}, catalog_id=str(catalog_id) if source == 'gallery' else None)
+                if sync and (options or {}).get('pattern_colors'):
+                    records[target]['cloud_identity'] = cloud_identity(record,settings)
                 if target == 'all' and (source != 'image' or sync):
                     link = telegram_wallpaper_link(record, settings)
                     if link:

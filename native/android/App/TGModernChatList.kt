@@ -202,7 +202,7 @@ sealed interface TGModernRoute {
     data object Archive : TGModernRoute
     /** A profile; [fromChat] when that chat's own screen opened it (no «Abrir chat» then). */
     data class Profile(val chat: TGChat, val fromChat: Boolean = false) : TGModernRoute
-    data class Shared(val chat: TGChat, val kind: String) : TGModernRoute
+    data class Shared(val chat: TGChat, val kind: String, val tabs: List<Pair<String, String>>) : TGModernRoute
     /** Phase 3m: the members of a group or channel, with what the account may do there. */
     data class Members(val chat: TGChat, val info: TGCommunityInfo) : TGModernRoute
     data object Contacts : TGModernRoute
@@ -339,7 +339,7 @@ fun TGModernHome(store: TGStore, state: TGState) {
         open(TGModernRoute.Chat(opening.chat))
     }
     BackHandler(enabled = searching && layers.isEmpty()) {
-        store.chats.search("")
+        store.chats.clearSearch()
         searching = false
     }
     // The system's back gesture drags the top screen with the finger (Android 14+ shows it live).
@@ -374,7 +374,7 @@ fun TGModernHome(store: TGStore, state: TGState) {
                 is TGModernRoute.Profile -> TGModernProfileScreen(store, chats, route.chat, open, close, route.fromChat)
                 is TGModernRoute.Shared -> CompositionLocalProvider(
                     LocalTGGalleryNavigation provides { target -> open(target.modernRoute) },
-                ) { TGModernSharedScreen(store, route.chat, route.kind, close) }
+                ) { TGModernSharedScreen(store, route.chat, route.kind, route.tabs, close) }
                 is TGModernRoute.Members -> TGModernMembersScreen(store, chats, route.chat, route.info, open, close)
                 TGModernRoute.Archive -> {
                     var archiveSearch by remember { mutableStateOf(false) }
@@ -521,6 +521,9 @@ fun TGModernHome(store: TGStore, state: TGState) {
     TGExportHost(store, modern = true)
     TGWallpaperHost(store, modern = true)
     TGNotificationsHost(store, modern = true)
+    TGTelegramPanelHost(store, modern = true) { chat, topic, profile ->
+        open(when { profile -> TGModernRoute.Profile(chat); topic != null -> TGModernRoute.Topic(chat, topic); else -> TGModernRoute.Chat(chat) })
+    }
     TGCallSheets(store, modern = true) { open(TGModernRoute.Profile(it)) }
     val secrets by store.secrets.state.collectAsState()
     LaunchedEffect(secrets.endings) {
@@ -620,8 +623,17 @@ fun TGModernChatListScreen(
     } else null
     val pinnedHeader = tgPinnedHeader(theme, chats, position(chats.folder),
         !archive && !searching && theme.presentation.pinnedBackground, !selection.active)
+    val searchFocus = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     fun openResult(route: TGModernRoute) {
-        if (route is TGModernRoute.Chat) store.chats.rememberSearch(query, section)
+        if (route is TGModernRoute.Chat) {
+            store.chats.rememberSearch(query, section)
+            // Measure a result in the chat's own viewport, without the search keyboard covering the message.
+            if (searching) {
+                searchFocus.clearFocus()
+                keyboard?.hide()
+            }
+        }
         open(route)
     }
     // Phase 3j: «Clear history», «Leave» or «Delete chat» asked for in a chat's sheet.
@@ -651,11 +663,15 @@ fun TGModernChatListScreen(
     if (paged) TGSyncFolderPager(store, chats.folder, ids, pager)
     val header: @Composable () -> Unit = {
         TGModernListBar(store, state, archive, searching, query, changeQuery, { store.chats.rememberSearch(query, section) }, close,
-            onSearching = { value -> onSearching(value); if (!value) { store.chats.rememberSearch(query, section); changeQuery("") } },
+            onSearching = { value -> onSearching(value); if (!value) {
+                store.chats.rememberSearch(query, section)
+                if (archive) changeQuery("") else store.chats.clearSearch()
+            } },
             open = open, compose = compose, controls = controls, selection = selection)
         chats.account?.let { account ->
             TGSelectionBar(store, selection, { chats.rows(archive) }, account, modern = true)
-            if (searching && query.isEmpty()) TGRecentChatSearch(store, account, section, modern = true, search = changeQuery,
+            if (searching && !archive) TGGlobalFilterBar(store, chats, modern = true)
+            if (searching && query.isEmpty() && (archive || !chats.filters.active)) TGRecentChatSearch(store, account, section, modern = true, search = changeQuery,
                 modifier = Modifier.padding(horizontal = 16.dp)) { openResult(TGModernRoute.Chat(it)) }
         }
         if (paged) {
@@ -709,8 +725,9 @@ fun TGModernChatListScreen(
         SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
             val island = subcompose("header") {
                 val effect = if (theme.presentation.telegramBlur) {
-                    Modifier.fillMaxWidth().clipToBounds().tgGlassBlur(backdrop, theme.background)
-                        .background(Brush.verticalGradient(listOf(theme.background.copy(alpha = 0.9f), theme.background.copy(alpha = 0.55f))))
+                    Modifier.fillMaxWidth().clipToBounds()
+                        .tgHeaderBlur(backdrop, if (pinnedHeader) theme.pinnedColor else theme.background)
+                        .padding(bottom = 14.dp)
                 } else Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth()
                     .tgGlass(theme, RoundedCornerShape(26.dp), backdrop)
                 Column(effect) { header() }
@@ -967,7 +984,7 @@ private fun TGModernChatRows(
     var refreshing by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf<Long?>(null) }
     var offset by remember { mutableFloatStateOf(0f) }
-    val searching = chats.query.isNotBlank()
+    val searching = chats.query.isNotBlank() || chats.filters.active
     val pinned = rows.indexOfFirst { !it.pinned }.let { if (it < 0) rows.size else it }
     val from = dragging?.let { peer -> rows.indexOfFirst { it.id == peer } } ?: -1
     val steps = if (from < 0) 0 else (offset / rowPx).roundToInt().coerceIn(-from, max(0, pinned - 1 - from))
@@ -976,12 +993,15 @@ private fun TGModernChatRows(
     val latestPinned by rememberUpdatedState(pinned)
     // The list keeps its place by key: when the first rows change order (a pin carried down, a new
     // message on top) it would follow the old first row down. At the top, the top stays in view.
-    val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
+    val atTop by remember(list) { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
     // 5.1.1 (2): the archive row counts as the first row, so showing it again from the menu at the top brings it
     // into view instead of opening above the first chat.
     val archiveItem = !archive && chats.folder == null && chats.archiveSummary.shown && theme.presentation.archiveRow && !searching &&
         !selection.active
-    val first = remember { TGModernFirstRow() }
+    val first = remember(list) { TGModernFirstRow() }
+    // The archive summary may arrive a frame after the chats. Place rows at their new
+    // positions together instead of springing through the newly inserted archive row.
+    val insertingArchive = archiveItem && first.id != Long.MIN_VALUE
     val firstId = if (archiveItem) Long.MIN_VALUE else shown.firstOrNull()?.id
     if (firstId != first.id) {
         if (atTop && first.id != null) list.requestScrollToItem(0)
@@ -1004,12 +1024,13 @@ private fun TGModernChatRows(
                 // 5.1: a search with no chat of the list said «No hay chats.» over Telegram's own results; it says
                 // nothing when those follow, and «Sin resultados.» for a single letter. Loading shows its spinner.
                 val query = if (archive) chats.archiveQuery else chats.query
-                if (rows.isEmpty() && (archive || query.trim().length < 2)) item("empty") {
+                if (rows.isEmpty() && (archive || !chats.filters.accepts(query))) item("empty") {
                     val loading = if (archive) chats.archived == null else !chats.loaded && state.connection != "offline"
                     Box(Modifier.fillMaxWidth().height(140.dp), contentAlignment = Alignment.Center) {
                         if (loading) CircularProgressIndicator(color = theme.muted, strokeWidth = 2.dp, modifier = Modifier.size(22.dp)
                             .semantics { contentDescription = store.t("Cargando...") })
-                        else Text(store.t(if (query.isNotBlank()) "Sin resultados." else "No hay chats."), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.muted))
+                        else Text(store.t(if (!archive && chats.filters.active) "Enter two characters or select a media type."
+                            else if (query.isNotBlank()) "Sin resultados." else "No hay chats."), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.muted))
                     }
                 }
                 // 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is
@@ -1037,7 +1058,7 @@ private fun TGModernChatRows(
                     val latestChat by rememberUpdatedState(chat)
                     Box(
                         (if (carried) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null,
-                            placementSpec = theme.spring()))
+                            placementSpec = if (insertingArchive) null else theme.spring()))
                     ) {
                         TGModernSwipeRow(store, chat, enabled = dragging == null && !selection.active, menu = menu, folders = { selection.foldersFor = listOf(it.id) }, profile = { hero?.mark(it.id); open(TGModernRoute.Profile(it)) }) { perform ->
                             TGModernChatRowView(
@@ -1132,13 +1153,14 @@ private fun TGModernChatRows(
                 if (!archive && !searching) tgFolderUnjoined(store, chats, unjoined, modern = true,
                     join = { peer -> scope.launch { unjoined.join(peer, store) } },
                     open = { peer -> open(TGModernRoute.Chat(peer.chat)) })
-                if (!archive && chats.query.trim().length >= 2) {
+                if (!archive && chats.filters.accepts(chats.query)) {
                     item("global-title") {
                         Text(store.t("Search in Telegram"), style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.muted),
                             modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp))
                     }
                     val found = chats.global
                     when {
+                        chats.searchError != null && found == null -> item("global-failed") { TGGlobalNext(store, chats, modern = true) }
                         found == null -> item("global-wait") {
                             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = theme.muted, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
@@ -1153,13 +1175,17 @@ private fun TGModernChatRows(
                                 TGModernChatRowView(store, chat, typing = false, compact = true,
                                     modifier = Modifier.clickable { if (selection.active) selection.toggle(chat.id) else open(TGModernRoute.Chat(chat)) })
                             }
-                            items(found.messages.size, key = { "m-$it" }, contentType = { "found" }) { index ->
-                                val item = found.messages[index]
+                            items(found.messages, key = { "m-${it.peer}-${it.id}" }, contentType = { "found" }) { item ->
                                 val chat = TGChat(id = item.peer, name = item.name, preview = item.text, date = item.date, previewEmoji = item.emoji)
-                                TGModernChatRowView(store, chat, typing = false, modifier = Modifier.clickable { if (selection.active) selection.toggle(chat.id) else open(TGModernRoute.Chat(chat)) })
+                                TGModernChatRowView(store, chat, typing = false, modifier = Modifier.clickable {
+                                    if (selection.active) selection.toggle(chat.id)
+                                    else tgOpenGlobalMessage(store, chats, item) { open(it.modernRoute) }
+                                })
                             }
                         }
                     }
+                    if (found != null && (found.next.isNotBlank() || chats.searchError != null))
+                        item("global-cursor/${found.next}") { TGGlobalNext(store, chats, modern = true) }
                 }
                 item("room") { Spacer(Modifier.height(96.dp)) }  // the floating button never hides the last row
             }
@@ -1366,6 +1392,14 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                 Spacer(Modifier.size(6.dp))
                 if (showMainApp) TGMainAppShortcut(store, chat, modern = true)
                 // 5.1: unread reactions and @-mentions before the counter, as in Telegram.
+                if (look.listBadges && chat.pollVotes > 0) {
+                    Box(Modifier.size(badge).clip(CircleShape).background(theme.modernBadge)
+                        .clearAndSetSemantics { contentDescription = store.t("Unread poll votes") + " · " + chat.pollVotes },
+                        contentAlignment = Alignment.Center) {
+                        Icon(TGModernIcons.Poll, null, tint = theme.background, modifier = Modifier.size(14.dp * k))
+                    }
+                    Spacer(Modifier.size(4.dp))
+                }
                 if (look.listBadges && chat.reactions > 0) {
                     // The theme's red, with the background's colour on it as every other badge.
                     Box(Modifier.size(badge).clip(CircleShape).background(theme.danger)

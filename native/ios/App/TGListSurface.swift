@@ -98,6 +98,67 @@ extension TGTheme {
     }
 }
 
+/// A mask on a SwiftUI group flattens the material before the moving rows
+/// are available to the blur. Apply a native mask to the effect itself.
+/// The effect is always opaque. Only its mask is graduated.
+@available(iOS 17.0, *)
+private struct TGHeaderBlur: UIViewRepresentable {
+    final class Mask: UIView {
+        override class var layerClass: AnyClass { CAGradientLayer.self }
+    }
+
+    final class Backdrop: UIView {
+        let surface = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        let ramp = Mask()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            if let layer = ramp.layer as? CAGradientLayer {
+                layer.colors = [1.0, 1, 0.94, 0.56, 0].map { UIColor.black.withAlphaComponent($0).cgColor }
+                layer.locations = [0, 0.5, 0.74, 0.88, 1]
+            }
+            addSubview(surface)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard surface.frame != bounds else { return }
+            surface.frame = bounds
+            ramp.frame = surface.bounds
+            surface.mask = ramp
+        }
+    }
+
+    func makeUIView(context: Context) -> Backdrop { Backdrop() }
+    func updateUIView(_ uiView: Backdrop, context: Context) {}
+}
+
+@available(iOS 17.0, *)
+private struct TGHeaderFade<Tint: View>: View {
+    let blur: Bool
+    @ViewBuilder let tint: () -> Tint
+    @Environment(\.accessibilityReduceTransparency) private var reduced
+
+    var body: some View {
+        ZStack {
+            if blur && !reduced { TGHeaderBlur() }
+            tint().mask(LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black.opacity(0.98), location: 0.32),
+                .init(color: .black.opacity(0.83), location: 0.58),
+                .init(color: .black.opacity(0.34), location: 0.8),
+                .init(color: .black.opacity(0.08), location: 0.92),
+                .init(color: .clear, location: 1)
+            ], startPoint: .top, endPoint: .bottom))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Draw behind the navigation buttons, above the wallpaper. No new insets or hit targets.
 @available(iOS 17.0, *)
 struct TGChatTopFade: View {
@@ -106,19 +167,18 @@ struct TGChatTopFade: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let offset = min(140, max(0, proxy.frame(in: .global).minY))
-            let height = max(offset, proxy.safeAreaInsets.top)
-            Rectangle()
-                .fill(reduced ? AnyShapeStyle(theme.bar) : AnyShapeStyle(theme.chatHeaderShade))
-                .frame(height: height + (reduced ? 0 : 16))
-                .offset(y: -offset)
+            let bar = TGListBarBounds(proxy)
+            TGHeaderFade(blur: theme.presentation.telegramBlur) {
+                theme.bar.opacity(reduced ? 1 : theme.presentation.telegramBlur ? 0.64 : 0.92)
+            }
+            .frame(height: bar.height + 16)
+            .offset(y: -bar.offset)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
 
-/// A gradual, non-interactive edge for the rows that move under the top of the list.
 @available(iOS 17.0, *)
 struct TGListFade: View {
     @ObservedObject var edge: TGPinCoverage
@@ -127,22 +187,14 @@ struct TGListFade: View {
     @Environment(\.accessibilityReduceTransparency) private var reduced
 
     var body: some View {
-        ZStack {
-            if theme.presentation.telegramBlur && !reduced {
-                Rectangle().fill(.ultraThinMaterial)
-            }
+        TGHeaderFade(blur: theme.presentation.telegramBlur) {
             if theme.presentation.topGradient || reduced {
                 TGListSurface(edge: edge, base: theme.background, pins: pins)
-                    .opacity(reduced ? 1 : theme.presentation.telegramBlur ? 0.68 : 0.9)
+                    .opacity(reduced ? 1 : theme.presentation.telegramBlur ? 0.72 : 0.92)
             } else if pins {
                 theme.pinnedFill.opacity(0.7 * edge.fraction)
             }
         }
-        .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                     .init(color: .black.opacity(0.82), location: 0.46),
-                                     .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 
@@ -209,6 +261,16 @@ struct TGListTopSurface: View {
     }
 }
 
+/// Avoid stacking UIKit’s dark scroll-edge wash under the custom material.
+/// Keep the same view identity while scrolling and when toggling preferences.
+@available(iOS 17.0, *)
+extension View {
+    @ViewBuilder func tgCustomEdge(_ active: Bool) -> some View {
+        if #available(iOS 26.0, *) { scrollEdgeEffectHidden(active, for: .top) }
+        else { self }
+    }
+}
+
 @available(iOS 17.0, *)
 struct TGListNavigationSurface: ViewModifier {
     let theme: TGTheme
@@ -226,6 +288,7 @@ struct TGListNavigationSurface: ViewModifier {
         content
             .toolbarBackground(theme.glassBars ? AnyShapeStyle(.ultraThinMaterial) : theme.fill(theme.bar), for: .navigationBar)
             .toolbarBackground(visibility, for: .navigationBar)
+            .tgCustomEdge(theme.presentation.topGradient || theme.presentation.telegramBlur)
     }
 }
 

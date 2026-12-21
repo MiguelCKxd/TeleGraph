@@ -544,21 +544,20 @@ struct TGInlineLabel: View {
         let badge = status.flatMap { value in
             value == expired || (value.until ?? .infinity) <= Date().timeIntervalSince1970 ? nil : value
         }
-        let items = emoji + (badge.map { [TGDraftEmoji(id: $0.id, alt: "★", at: text.utf16.count)] } ?? [])
-        if items.isEmpty || store.asciiText {
+        if store.asciiText || (emoji.isEmpty && badge == nil) {
             prefix + Text(text)
-        } else if emoji.isEmpty, let badge {
-            // 5.0.1: a name whose only picture is the status draws it beside the text: inside it, every frame of
-            // the animation laid the whole name out again (a list of such rows, ~24 times a second each).
+        } else if let badge {
+            // Keep the status in its own view even with custom emoji in the name.
+            // Repainting a status frame must not re-layout or tint the name.
             HStack(alignment: .firstTextBaseline, spacing: theme.em * 0.25) {
-                prefix + Text(text)
-                TGStatusBadge(store: store, id: badge.id, account: account)
+                if emoji.isEmpty { prefix + Text(text) }
+                else { label().tgEmojiImages(store, emoji, $pictures, account: account, inText: true, glyphSize: glyphSize) }
+                TGStatusBadge(store: store, id: badge.id, account: account, status: true)
+                    .id(badge.id)
             }
             .task(id: status) { await expire() }
         } else {
-            label(badge)
-                .tgEmojiImages(store, items, $pictures, account: account, inText: true, glyphSize: glyphSize)
-                .task(id: status) { await expire() }
+            label().tgEmojiImages(store, emoji, $pictures, account: account, inText: true, glyphSize: glyphSize)
         }
     }
 
@@ -571,7 +570,7 @@ struct TGInlineLabel: View {
         expired = status
     }
 
-    private func label(_ badge: TGEmojiStatus?) -> Text {
+    private func label() -> Text {
         let source = text as NSString
         var result = prefix
         var start = 0
@@ -586,7 +585,6 @@ struct TGInlineLabel: View {
             start = NSMaxRange(range)
         }
         result = result + Text(source.substring(from: start))
-        if let badge { result = result + Text(" ") + glyph(badge.id, "★") }
         return result
     }
 
@@ -596,12 +594,42 @@ struct TGInlineLabel: View {
     }
 }
 
+/// Cache the Telegram document flag, never a rendered colour. Light/dark
+/// and accent changes are therefore reflected immediately, including animations.
+@available(iOS 17.0, *)
+@MainActor private enum TGStatusTint {
+    static let cache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 384
+        return cache
+    }()
+    static var requests: [String: Task<Bool?, Never>] = [:]
+
+    static func usesAccent(_ client: TGClient, owner: String, id: String) async -> Bool {
+        let key = owner + "|" + id
+        if let value = cache.object(forKey: key as NSString) { return value.boolValue }
+        if let existing = requests[key] { return await existing.value ?? false }
+        let task = Task<Bool?, Never> {
+            let item = try? await client.telegramPanel(account: .string(owner), page: "status_style", peer: 0,
+                                                       args: ["document_id": .string(id)])
+            return item?["tint"]?.bool
+        }
+        requests[key] = task
+        let resolved = await task.value
+        requests[key] = nil
+        if let resolved { cache.setObject(NSNumber(value: resolved), forKey: key as NSString) }
+        return resolved ?? false
+    }
+}
+
 /// 5.0.1: an emoji status on its own: only this picture ticks, the name beside it is laid out once.
 @available(iOS 17.0, *)
 private struct TGStatusBadge: View {
     let store: TGStore
     let id: String
     var account: String?
+    var status = false
+    @State private var tint = false
     @Environment(\.tgTheme) private var theme
     @State private var still: UIImage?
 
@@ -610,7 +638,9 @@ private struct TGStatusBadge: View {
         let client = (account ?? store.account).map { store.client.bound(to: $0) } ?? store.client
         TGStickerFrames(url: store.animationURL(id: id, client: client), size: 64) { frame in
             if let image = frame ?? still {
-                Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
+                Image(uiImage: image).renderingMode(tint ? .template : .original)
+                    .resizable().interpolation(.high).scaledToFit()
+                    .foregroundStyle(theme.accentFill(theme.strong))
             } else {
                 Color.clear
             }
@@ -618,7 +648,12 @@ private struct TGStatusBadge: View {
         .frame(width: side, height: side)
         .alignmentGuide(.firstTextBaseline) { [em = theme.em] in $0[.bottom] - em * 0.18 }
         .accessibilityHidden(true)
-        .task(id: "\(id)|\(account ?? "")") {
+        .task(id: "\(id)|\(account ?? store.account ?? "")") {
+            guard status, let owner = account ?? store.account, !store.locked else { return }
+            let flag = await TGStatusTint.usesAccent(client, owner: owner, id: id)
+            if !Task.isCancelled, !store.locked { tint = flag }
+        }
+        .task(id: "\(id)|\(account ?? store.account ?? "")") {
             still = await TGEmojiArt.image(client.resource("/sticker", ["id": id]), side: side)
         }
     }

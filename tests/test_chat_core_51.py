@@ -380,6 +380,15 @@ class ChatList(IsolatedAsyncioTestCase):
         raw._sender = channel()
         self.assertEqual(message_extras.list_facts(SimpleNamespace(sender=channel())), {'author': 'Python News'})
 
+    def test_statistics_require_server_permission_and_a_statistics_dc(self):
+        from tg_ascii.capability_cache import remember
+        chat = Chat(-1000000000005, 'Group', kind='group', entity=channel(megagroup=True, creator=True))
+        self.assertTrue(self.core.chat_json(chat)['can_admin'])
+        self.assertFalse(self.core.chat_json(chat)['can_view_stats'])
+        for allowed, dc, shown in [(True, None, False), (True, 4, True), (False, 4, False)]:
+            remember(self.core.backend, chat.entity, SimpleNamespace(can_view_stats=allowed, stats_dc=dc))
+            self.assertEqual(self.core.chat_json(chat)['can_view_stats'], shown)
+
     def test_rows_show_the_author_badges_and_marks(self):
         core = self.core
         group = Chat(-1005, 'Club', kind='group', entity=channel(megagroup=True, verified=True))
@@ -402,7 +411,7 @@ class ChatList(IsolatedAsyncioTestCase):
         core.remember_preview(-1005, message(7))
         self.assertEqual(core.chat_json(group)['author'], 'Ana')  # the converted sender's name without facts
 
-    async def test_reading_history_clears_mentions_but_not_unseen_reactions(self):
+    async def test_reading_history_preserves_independent_mention_and_reaction_counts(self):
         core = self.core
         core.chats = [Chat(-1005, 'Club', unread=3, kind='group', entity=channel(megagroup=True))]
         core.dialog_badges()[-1005] = (1, 4)
@@ -416,7 +425,7 @@ class ChatList(IsolatedAsyncioTestCase):
             await core.api_open(-1005, read=False)
             self.assertEqual(core.dialog_badges(), {-1005: (1, 4)})  # a preview reads nothing
             await core.api_read(-1005)
-        self.assertEqual(core.dialog_badges(), {-1005: (0, 4)})
+        self.assertEqual(core.dialog_badges(), {-1005: (1, 4)})
 
     def test_the_archive_summary_follows_the_list(self):
         core = self.core

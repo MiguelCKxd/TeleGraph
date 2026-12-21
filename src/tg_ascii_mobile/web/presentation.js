@@ -224,7 +224,7 @@
       saved: () => {
         const account = state.accountRevision;
         return attempt(() => api('saved_messages'), me => {
-          if (account === state.accountRevision && !state.locked) openChat(me.id, true, {id:me.id, name:t('Saved Messages')});
+          if (account === state.accountRevision && !state.locked) openChat(me.id, true, {id:me.id, self:true, name:t('Saved Messages')});
         });
       },
       archive: () => go('archived', {archived:null, search:''}),

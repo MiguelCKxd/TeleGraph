@@ -735,7 +735,7 @@ def install_ios(app):
         decorate = None
         print('communication presentation:', type(error).__name__)
 
-    async def post(account, peer, title, body, count, sound, *, sender=None, picture=None, conversation='', message_id=None):
+    async def post(account, peer, title, body, count, sound, *, sender=None, picture=None, conversation='', message_id=None, tone_file=None):
         import asyncio
         loop = asyncio.get_running_loop()
         accepted = loop.create_future()
@@ -770,7 +770,8 @@ def install_ios(app):
                         metadata['TeleGraphMessageRoute'] = route
                     content.userInfo = metadata
                 if sound:
-                    content.sound = ObjCClass('UNNotificationSound').defaultSound
+                    sounds = ObjCClass('UNNotificationSound')
+                    content.sound = sounds.soundNamed_(tone_file) if tone_file else sounds.defaultSound
                 if sender and decorate is not None:
                     try:
                         # Shared with the NSE: real sender photo, or presentation-only

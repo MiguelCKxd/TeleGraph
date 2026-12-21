@@ -156,6 +156,10 @@ internal fun TGSettings.accountSections(): List<TGSettingSection> {
         TGSettingRow.Button("a:account_add", t("Añadir cuenta")),
         TGSettingRow.Button("a:delete_account", t("Eliminar mi cuenta de Telegram")),
         TGSettingRow.Link("a:devices", t("Devices"), ""),
+        TGSettingRow.Link("a:privacy_panel", t("Privacy"), ""),
+        TGSettingRow.Link("a:ttl", t("Auto-delete messages"), ""),
+        TGSettingRow.Link("a:business_panel", t("Telegram Business"), ""),
+        TGSettingRow.Link("a:telegram_tools", t("Telegram tools"), ""),
         TGSettingRow.Button("a:qr_code", t("QR code")),
         TGSettingRow.Button("a:scan_qr", t("Scan QR code")),
     )
@@ -281,6 +285,10 @@ internal suspend fun TGSettings.accountAct(key: String) {
             },
         )))
         "a:devices" -> update { it.copy(route = "devices") }
+        "a:privacy_panel" -> shell.openPanel("privacy")
+        "a:ttl" -> shell.openPanel("ttl")
+        "a:business_panel" -> shell.openPanel("business")
+        "a:telegram_tools" -> shell.openPanel("home")
         "a:qr_code" -> shell.qrCode.value = TGQRRequest(null)
         "a:scan_qr" -> {
             val result = call { api.scanQr() as? JSONObject }?.getOrNull() ?: return

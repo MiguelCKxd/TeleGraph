@@ -18,6 +18,9 @@ private struct SharedChat: Decodable {
     }
     let title: String
     let messages: [String]
+    var pending_polls: [Int]? = nil
+    var pending_mentions: [Int]? = nil
+    var media_days: [String?]? = nil
     var appearance: TelevisionLook?
     var export_token: UUID? = nil
 }
@@ -622,6 +625,53 @@ final class Television: UITableViewController {
         }
     }
 
+    /// The phone only shares preview text and row positions. There is no
+    /// Telegram account or operation to acknowledge votes on the television.
+    private func nextSharedPoll(after row: TelevisionRow, in key: String) -> TelevisionRow? {
+        guard selected == key, let chat, chat.news_id == nil, let pending = chat.pending_polls else { return nil }
+        let messages = source.snapshot().itemIdentifiers.filter { if case .message = $0 { return true }; return false }
+        let start = messages.firstIndex(of: row) ?? -1
+        let valid = pending.filter { messages.indices.contains($0) && $0 != start }
+        guard let index = valid.first(where: { $0 > start }) ?? valid.first else { return nil }
+        return messages[index]
+    }
+
+    /// Both lists are indices in this exact snapshot. The remote never
+    /// requests more content, changes a read marker or leaves the shared chat.
+    private func localActions(after row: TelevisionRow, in key: String, generation: UUID) -> [UIMenuElement] {
+        guard selected == key, let chat, chat.news_id == nil else { return [] }
+        let messages = source.snapshot().itemIdentifiers.filter { if case .message = $0 { return true }; return false }
+        let start = messages.firstIndex(of: row) ?? -1
+        var actions: [UIMenuElement] = []
+        func jump(_ index: Int, title: String, symbol: String) -> UIAction {
+            let target = messages[index]
+            return UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
+                guard let self, self.selected == key, self.selectionGeneration == generation,
+                      self.source.indexPath(for: target) != nil else { return }
+                self.focus(on: target)
+            }
+        }
+        let mentions = (chat.pending_mentions ?? []).filter { messages.indices.contains($0) }
+        if let index = mentions.first(where: { $0 > start }) ?? mentions.first {
+            actions.append(jump(index, title: "Siguiente mención · \(mentions.count)", symbol: "at"))
+        }
+        if let dates = chat.media_days, dates.count == messages.count {
+            var days: [String: [Int]] = [:]
+            for (index, date) in dates.enumerated() {
+                if let date, date.count == 10 { days[date, default: []].append(index) }
+            }
+            let items = days.keys.sorted(by: >).compactMap { day -> UIAction? in
+                guard let indices = days[day], let index = indices.first(where: { $0 > start }) ?? indices.first else { return nil }
+                let date = day.split(separator: "-").reversed().joined(separator: "/")
+                return jump(index, title: date + " · " + String(indices.count), symbol: "photo")
+            }
+            if !items.isEmpty {
+                actions.append(UIMenu(title: "Calendario multimedia", image: UIImage(systemName: "calendar"), children: items))
+            }
+        }
+        return actions
+    }
+
     /// 5.1: holding the remote's click on a shared chat offers to take it off the TV without disconnecting the
     /// iPhone, for when others are watching; on a message it opens it whole.
     @available(tvOS 17.0, *)
@@ -646,11 +696,20 @@ final class Television: UITableViewController {
             let generation = selectionGeneration
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 guard let self, self.selected == key, self.selectionGeneration == generation else { return nil }
-                var actions = [UIAction(title: "Leer completo", image: UIImage(systemName: "doc.plaintext")) { [weak self] _ in
+                var actions: [UIMenuElement] = [UIAction(title: "Leer completo", image: UIImage(systemName: "doc.plaintext")) { [weak self] _ in
                     guard let self, self.selected == key, self.selectionGeneration == generation,
                           self.source.indexPath(for: row) != nil else { return }
                     self.read(row)
                 }]
+                actions += self.localActions(after: row, in: key, generation: generation)
+                if self.nextSharedPoll(after: row, in: key) != nil {
+                    actions.append(UIAction(title: "Ir a la siguiente encuesta con votos pendientes",
+                                            image: UIImage(systemName: "chart.bar")) { [weak self] _ in
+                        guard let self, self.selectionGeneration == generation, self.source.indexPath(for: row) != nil,
+                              let target = self.nextSharedPoll(after: row, in: key) else { return }
+                        self.focus(on: target)
+                    })
+                }
                 if let chat = self.chat, chat.news_id == nil, chat.messages.count > 1 {
                     let messages = self.source.snapshot().itemIdentifiers.filter { if case .message = $0 { return true }; return false }
                     for last in [false, true] where row != (last ? messages.last : messages.first) {

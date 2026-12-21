@@ -187,6 +187,7 @@ internal fun TGProfileToolSheets(store: TGStore, tools: TGProfileTools, profile:
     model.playingMusic?.let { song -> TGProfilePlayer(model, song, modern) { model.playingMusic = null } }
     when (tools.sheet) {
         "intro" -> TGIntroEditor(model, profile, modern, close)
+        "hours", "location" -> TGBusinessEditor(model, tools.sheet == "hours", modern, close)
         "note" -> {
             var note by remember { mutableStateOf(profile.note) }
             TGComposeForm(store, store.t("Note (only you can see it)"), store.t("Save"), modern, note.length <= 4096,
@@ -264,7 +265,7 @@ internal val profileActions = linkedMapOf("message" to "Abrir chat", "call" to "
     "add_username" to "Add by username", "membership" to "Unirse / salir", "edit_self" to "Editar mi perfil",
     "profile_design" to "Diseño del perfil", "refresh" to "Actualizar", "manage" to "Ajustes")
 internal val profileSections = linkedMapOf("info" to "Informacion", "photos" to "Photos", "files" to "Files",
-    "audio" to "Audio", "voice" to "Voice messages", "links" to "Links", "gifs" to "GIF", "polls" to "Encuestas",
+    "audio" to "Audio", "voice" to "Voice messages", "links" to "Links", "gifs" to "GIF", "saved" to "Saved", "polls" to "Encuestas",
     "posts" to "Publicaciones", "gifts" to "Regalos", "profile_music" to "Música del perfil",
     "similar" to "Canales similares", "settings" to "Ajustes")
 internal fun JSONObject.strings(key: String) = optJSONArray(key).let { values ->
@@ -280,7 +281,7 @@ internal fun JSONObject.ordered(group: String, possible: Set<String>): List<Stri
 internal fun TGProfile.sections(off: Set<String>): List<Pair<String, String>> {
     val required = mapOf("posts" to "stories", "polls" to "polls", "gifts" to "stars_gifts", "links" to "links")
     return card.ordered("section", profileSections.keys).filter {
-        required[it] !in off && (it != "similar" || kind == "channel") && (it != "profile_music" || kind == "user")
+        required[it] !in off && (it != "saved" || !secret) && (it != "similar" || kind == "channel") && (it != "profile_music" || kind == "user")
     }.map { it to profileSections.getValue(it) }
 }
 
@@ -320,7 +321,11 @@ internal fun TGProfileActions(store: TGStore, model: TGProfileModel, profile: TG
             ProfileButton(store, keyLabels.getValue(id), modern, click = clicks.getValue(id))
         }
         other()
-        if (profile.isSelf && profile.premium) ProfileButton(store, "Business introduction", modern) { tools.sheet = "intro" }
+        if (profile.isSelf && profile.premium) {
+            ProfileButton(store, "Business introduction", modern) { tools.sheet = "intro" }
+            ProfileButton(store, "Business hours", modern) { tools.sheet = "hours" }
+            ProfileButton(store, "Business location", modern) { tools.sheet = "location" }
+        }
         ProfileButton(store, "Apariencia", modern) { tools.sheet = "appearance" }
     }
 }

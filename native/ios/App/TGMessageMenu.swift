@@ -23,7 +23,7 @@ struct TGMessageAction {
         var items: [TGMessageAction] = []
         func add(_ key: String, _ symbol: String, destructive: Bool = false, separate: Bool = false,
                  _ work: @escaping @MainActor () -> Void) {
-            let title = store.t(key).replacingOccurrences(of: "{count}", with: String(ids.count))
+            let title = store.panelText(key).replacingOccurrences(of: "{count}", with: String(ids.count))
             items.append(TGMessageAction(title: title, symbol: symbol, destructive: destructive, separate: separate, run: work))
         }
         let secret = chat.kind == "secret"
@@ -37,7 +37,13 @@ struct TGMessageAction {
                 add("Reply to photo", "photo") { conversation.reply(picture) }
             }
         }
-        if !shown.body.isEmpty {
+        let protected = shown.protected || chat.protected
+        let canQuote = !secret && !message.service && conversation.canReply && conversation.editing == nil &&
+            conversation.attachments.isEmpty && conversation.discussion == nil && !conversation.preview
+        if !shown.body.isEmpty, canQuote {
+            add("Quote selection", "text.quote") { conversation.tool = .selectQuote(shown, chat) }
+        }
+        if !shown.body.isEmpty, !protected {
             add("Copy text", "doc.on.doc") {
                 UIPasteboard.general.string = shown.body
                 store.toast = store.t("Copiado.")
@@ -52,8 +58,37 @@ struct TGMessageAction {
             add("Transcribe audio", "waveform") { Task { await conversation.transcribe(message) } }
         }
         let edited = message.albumItems.first { $0.id == TGAlbumTile.pressed } ?? shown
+        if !secret, edited.isGIF, !protected {
+            add("Saved GIFs", "bookmark") {
+                conversation.tool = .panel(.gif, chat.id, ["message_id": .number(Double(edited.id))])
+            }
+        }
+        if chat.kind == "group", let user = edited.senderID, user > 0, !message.service {
+            add("Member tags", "person.text.rectangle") {
+                conversation.tool = .panel(.tags, chat.id, ["user_id": .number(Double(user))])
+            }
+        }
+        if chat.isSelf, !secret, !edited.service {
+            add("Edit tags", "tag") { conversation.tool = .savedTags(edited, chat.id) }
+        }
         if !secret && edited.editable {
             add("Editar", "pencil") { conversation.startEditing(edited.id) }
+        }
+        if !secret, edited.kind == "audio" || edited.voice, !edited.protected,
+           chat.forwards([edited]), let owner = store.account {
+            let session = store.revision
+            add("Save for notifications", "bell.badge") {
+                Task {
+                    guard store.revision == session, store.account == owner, !store.locked else { return }
+                    do {
+                        _ = try await store.client.bound(to: owner).toneChange(account: .string(owner), action: .string("save"),
+                            peer: .number(Double(chat.id)), messageId: .number(Double(edited.id)))
+                        if store.revision == session, store.account == owner { store.toast = store.t("Saved.") }
+                    } catch {
+                        if store.revision == session, store.account == owner { store.toast = store.failureText(error) }
+                    }
+                }
+            }
         }
         if !secret, edited.kind == "audio", !edited.voice, !edited.protected,
            chat.forwards([edited]), let owner = store.account {
@@ -69,11 +104,11 @@ struct TGMessageAction {
                 }
             }
         }
-        if let request = TGStickerRequest(store: store, chat: chat, message: message) {
+        if !protected, let request = TGStickerRequest(store: store, chat: chat, message: message) {
             add("Create sticker", "sticker") { sticker(request) }
         }
         // An album's pictures are opened, saved and shared one by one, from the viewer.
-        if message.kind != nil && !message.service && message.poll == nil && !album {
+        if !protected && message.kind != nil && !message.service && message.poll == nil && !album {
             for (label, action, symbol) in [("Open", "file", "arrow.up.forward.app"), ("Save", "save", "square.and.arrow.down"),
                      ("Share", "share", "square.and.arrow.up")] {
                 add(label, symbol) { Task { await store.downloads.start(peer: chat.id, message: message, action: action) } }

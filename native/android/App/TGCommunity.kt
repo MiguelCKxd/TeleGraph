@@ -41,6 +41,7 @@ data class TGCommunityInfo(
     val ttl: Int = 0,
     val slowmode: Int = 0,
     val reactions: String = "all",
+    val canViewStats: Boolean = false,
 ) {
     val group: Boolean get() = kind == "group"
 
@@ -75,6 +76,7 @@ data class TGCommunityInfo(
                 linkDiscussion = item.optBoolean("can_link_discussion"), channel = item.optBoolean("is_channel"),
                 forum = item.optBoolean("forum"), photo = item.optBoolean("has_photo"), ttl = item.optInt("ttl"),
                 slowmode = item.optInt("slowmode"), reactions = item.optString("reactions", "all"),
+                canViewStats = rights.opt("can_view_stats") == true,
             )
         }
     }
