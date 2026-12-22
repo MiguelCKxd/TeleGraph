@@ -245,6 +245,33 @@ class GroupLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.rpc.assert_not_awaited()
         self.assertFalse(FakeGroupMedia.instances)
 
+    async def test_live_story_never_joins_the_profile_call(self):
+        story = types.InputGroupCall(765, 34)
+        self.client.get_entity.return_value = types.User(8, access_hash=9)
+        with self.assertRaises(CallError):
+            await self.manager.start(8, video=True, live_call=story)
+        self.client.get_entity.return_value = types.User(1, access_hash=9, is_self=True)
+        result = await self.manager.start('me', video=True, live_call=story)
+        self.assertEqual(result['state'], 'active')
+        self.assertTrue(self.manager.can_manage)
+        self.assertFalse(self.manager.conference)
+        self.assertEqual(self.manager.live_peer, 1)
+        self.assertLess(self.manager._call.peer, 0)
+        self.assertIs(FakeGroupMedia.instances[-1].live_call, story)
+        self.assertIs(FakeGroupMedia.instances[-1].known_call, story)
+        self.rpc.assert_not_awaited()
+
+    async def test_created_link_has_no_invitee_and_preserves_call_identity(self):
+        link = types.InputGroupCall(678, 123)
+        with self.assertRaises(CallError):
+            await self.manager.start(8, conference=True, link_call=link)
+        snapshot = await self.manager.start('me', conference=True, link_call=link)
+        self.client.get_entity.assert_not_awaited()
+        self.assertEqual(snapshot['state'], 'active')
+        self.assertIs(FakeGroupMedia.instances[-1].known_call, link)
+        self.assertIs(FakeGroupMedia.instances[-1].link_call, link)
+        self.rpc.assert_not_awaited()
+
     async def test_receiver_of_conference_invitation_is_not_assumed_to_be_creator(self):
         self.client.get_entity.return_value = types.User(8, access_hash=9)
         snapshot = await self.manager.start(8, conference=123)

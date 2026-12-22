@@ -47,6 +47,8 @@ class GroupMediaEngine:
         self._presentation_pending = False
         self.media_changed_unconfirmed = False
         self.known_call = None
+        self.link_call = None
+        self.live_call = None
         self._starting_conference = None
 
     @staticmethod
@@ -77,9 +79,18 @@ class GroupMediaEngine:
             self.handlers = [callback for callback, _ in self.client.list_event_handlers() if callback not in before]
         lib = self.library
         adapter = lib._app.mtproto_client
+        if self.live_call is not None:
+            self._pin_live_story(adapter)
         original_invoke = adapter._invoke
         async def safe_invoke(request, dc_id=None, chat_id=None, sleep_threshold=None):
             from telethon import errors, functions, types, utils
+            if self.live_call is not None and isinstance(request, functions.phone.JoinGroupCallRequest):
+                if request.call.id != self.live_call.id:
+                    raise RuntimeError('Invalid live story')
+                request.join_as = types.InputPeerSelf()
+                request.muted = self.view_only
+                if self.view_only:
+                    request.video_stopped = True
             conference_creation = isinstance(request, functions.phone.CreateConferenceCallRequest)
             direct_request = isinstance(request, (
                 functions.phone.JoinGroupCallRequest,
@@ -267,6 +278,51 @@ class GroupMediaEngine:
         self.proxy.on_request_participants(lambda key, request:
             asyncio.run_coroutine_threadsafe(lib._handle_request_participants(key), lib.loop))
 
+    def _pin_live_story(self, adapter):
+        """Constrain this isolated media adapter to the story, including after a cache expiry."""
+        resolve = adapter.get_input_call
+
+        async def story_input(chat_id, invite_msg_id=None):
+            if chat_id == self.peer:
+                return self.live_call
+            return await resolve(chat_id, invite_msg_id)
+
+        adapter.get_input_call = story_input
+
+    async def _link_conference(self):
+        """Route this engine's own conference through JoinGroupCall, never create/invite.
+
+        PyTgCalls 3.0 has two conference starts. With an existing session its
+        integer identifier goes through get_input_call. For the first participant
+        the usual callback creates a conference *and calls a user*. Here the link
+        already exists, so both paths must use the exact same server handle.
+        """
+        from telethon import functions, types
+        call = self.link_call
+        adapter = self.library._app.mtproto_client
+        resolve = adapter.get_input_call
+
+        async def linked_input(chat_id, invite_msg_id=None):
+            if chat_id == self.peer and invite_msg_id in (None, call.id):
+                return call
+            return await resolve(chat_id, invite_msg_id)
+
+        async def join_empty(chat_id, json_join, video_stopped, block, public_key):
+            if chat_id != self.peer:
+                raise ValueError('Invalid conference owner')
+            return await adapter.join_group_call(chat_id, json_join, video_stopped,
+                types.InputPeerSelf(), block=block, public_key=public_key)
+
+        # These adapters are owned by this single media engine. Never patch
+        # shared classes, other accounts, or the user's one-to-one call path.
+        adapter.get_input_call = linked_input
+        adapter.create_conference_call = join_empty
+        info = await self.client(functions.phone.GetGroupCallRequest(call, 1))
+        if (not isinstance(info.call, types.GroupCall) or info.call.id != call.id
+                or not info.call.conference or not info.call.creator):
+            raise ValueError('This call is no longer active')
+        return call.id if info.call.participants_count else True
+
     async def stream(self, selected, video):
         from ntgcalls import MediaSource
         from pytgcalls.types.raw import Stream, AudioStream, VideoStream, AudioParameters, VideoParameters
@@ -305,6 +361,8 @@ class GroupMediaEngine:
         await self.initialize()
         from pytgcalls.types import CallConfig, GroupCallConfig, RecordStream
         from pytgcalls.media_devices import SpeakerDevice
+        if self.link_call is not None:
+            conference = await self._link_conference()
         self.conference = conference
         if listen_only:
             from ntgcalls import MediaSource

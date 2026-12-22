@@ -1,3 +1,4 @@
+from .action_menus import action_text, arrange
 from .appearance import app_palette
 """Clickable logo gallery, contact photographs and peer-scoped chat actions."""
 from pathlib import Path
@@ -131,29 +132,8 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         from .advanced_features import feature_enabled
         if not feature_enabled(self,'stories'):return self.complex_settings()
         if self.busy or self.demo: return
-        backend=self.service.backend
-        window,frame=self.dialog('Publish story','560x560')
-        path=[None]; info=tk.StringVar()
-        preview=ttk.Label(frame); preview.pack(pady=6)
-        def choose():
-            name=filedialog.askopenfilename(parent=window,title=tr('Choose a JPEG, PNG or MP4 file.'),filetypes=[('Photo / Video','*.jpg *.jpeg *.png *.mp4')])
-            if name:
-                path[0]=Path(name); info.set(path[0].name)
-                preview.image=self.load_photo(path[0],(180,180)) if path[0].suffix.lower()!='.mp4' else None
-                preview.configure(image=preview.image or '')
-        ttk.Button(frame,text=tr('Elegir archivo'),command=choose).pack(fill='x')
-        ttk.Label(frame,textvariable=info,wraplength=480).pack(pady=6)
-        caption=self.field(frame,'Caption')
-        audience=Choice(frame,values=[tr('Contacts only'),tr('Everyone'),tr('Close friends')]); audience.current(0); audience.pack(fill='x',pady=8)
-        ttk.Label(frame,text=tr('Visible for 24 hours. Telegram applies your account’s posting limits.'),wraplength=480).pack(pady=8)
-        from .desktop_cloud import direct_button
-        direct_button(frame, self, 'friends', valid=lambda: window.winfo_exists() and self.service.backend is backend).pack(fill='x')
-        def publish():
-            if self.busy or not path[0]: return
-            if not messagebox.askyesno(tr('Publish story'),tr('Publish {file} to {audience}?').format(file=path[0].name,audience=audience.get()),parent=window): return
-            def done(_): window.destroy(); self.status.set(tr('Story published.')); self.load_stories()
-            self.call(backend.publish_story(path[0],caption.get(),('contacts','everyone','close')[audience.current()]),done,tr('Enviando...'),timeout=None)
-        ttk.Button(frame,text=tr('Publish story'),command=publish).pack(fill='x',pady=10)
+        from .desktop_story_editor import open_editor
+        return open_editor(self)
 
     def toggle_compact_panel(self):
         self.compact_conversation = not getattr(self,'compact_conversation',False)
@@ -169,6 +149,10 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                 self.viewport.fit_content()
             return
         if not hasattr(self,'chat_panes') or not self.chat_panes.winfo_exists(): return
+        split = getattr(self, '_split', None)
+        if split and not split.moving:
+            split.refresh()
+            return
         runtime = getattr(self, 'layout_runtime', None)
         if runtime is not None and runtime.native_layout_changed():
             self.compact_button.pack_forget()
@@ -325,12 +309,12 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
             if message.date is not None:rows.append(tr('Sent')+': '+date_text(message.date,self.preferences.values))
             if getattr(message,'edited_at',None) is not None:rows.append(tr('Edited')+': '+date_text(message.edited_at,self.preferences.values))
             if rows:messagebox.showinfo(tr('Informacion'),'\n'.join(rows),parent=self.root)
-        if message.date is not None:entries.append((tr('Informacion'),information))
+        if message.date is not None:entries.append((action_text('info'),information))
         if getattr(message, 'comments_count', None) is not None:
-            entries.append((f'💬 {message.comments_count}', lambda: self.open_comments(message)
+            entries.append((action_text('comments', f'💬 {message.comments_count}'), lambda: self.open_comments(message)
                 if (account, peer) == (self.ui_account, self.active) and backend is self.service.backend else None))
         if message.media_kind == 'conference':
-            entries.append((tr('Conference call'), lambda: self.join_conference_message(message, peer=peer)
+            entries.append((action_text('conference'), lambda: self.join_conference_message(message, peer=peer)
                 if (account, peer) == (self.ui_account, self.active) and backend is self.service.backend else None))
         def reply():
             if not hasattr(self, 'reply_drafts'): self.reply_drafts = {}
@@ -381,10 +365,11 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                 current=chat_capabilities(self,peer)
                 if check not in (None,'delete_self') and not current.allows_message(check,message):return
                 callback()
-            entries.append((tr(label),scoped))
-        entries.insert(0,(tr('Select'),lambda:self.toggle_message_selection(message)))
+            key = 'pinned' if permission == 'pin' else permission or 'translate'
+            entries.append((action_text(key, tr(label)), scoped))
+        entries.insert(0,(action_text('select'),lambda:self.toggle_message_selection(message)))
         if not blocked(self, message):
-            entries.insert(1,(tr('Copy text'),lambda:self.copy_message_text(message)
+            entries.insert(1,(action_text('copy'),lambda:self.copy_message_text(message)
                            if (account, peer, backend) == (self.ui_account, self.active, self.service.backend) else None))
         entries[1:1] = message_entries(self, message, caps)
         def open_windows():
@@ -394,12 +379,12 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
             chosen=[m for m in self.messages if m.id in selected] if selected else [message]
             open_message_windows(self,chosen,peer)
         if not blocked(self, message):
-            entries.insert(2,(tr('Open in new window'),open_windows))
+            entries.insert(2,(action_text('window'),open_windows))
         if caps.allows_message('forward',message) and not blocked(self, message):
-            entries.insert(2,(tr('Save to Saved Messages'),lambda:self.save_message_to_self(message,backend,account,peer)))
+            entries.insert(2,(action_text('save'),lambda:self.save_message_to_self(message,backend,account,peer)))
         if caps.kind == 'self' and caps.premium and caps.allows_message('react', message):
             from .desktop_saved import tag_message
-            entries.insert(2, (tr('Tag message'), lambda: tag_message(self, message, (account, peer, backend))))
+            entries.insert(2, (action_text('tag'), lambda: tag_message(self, message, (account, peer, backend))))
         entries.extend(self.advanced_message_actions(message))
         if caps.kind != 'secret' and message.media_kind == 'audio' and caps.allows_message('forward',message) and not blocked(self, message):
             from .desktop_ringtones import message_option
@@ -412,7 +397,7 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                     if (account,peer)!=(self.ui_account,self.active) or backend is not self.service.backend or self.busy:return
                     if not chat_capabilities(self,peer).allows_message('forward',message):return
                     self.add_profile_audio(account, backend, peer, message.id, document.id)
-                entries.append((tr('Add to profile'),add_music))
+                entries.append((action_text('profile'),add_music))
         self.show_message_menu(message,entries,caps,backend,account,peer)
 
     def show_message_menu(self,message,entries,caps,backend,account,peer):
@@ -421,7 +406,7 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         from .timestamps import date_text
         selected=getattr(self,'selected_messages',()) or ()
         if len(selected)>1 and self.message_selected(message.id):
-            popup_menu(self.root,entries);return
+            popup_menu(self.root,arrange(self.preferences.values, 'menu_message', entries));return
         values=self.preferences.values
         edited=[(tr('Edited')+': '+date_text(message.edited_at,values),lambda:None,False)] if getattr(message,'edited_at',None) is not None else []
         def present(read):
@@ -429,7 +414,8 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
             info=([(tr('Read time')+': '+read,lambda:None,False)] if read else [])+edited
             def open_menu(extra=()):
                 if (account,peer)!=(self.ui_account,self.active) or backend is not self.service.backend:return
-                actions=entries+list(extra)
+                packs = [(action_text('pack', item[0]), *item[1:]) for item in extra]
+                actions = arrange(self.preferences.values, 'menu_message', entries + packs)
                 popup_menu(self.root,info+[None]+actions if info else actions)
             from .sticker_picker import message_pack_menu
             message_pack_menu(self,message,backend,account,peer,open_menu)
@@ -674,15 +660,16 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
         account=self.ui_account
         # List-exclusive entries first, then every chat tool (1.4: same tools
         # as the in-chat ⋯ menu; a tool for another chat opens it first).
-        exclusive=[(tr('Open chat in new window'),lambda:self.open_chat_in_new_window(peer,chat,account)),
-            (tr('Select'),lambda:self.toggle_chat_selection(peer)),
-            (tr('Preview chat — unread'),lambda:self.preview_chat(peer)),
-            (tr('Mark as read'),lambda:mark_chat_read(self,peer))]
+        exclusive=[(action_text('new_window'),lambda:self.open_chat_in_new_window(peer,chat,account)),
+            (action_text('select'),lambda:self.toggle_chat_selection(peer)),
+            (action_text('preview'),lambda:self.preview_chat(peer)),
+            (action_text('read'),lambda:mark_chat_read(self,peer))]
         tools=in_chat_entries(self,peer,include_pin=False)
         from .desktop_list_preview import ChatPeek
         preview = ChatPeek(self, chat)
         prefix = [(preview, lambda: None, False), None] if preview.lines else []
-        popup_menu(self.root,[*prefix,*exclusive,None,*list_entries(self,peer,chat),None,*tools])
+        actions = [*exclusive, None, *list_entries(self, peer, chat), None, *tools]
+        popup_menu(self.root, prefix + arrange(self.preferences.values, 'menu_chat', actions))
 
     def open_sender_profile(self,message,scope):
         if scope!=(self.ui_account,self.active) or self.busy or getattr(self,'selection_kind',None):return

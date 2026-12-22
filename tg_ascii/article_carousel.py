@@ -6,6 +6,7 @@ open the photo in the viewer. A single photo block is shown inline. Pictures
 load only when their slide is shown (preview size) and share the persistent
 preview cache.
 """
+from .desktop_gestures import option, swipe
 import tkinter as tk
 from tkinter import ttk
 
@@ -144,9 +145,10 @@ class PhotoCarousel(ttk.Frame):
         if start is None:
             return
         moved = event.x - start
-        if abs(moved) >= 50:
+        drag = option(self.canvas, 'drag_threshold')
+        if abs(moved) >= max(drag, swipe(self.canvas, 50)):
             self.show(self.index + (1 if moved < 0 else -1))
-        else:
+        elif abs(moved) < (drag or 50):
             self.open_current()
 
     def open_current(self):

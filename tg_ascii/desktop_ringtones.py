@@ -1,4 +1,5 @@
 """One Telegram tone library per account. Playback uses bounded in-memory audio."""
+from .action_menus import action_text
 import asyncio
 import base64
 from pathlib import Path
@@ -106,7 +107,7 @@ def message_option(app, message, peer, entries, valid):
                 changed(app, account)
         app.call(tone_change(backend, 'save', peer=peer, message_id=message.id,
                              validate=lambda: validate_account(app, account, backend)), done, tr('Saving...'))
-    entries.append((tr('Save as notification sound'), save))
+    entries.append((action_text('sound'), save))
 
 
 def changed(app, account):

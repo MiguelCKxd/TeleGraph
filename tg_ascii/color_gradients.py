@@ -3,7 +3,16 @@ from functools import lru_cache
 import re
 
 ROLES = ('accent', 'bubble_in', 'bubble_out')
-GRADIENT_KEYS = tuple(role + '_end_color' for role in ROLES)
+SURFACES = ('background', 'panel', 'divider', 'separator',
+            'button_border', 'button_shadow', 'menu_border', 'menu_shadow', 'text_underline')
+
+
+def stop_keys(role):
+    return tuple(role + suffix for suffix in ('_mid_color', '_mid2_color', '_end_color'))
+
+
+GRADIENT_KEYS = tuple(key for role in ROLES for key in stop_keys(role))
+SURFACE_KEYS = tuple(key for role in SURFACES for key in stop_keys(role))
 _HEX = re.compile(r'#[0-9a-fA-F]{6}')
 
 
@@ -28,53 +37,119 @@ def _black_ok(start, end):
     prev = start
     for i in range(1, 17):
         current = _blend(start, end, i / 16)
-        if _light(tuple(map(min, prev, current))) < .175:
+        if _light(tuple(map(min, prev, current))) < .177:
             return False
         prev = current
     return True
 
 
+def stops(values, role, fallback):
+    """Keep the original end key authoritative, including for two-colour presets."""
+    def read(key):
+        value = values.get(key)
+        return value if isinstance(value, str) and _HEX.fullmatch(value) else None
+    *middle, last = stop_keys(role)
+    if not (end := read(last)):
+        return ()
+    start = read(role + '_color') or fallback
+    return (start, *filter(None, map(read, middle)), end)
+
+
+def paint_colors(paint):
+    return paint.get('stops') or (paint['start'], paint['end'])
+
+
+@lru_cache(maxsize=48)
+def gradient_line(colors, width):
+    """A read-only one-pixel row. Place each endpoint at the centre of its pixel."""
+    from PIL import Image
+    row = Image.new('RGB', (len(colors), 1))
+    row.putdata([_rgb(c) for c in colors])
+    span = len(colors) - 1
+    inset = max(0., .5 - .5 * span / max(1, width - 1))
+    return row.resize((width, 1), Image.Resampling.BILINEAR, (inset, 0, len(colors)-inset, 1))
+
+
 @lru_cache(maxsize=96)
-def _paint(first, last):
-    """Use one text colour everywhere. Tint only the render stops when necessary."""
-    a, b = _rgb(first), _rgb(last)
-    # Relative luminance is convex in sRGB. Its maximum lies at a stop.
-    def white_ok(x, y):
-        return max(_light(x), _light(y)) <= 1.05 / 4.5 - .05
+def _paint(colors):
+    """Choose one readable ink for every segment. Never alter saved colours."""
+    original = tuple(map(_rgb, colors))
+
+    def white_ok(rgb):
+        # Relative luminance is convex in sRGB. Its maximum lies at a stop.
+        return all(_light(c) <= 1.05 / 4.5 - .052 for c in rgb)
+
+    def black_ok(rgb):
+        return all(_black_ok(a, b) for a, b in zip(rgb, rgb[1:]))
+
     def adjust(check, target):
-        if check(a, b):
-            return 0, a, b
+        if check(original):
+            return 0, original
+        def tint(amount):
+            return tuple(_blend(c, target, amount / 255) for c in original)
         lo, hi = 0, 255
         while hi - lo > 1:
             mid = (lo + hi) // 2
-            if check(_blend(a, target, mid / 255), _blend(b, target, mid / 255)):
+            if check(tint(mid)):
                 hi = mid
             else:
                 lo = mid
-        return hi, _blend(a, target, hi / 255), _blend(b, target, hi / 255)
+        return hi, tint(hi)
+
     white = adjust(white_ok, (0, 0, 0))
-    black = adjust(_black_ok, (255, 255, 255))
+    black = adjust(black_ok, (255, 255, 255))
     use_white = white[0] < black[0]
-    _, first_rgb, last_rgb = white if use_white else black
-    return ('#%02x%02x%02x' % first_rgb, '#%02x%02x%02x' % last_rgb,
-            '#ffffff' if use_white else '#000000')
+    _, tinted = white if use_white else black
+    return tuple('#%02x%02x%02x' % c for c in tinted), '#ffffff' if use_white else '#000000'
 
 
 def gradients(values, light=False):
     """Only configured roles go on the wire. Retain the original colours in preferences."""
     result = {}
-    for role, key in zip(ROLES, GRADIENT_KEYS):
-        end = values.get(key)
-        if not isinstance(end, str) or not _HEX.fullmatch(end):
-            continue
-        first = values.get(role + '_color')
-        if not isinstance(first, str) or not _HEX.fullmatch(first):
-            if role == 'accent':
-                first = '#0b4521' if light else '#bdffcd'
-            elif role == 'bubble_in':
-                first = '#ffffff' if light else '#0e1b13'
-            else:
-                first = '#d4ebd9' if light else '#1d3928'
-        start, stop, ink = _paint(first, end)
-        result[role] = dict(start=start, end=stop, ink=ink)
+    defaults = ('#0b4521', '#ffffff', '#d4ebd9') if light else ('#bdffcd', '#0e1b13', '#1d3928')
+    for role, fallback in zip(ROLES, defaults):
+        if selected := stops(values, role, fallback):
+            colors, ink = _paint(selected)
+            result[role] = dict(start=colors[0], end=colors[-1], ink=ink)
+            if len(colors) > 2:
+                result[role]['stops'] = colors
     return result
+
+
+# Each local picker has one stable role, independent of the current RGB values.
+MOTION_ROLES = {key: 's:' + key + '_color' for key in (*ROLES, 'background')}
+MOTION_ROLES.update({key: 'p:' + key + '_color' for key in ('panel', 'divider', 'separator')})
+MOTION_ROLES.update({key: 'e:' + key + '_color' for key in SURFACES if '_' in key})
+MOTION_ROLES.update({key: 'c:' + key for key in ('contact_background', 'contact_accent')})
+
+
+def motion_exceptions(csv):
+    if not isinstance(csv, str) or len(csv) > 4096:
+        return set()
+    return set(MOTION_ROLES.values()).intersection(csv.split(','))
+
+
+def moving(values, role):
+    if values.get('reduce_animations') or role not in MOTION_ROLES:
+        return False
+    return (values.get('animate_color_stops') is True) != (
+        MOTION_ROLES[role] in motion_exceptions(values.get('color_motion_exceptions')))
+
+
+@lru_cache(maxsize=48)
+def _strip(colors, width):
+    """Mirror the actual ramp, retaining its original per-segment contrast."""
+    from PIL import Image, ImageOps
+    line = gradient_line(colors, width)
+    strip = Image.new('RGB', (width * 3, 1))
+    strip.paste(line, (0, 0))
+    strip.paste(ImageOps.mirror(line), (width, 0))
+    strip.paste(line, (2 * width, 0))
+    return strip
+
+
+def moving_line(colors, width, phase):
+    if not phase:
+        return gradient_line(colors, width)
+    start = round(phase * 2 * width)
+    return _strip(colors, width).crop((start, 0, start + width, 1))

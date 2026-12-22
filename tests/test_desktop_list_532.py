@@ -96,6 +96,10 @@ class Sources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             prefs = Preferences(path)
             self.assertFalse(prefs.values['header_stories'])
+            self.assertFalse(prefs.values['story_open_profile'])
+            prefs.save(dict(story_open_profile=True))
+            self.assertTrue(Preferences(path).values['story_open_profile'])
+            self.assertFalse(Preferences(path).values['header_stories'])
             self.assertEqual(prefs.values['account_menu_status'], 'badge')
             prefs.save(dict(header_stories=True, pinned_background=False, account_menu_status='unicode'))
             self.assertTrue(Preferences(path).values['header_stories'])
@@ -192,6 +196,38 @@ class LiveWidgets(unittest.TestCase):
             self.assertEqual(picker.current(), 1)
             self.root.update()
 
+    def test_story_alignment_positions_the_group_without_changing_order(self):
+        from tg_ascii.preferences import Preferences
+        self.assertEqual(Preferences.validated({})['story_alignment'], 'center')
+        self.assertEqual(Preferences.validated({'story_alignment': 'invalid'})['story_alignment'], 'center')
+        app = self.app
+        tree = self.tree()
+        self.root.geometry('650x500')
+        app.list_heading = NS(row=ttk.Frame(self.root))
+        app.list_heading.row.pack(before=tree, fill='x')
+        app.preferences.values = dict(advanced_features=dict(stories=True), header_stories=True, reduce_animations=True)
+        app.avatar_images = {}
+        app.request_avatars = Mock()
+        app.text_display = lambda text, _: text
+        shelf = stories.StoryShelf(app, self.root)
+        shelf.show(user_stories())
+        shelf.toggle()
+        self.root.update()
+        origins = []
+        for alignment in ('left', 'center', 'right'):
+            app.preferences.values['story_alignment'] = alignment
+            shelf.paint()
+            self.root.update()
+            row = shelf.strip.winfo_children()[0]
+            self.assertEqual([b.cget('text') for b in row.winfo_children()], ['Me', 'One', 'Two'])
+            origins.append(row.winfo_x())
+        self.assertLess(origins[0], origins[1])
+        self.assertLess(origins[1], origins[2])
+        shelf.columns = 2
+        shelf.paint()
+        shelf.strip.winfo_children()[1].invoke()
+        self.assertEqual(shelf.start, 1)
+
     def test_ring_opens_first_unseen_only_and_respects_account_scope(self):
         app = self.app
         tree = self.tree()
@@ -231,6 +267,56 @@ class LiveWidgets(unittest.TestCase):
         shelf.open(7)
         app.stories_tab.view_item.assert_called_once()
 
+    def test_story_author_avatar_and_title_follow_the_current_choice(self):
+        from tg_ascii.desktop_stories import story_author_button
+        from tg_ascii.contact_profile import ProfileRequests
+        app = self.app
+        app.show_contact_profile = Mock()
+        app.open_resolved = Mock()
+        self.backend.resolve_chat = AsyncMock()
+        photo = ImageTk.PhotoImage(Image.new('RGBA', (46, 46), 'red'), master=self.root)
+        app.avatar_images = {(app.ui_account, self.chat.id, 'avatar'):photo}
+        for profile in (False, True):
+            top, body = app.dialog('Test', '300x400')
+            requests = ProfileRequests(app, top, app.ui_account, self.backend)
+            button = story_author_button(body, requests, self.chat.id, 'Sender')
+            self.root.update()
+            self.assertEqual(button.cget('text'), 'Sender')
+            self.assertEqual(button.photo.width(), 34)
+            with ImageTk.getimage(button.photo) as avatar:
+                self.assertEqual(avatar.getpixel((17,17)), (255,0,0,255))
+            if profile:
+                app.preferences.values['story_open_profile'] = True
+            button.invoke()
+            self.assertFalse(top.winfo_exists())
+        app.show_contact_profile.assert_called_once_with(self.chat.id)
+        app.open_resolved.assert_called_once_with(self.chat)
+        self.backend.resolve_chat.assert_not_called()
+
+    def test_story_author_lookup_ignored_if_locked_or_after_account_change(self):
+        from tg_ascii.desktop_stories import story_author_button
+        from tg_ascii.contact_profile import ProfileRequests
+        app = self.app
+        app.open_resolved, app.show_contact_profile, app.show_error = Mock(), Mock(), Mock()
+        top, body = app.dialog('Test', '300x400')
+        requests = ProfileRequests(app, top, app.ui_account, self.backend)
+        self.backend.resolve_chat = Mock()
+        requests.submit = Mock()
+        button = story_author_button(body, requests, 45, 'Unknown')
+        app._app_locked = True
+        button.invoke()
+        self.backend.resolve_chat.assert_not_called()
+        app._app_locked = False
+        button.invoke()
+        self.backend.resolve_chat.assert_called_once_with(45)
+        callback = requests.submit.call_args.args[2]
+        callback(Chat(46, 'Other'))
+        app.ui_account = 'other'
+        callback(Chat(45, 'Unknown'))
+        app.open_resolved.assert_not_called()
+        app.show_contact_profile.assert_not_called()
+        self.assertTrue(top.winfo_exists())
+
     def test_story_opens_only_on_explicit_action_and_reads_after_display(self):
         app = self.app
         app.new_story = Mock()
@@ -263,3 +349,14 @@ class LiveWidgets(unittest.TestCase):
             app.story_shelf.read.assert_called_once_with(7,5)
             self.assertEqual(self.backend.view_story.await_args.args[0].id,5)
             app.show_error.assert_not_called()
+            self.backend.resolve_chat = AsyncMock(return_value=Chat(7, 'One'))
+            app.open_resolved = Mock()
+            viewer = app.popups[-1]
+            header = viewer.pack_slaves()[0]
+            self.assertEqual(header.cget('text'), 'One')
+            self.assertEqual(str(header.cget('compound')), 'left')
+            header.invoke()
+            self.assertFalse(viewer.winfo_exists())
+            self.backend.resolve_chat.assert_awaited_once_with(7)
+            self.assertEqual(app.open_resolved.call_args.args[0].id, 7)
+            self.backend.view_story.assert_awaited_once()

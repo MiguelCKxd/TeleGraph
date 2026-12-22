@@ -6,8 +6,55 @@ from . import APP_NAME
 from .app_dialogs import colorchooser
 from .app_dialogs import Choice,scrollable
 from .scrolling import FlowFrame
-from .i18n import tr
+from .i18n import get_language, tr
 from .interface_layout import caption
+
+
+SETTINGS_CATEGORIES = ['Apariencia','Customization','Chats','Notifications','Cuenta','Windows','App logos','Updates','Accessibility','Funciones complejas']
+
+
+def translation_settings(parent, values):
+    """Only save a local default here. Translation is enabled per action or chat."""
+    from .i18n import LANGUAGES
+    from .preferences import CHOICES
+    modes = CHOICES['translation_mode'][1]
+    codes = tuple(LANGUAGES)
+    section = ttk.LabelFrame(parent, text=tr('Translation'), padding=8)
+    section.pack(fill='x', pady=8)
+    ttk.Label(section, text=tr('Translation language')).pack(anchor='w')
+    mode = Choice(section, values=[tr(label) for label in
+                  ('Ask every time', 'Automatic (app language)', 'Always translate to…')])
+    mode.current(modes.index(values.get('translation_mode', 'ask')))
+    mode.pack(fill='x', pady=4)
+    row = ttk.Frame(section)
+    ttk.Label(row, text=tr('Language')).pack(anchor='w')
+    fixed = Choice(row, values=list(LANGUAGES.values()))
+    current = values.get('translation_language') or values.get('language', 'en')
+    fixed.current(codes.index(current))
+    fixed.pack(fill='x', pady=4)
+    scopes = CHOICES['translation_scope'][1]
+    direction = ttk.Frame(section)
+    direction.pack(fill='x')
+    ttk.Label(direction, text=tr('Automatic translation')).pack(anchor='w')
+    scope = Choice(direction, values=[tr(label) for label in
+                   ('Translate entire chat', 'Translate sent messages only', 'Translate received messages only')])
+    scope.current(scopes.index(values.get('translation_scope', 'all')))
+    scope.pack(fill='x', pady=4)
+
+    def toggle(*_):
+        if modes[mode.current()] == 'fixed':
+            row.pack(fill='x', before=direction)
+        else:
+            row.pack_forget()
+
+    def read():
+        selection = modes[mode.current()]
+        target = codes[fixed.current()] if selection == 'fixed' else values.get('translation_language', '')
+        return dict(translation_mode=selection, translation_language=target, translation_scope=scopes[scope.current()])
+
+    mode.bind('<<ComboboxSelected>>', toggle)
+    toggle()
+    return read
 
 
 class DesktopSettings:
@@ -36,7 +83,7 @@ class DesktopSettings:
         navigation=ttk.Frame(page,padding=8);navigation.pack(side='top',fill='x')
         body=ttk.Frame(page);body.pack(fill='both',expand=True)
         self.viewport.minimum=(440,420);self.viewport.fit_content()
-        categories=['Apariencia','Customization','Chats','Notifications','Cuenta','Windows','App logos','Updates','Funciones complejas']
+        categories = SETTINGS_CATEGORIES
         picker=Choice(navigation,values=[caption('Customization','Personalización') if v=='Customization' else tr(v) for v in categories]);picker.pack(fill='x')
         selected=getattr(self,'_settings_category',0);picker.current(selected)
         pages=[];sections={}
@@ -86,6 +133,9 @@ class DesktopSettings:
         ttk.Label(appearance,text=tr('Tamaño del texto')).pack(anchor='w',pady=(10,2))
         from .preferences import FONT_SIZE_RANGE,RADIUS_RANGE
         ttk.Spinbox(appearance,from_=FONT_SIZE_RANGE[0],to=FONT_SIZE_RANGE[1],textvariable=size,width=6).pack(anchor='w')
+        from .gradient_controls import GradientControls, GradientMotionDraft
+        from .gradient_motion import reset_canvas
+        from .color_gradients import moving, stops
         color_options = {
             'text_color': (tr('Text color'), 'text'), 'background_color': (tr('Background color'), 'bg'),
             'accent_color': (tr('Accent color'), 'strong'),
@@ -93,6 +143,7 @@ class DesktopSettings:
             'panel_color': (caption('Panel color', 'Color de los paneles'), 'panel'),
             'secondary_text_color': (caption('Secondary text color', 'Color del texto secundario'), 'muted'),
             'divider_color': (caption('Divider color', 'Color de los separadores'), 'line'),
+            'missed_call_color': (tr('Missed call color'), 'missed_call'),
             'title_color': (caption('Title color', 'Color de los títulos'), 'strong'),
             'bubble_in_color': (caption('Incoming bubble color', 'Color de burbujas recibidas'), 'panel'),
             'bubble_in_end_color': (tr('Incoming bubble gradient end'), 'panel'),
@@ -101,6 +152,13 @@ class DesktopSettings:
         }
         colors={key:tk.StringVar(value=self.preferences.values.get(key,'')) for key in color_options}
         from .appearance import app_palette, gradient_surface, local_gradients
+        animation = GradientMotionDraft(appearance, self.preferences.values)
+        def apply_motion():
+            animation.apply_to_all()
+            preview_colors()
+            show_separator()
+        ttk.Checkbutton(appearance, text=tr('Animate custom gradients'), style='Settings.TCheckbutton',
+                        variable=animation.global_switch, command=apply_motion).pack(fill='x', pady=6)
         preview=tk.Label(appearance,text=f'{APP_NAME}  > Hello / Hola',padx=12,pady=18);preview.pack(fill='x',pady=8)
         sample=tk.Canvas(appearance,height=170,highlightthickness=0)
         sample.pack(fill='x',pady=(0,8))
@@ -108,23 +166,33 @@ class DesktopSettings:
         dimensions={key:tk.IntVar(value=self.preferences.values.get(key,bounds[2])) for key,bounds in LAYOUT_RANGES.items()}
         def preview_colors():
             values={**self.preferences.values,**{k:v.get() for k,v in colors.items()},'theme':('dark','light','system')[choices['theme'].current()]}
+            values.update(animation.read(self.preferences.values))
+            if 'reduce_animations' in flags:
+                values['reduce_animations'] = flags['reduce_animations'].get()
             palette=app_palette(values);preview.configure(bg=palette['bg'],fg=palette['text'])
             try:spacing={key:max(LAYOUT_RANGES[key][0],min(LAYOUT_RANGES[key][1],value.get())) for key,value in dimensions.items()}
             except tk.TclError:return
+            reset_canvas(sample)
             sample.configure(bg=palette['bg']);sample.delete('all')
             width=max(200,sample.winfo_width())
             from .chat_list_size import metrics as list_metrics
             row_height=min(90,max(26,spacing['chat_row_height'] or max(26,list_metrics(self.preferences.values)['avatar']+2*list_metrics(self.preferences.values)['padding'])))
-            sample.create_rectangle(0,0,width,row_height,fill=palette['panel'],outline='')
+            def stripe(role, key, y, height):
+                if chosen := stops(values, role, palette[key]):
+                    gradient_surface(sample, 0, y, width, height, {'stops': chosen}, animate=moving(values, role))
+                elif role != 'background':
+                    sample.create_rectangle(0,y,width,y+height,fill=palette[key],outline='')
+            stripe('background', 'bg', 0, sample.winfo_height())
+            stripe('panel', 'panel', 0, row_height)
             sample.create_text(10,8,anchor='nw',text=APP_NAME,fill=palette['strong'])
-            sample.create_line(0,row_height,width,row_height,fill=palette['line'])
+            stripe('divider', 'line', row_height, 1)
             bubble=min(width-20,spacing['bubble_width_limit'],max(100,int(width*spacing['bubble_width_percent']/100)))
             top=row_height+8
             bottom=top+min(65,35+spacing['message_line_spacing'])
             paints = local_gradients(values)
             def surface(role, left, y1, right, y2, fallback):
                 if paint := paints.get(role):
-                    gradient_surface(sample,left,y1,right-left,y2-y1,paint)
+                    gradient_surface(sample,left,y1,right-left,y2-y1,paint, animate=moving(values, role))
                     return paint['ink']
                 sample.create_rectangle(left,y1,right,y2,fill=values.get(role+'_color') or palette[fallback],outline=palette['line'])
                 return palette['text']
@@ -143,14 +211,24 @@ class DesktopSettings:
         sample.bind('<Configure>',lambda _:preview_colors())
         def pick_color(key):
             palette=app_palette(self.preferences.values)
-            value=colorchooser.askcolor(color=colors[key].get() or palette[color_options[key][1]],parent=self.root,title=color_options[key][0])[1]
+            from .desktop_call_history import MISSED_COLOR
+            value=colorchooser.askcolor(color=colors[key].get() or palette.get(color_options[key][1], MISSED_COLOR),parent=self.root,title=color_options[key][0])[1]
             if value:colors[key].set(value.lower());preview_colors()
+        from .desktop_split import settings as split_settings
+        read_split = split_settings(appearance, self.preferences.values)
         flags={}
         from .incoming_controls import switch
-        for key, (label, _) in color_options.items():
+        for key, (label, palette_key) in color_options.items():
             row=FlowFrame(appearance);row.pack(fill='x',pady=3)
-            ttk.Button(row,text=label,command=lambda k=key:pick_color(k)).pack(side='left')
-            ttk.Button(row,text=tr('Default'),command=lambda k=key:(colors[k].set(''),preview_colors())).pack(side='left')
+            if not key.endswith('_end_color'):
+                ttk.Button(row,text=label,command=lambda k=key:pick_color(k)).pack(side='left')
+                ttk.Button(row,text=tr('Default'),command=lambda k=key:(colors[k].set(''),preview_colors())).pack(side='left')
+            if key.endswith('_end_color') or key in ('background_color', 'panel_color', 'divider_color'):
+                role = key.removesuffix('_end_color').removesuffix('_color')
+                def fallback(k=role+'_color', p=palette_key):
+                    return colors[k].get() or app_palette(self.preferences.values)[p]
+                GradientControls(row, colors, self.preferences.values, role, fallback, preview_colors,
+                                 label if key.endswith('_end_color') else None, motion=animation)
             if key == 'bubble_in_end_color':
                 flags['adaptive_incoming'] = switch(self, appearance, deferred=True)
                 flags['incoming_source'] = flags['adaptive_incoming'].source
@@ -195,9 +273,12 @@ class DesktopSettings:
             ttk.Label(appearance,text=tr(label)+f' ({RADIUS_RANGE[0]}–{RADIUS_RANGE[1]} px)').pack(anchor='w',pady=(8,2))
             radii[key]=tk.IntVar(value=self.preferences.values.get(key,0))
             ttk.Spinbox(appearance,from_=RADIUS_RANGE[0],to=RADIUS_RANGE[1],textvariable=radii[key],width=6).pack(anchor='w')
+        flags['bubble_tails'] = tk.BooleanVar(value=self.preferences.values.get('bubble_tails', False))
+        ttk.Checkbutton(appearance, text=tr('Bubble tails'), variable=flags['bubble_tails'],
+                        style='Settings.TCheckbutton').pack(fill='x', pady=6)
         ttk.Label(appearance,text=tr('System menus keep the shape chosen by your operating system.'),wraplength=480).pack(fill='x',pady=10)
         from .visual_effects import build_effect_settings
-        effects=build_effect_settings(appearance,self.preferences.values)
+        effects=build_effect_settings(appearance, self.preferences.values, motion=animation)
         effects.frame.pack(fill='x',pady=8)
         from .advanced_features import build_feature_settings
         advanced_flags = build_feature_settings(sections['Funciones complejas'], self.preferences)
@@ -227,6 +308,8 @@ class DesktopSettings:
         ttk.Button(account,text=tr('Delete all app data'),command=lambda:delete_all_data(self)).pack(fill='x',pady=4)
         ttk.Label(account,text=tr('Clearing the cache keeps accounts, drafts and settings. Deleting all data signs out and leaves the app as newly installed.'),style='Muted.TLabel',wraplength=480).pack(fill='x',pady=(0,6))
         custom=sections['Customization']
+        from .action_menus import ActionMenuEditor
+        ttk.Button(custom, text=tr('Action menus'), command=lambda: ActionMenuEditor(self)).pack(fill='x', pady=4)
         ttk.Label(custom,text=caption('Local: layouts, widget positions, duplicate controls, fonts, borders, shadows, animations and app icons. Telegram does not synchronize these client-specific changes.',
             'Local: diseños, posiciones, controles duplicados, fuentes, bordes, sombras, animaciones e iconos de la app. Telegram no sincroniza estos cambios propios del cliente.'),wraplength=480).pack(fill='x',pady=8)
         from .customization_sync import open_chat_themes
@@ -280,10 +363,23 @@ class DesktopSettings:
             box.pack(side='right')
             option_values[key]=(box,values)
             return box
+        from .desktop_alignment import LABELS, OPTIONS
+        alignments = ttk.LabelFrame(appearance, text=tr('Text and element alignment'), padding=8)
+        alignments.pack(fill='x', pady=8)
+        for key, label in LABELS.items():
+            ttk.Label(alignments, text=tr(label)).pack(anchor='w', pady=(4, 0))
+            box = ttk.Combobox(alignments, state='readonly', values=[tr(label) for label in OPTIONS.values()])
+            current = self.preferences.values.get(key, 'auto')
+            box.current(tuple(OPTIONS).index(current) if current in OPTIONS else 0)
+            box.pack(fill='x', pady=(0, 3))
+            option_values[key] = (box, tuple(OPTIONS))
         option_row(chats, 'default_photo_quality', 'Default photo quality', ('sd','hd','original'),
                    {'sd':'SD · Standard','hd':'HD · High quality','original':'Original as file'})
         option_row(chats, 'default_video_quality', 'Default video quality', ('original','480','720','1080'),
                    {'original':'Original','480':'480p','720':'720p','1080':'1080p'})
+        read_translation = translation_settings(chats, self.preferences.values)
+        from .desktop_gestures import gesture_settings
+        read_gestures = gesture_settings(sections['Accessibility'], self.preferences.values)
         portrait, status = tr('Profile photo'), tr('Emoji status')
         option_row(appearance, 'account_menu_status',
                    caption('Account menu', 'Menú de cuentas') if get_language().startswith(('en','es'))
@@ -301,10 +397,13 @@ class DesktopSettings:
         sync_title()
         for key, label, initial in [('list_status', 'Show my emoji status in the chat list header', True),
                                     ('header_stories', 'Stories in the chat list header', False),
+                                    ('story_open_profile', 'Open profile instead of chat when tapping a story author', False),
                                     ('chat_top_gradient', 'Chat header gradient', False)]:
             flags[key] = tk.BooleanVar(value=self.preferences.values.get(key, initial))
             ttk.Checkbutton(appearance, text=tr(label), variable=flags[key],
                             style='Settings.TCheckbutton').pack(fill='x', pady=4)
+        option_row(appearance, 'story_alignment', 'Expanded story alignment',
+                   ('left','center','right'), {'left':'Left','center':'Centered','right':'Right'})
         flags['header_stories'].trace_add('write', lambda *_: flags['header_stories'].get() and advanced_flags['stories'].set(True))
         advanced_flags['stories'].trace_add('write', lambda *_: not advanced_flags['stories'].get() and flags['header_stories'].set(False))
         format_position = option_row(chats, 'format_position', 'Format bar position',
@@ -383,6 +482,7 @@ class DesktopSettings:
             from .appearance import blend
             panel = app_palette(self.preferences.values)['panel']
             example.configure(bg=panel)
+            reset_canvas(example)
             example.delete('all')
             if mode.current() == 2:
                 return
@@ -393,8 +493,32 @@ class DesktopSettings:
             color = blend(panel, separator.get() or base_color({}, panel), max(0, min(100, opacity))/100)
             start = max(0, min(inset, 160)) or 64
             if start < example.winfo_width():
-                example.create_line(start, 7, example.winfo_width(), 7, fill=color,
-                                    dash=(1, 2) if mode.current() == 0 else ())
+                from .color_gradients import stop_keys
+                selected = {k: colors[k].get() for k in stop_keys('separator')}
+                paint = stops(selected, 'separator', separator.get() or base_color({}, panel))
+                if paint:
+                    from .appearance import _bands
+                    shades = [blend(panel, c, max(0, min(100, opacity))/100) for c in _bands(*paint)]
+                else:
+                    shades = [color]
+                width = example.winfo_width() - start
+                motion = {**self.preferences.values, **animation.read(self.preferences.values)}
+                if 'reduce_animations' in flags:
+                    motion['reduce_animations'] = flags['reduce_animations'].get()
+                animate = paint and moving(motion, 'separator')
+                for i, shade in enumerate(shades):
+                    left, right = (round(width*n/len(shades)) for n in (i, i+1))
+                    if mode.current() == 0:
+                        left += (-left) % 3
+                    if right > left:
+                        item = example.create_line(start+left, 7, start+right, 7, fill=shade,
+                                                   dash=(1, 2) if mode.current() == 0 else ())
+                        if animate:
+                            from .gradient_motion import band
+                            band(example, item, tuple(shades), i)
+        GradientControls(color_row, colors, self.preferences.values, 'separator',
+                         lambda: separator.get() or base_color({}, app_palette(self.preferences.values)['panel']),
+                         show_separator, motion=animation)
         example.bind('<Configure>', show_separator)
         mode.bind('<<ComboboxSelected>>', show_separator)
         for variable in (separator, strength, margin):
@@ -433,7 +557,7 @@ class DesktopSettings:
         ttk.Label(custom,text=tr('Limited saves battery and memory; Unlimited uses more of your computer for speed. Graphics sets how many animations play at once and their frame rate. Thread and priority changes apply fully after restarting.'),style='Muted.TLabel',wraplength=480).pack(fill='x',pady=(0,6))
         # 3.0.0.2: one switch that stills every animation (off by default).
         flags['reduce_animations']=tk.BooleanVar(value=self.preferences.values.get('reduce_animations',False))
-        ttk.Checkbutton(custom,text=tr('Disable all animations'),variable=flags['reduce_animations'],style='Settings.TCheckbutton').pack(fill='x',pady=6)
+        ttk.Checkbutton(custom,text=tr('Disable all animations'),variable=flags['reduce_animations'],command=lambda: (preview_colors(), show_separator()),style='Settings.TCheckbutton').pack(fill='x',pady=6)
         ttk.Label(custom,text=tr('Animated emoji, stickers, transitions and effects stay still, so the app runs smoothly on slower devices. Off by default.'),style='Muted.TLabel',wraplength=480).pack(fill='x',pady=(0,6))
         flags['preload_startup']=tk.BooleanVar(value=self.preferences.values.get('preload_startup',False))
         ttk.Checkbutton(custom,text=tr('Prepare everything at startup (slower start, smoother use)'),variable=flags['preload_startup'],style='Settings.TCheckbutton').pack(fill='x',pady=6)
@@ -508,12 +632,17 @@ class DesktopSettings:
             ttk.Label(parent,text=tr(label),wraplength=480).pack(fill='x',pady=10)
         from .custom_icon import choose_icon,reset_icon
         ttk.Button(logos,text=tr('Custom app icon'),command=lambda:choose_icon(self)).pack(fill='x',pady=5)
+        ttk.Button(logos,text=tr('Paste image'),command=lambda:choose_icon(self,clipboard=True)).pack(fill='x',pady=5)
         ttk.Button(logos,text=tr('Restore TeleGraph icon'),command=lambda:reset_icon(self)).pack(fill='x',pady=5)
         self.logo_gallery(logos)
         def save():
             if self.busy:return
             try:
                 values={**effects.read_values(),**{k:v.get() for k,v in flags.items()},**{k:v.get() for k,v in colors.items()},**{k:v.get() for k,v in radii.items()},**{k:('dark','light','system')[v.current()] for k,v in choices.items()},'font_size':size.get(),'font_family':families[font_choice.current()-1] if font_choice.current()>0 else ''}
+                values.update(animation.read(self.preferences.values))
+                values.update(read_translation())
+                values.update(read_gestures())
+                values.update(read_split())
                 values.update({key:value.get() for key,value in dimensions.items()})
                 if any(not low<=values[key]<=high for key,(low,high,_) in LAYOUT_RANGES.items()):raise ValueError(tr('Value out of range.'))
                 if not FONT_SIZE_RANGE[0]<=values['font_size']<=FONT_SIZE_RANGE[1] or any(not RADIUS_RANGE[0]<=values[k]<=RADIUS_RANGE[1] for k in radii):raise ValueError(tr('Value out of range.'))

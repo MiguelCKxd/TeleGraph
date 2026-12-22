@@ -8,6 +8,9 @@ def presentation(app, message):
     from .chat_capabilities import account_premium
     # Called for each visible message: account facts are O(1), without scanning
     # the chat list or checking the subscription over the network.
+    from .translation_queue import direction, eligible
+    if not eligible(direction(app), message):
+        return message, None, ''
     enabled = feature_enabled(app, 'chat_translation') and account_premium(app)
     backend = getattr(getattr(app, 'service', None), 'backend', None)
     profiles = getattr(backend, '_capability_full', {})

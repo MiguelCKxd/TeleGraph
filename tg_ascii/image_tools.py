@@ -1,4 +1,5 @@
 """Local image preview/editor. Originals are never overwritten."""
+from .desktop_gestures import bind_picture
 from . import APP_NAME
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -463,16 +464,17 @@ def lightbox(parent,path,go_to=None):
     def press(e): drag[0]=(e.x,e.y,pan[0],pan[1])
     def move(e):
         if drag[0]: pan[:]=[drag[0][2]+e.x-drag[0][0],drag[0][3]+e.y-drag[0][1]]; draw()
-    def release(e):
-        if original is not None and drag[0] and abs(e.x-drag[0][0])+abs(e.y-drag[0][1])<5:
+    def release(e, gate):
+        if (original is not None and drag[0] and not (gate.distance and gate.started)
+                and abs(e.x-drag[0][0])+abs(e.y-drag[0][1]) < (gate.distance or 5)):
             w,h=canvas.winfo_width(),canvas.winfo_height(); fit=min((w-40)/original.width,(h-100)/original.height,1)*scale[0]
             if abs(e.x-w/2-pan[0])>original.width*fit/2 or abs(e.y-h/2-pan[1])>original.height*fit/2: close()
         drag[0]=None
-    canvas.bind('<ButtonPress-1>',press); canvas.bind('<B1-Motion>',move); canvas.bind('<ButtonRelease-1>',release)
     def reset():
         scale[0]=1.; pan[:]=[0,0]; draw()
     from .image_gestures import ImageGestures
     gestures=ImageGestures(canvas,scale,pan,zoom,draw,reset)
+    bind_picture(canvas,press,move,release,gestures.double_click)
     gestures.controls(controls)
     ttk.Label(top,text=tr('Wheel / two fingers: selected mode · Shift: horizontal · Ctrl: zoom · drag: move')).place(relx=.5,y=12,anchor='n')
     canvas.bind('<Configure>',lambda _:draw()); top.bind('<Escape>',lambda _:close())

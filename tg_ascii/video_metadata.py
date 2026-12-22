@@ -45,7 +45,13 @@ def mp4_metadata(path, *, max_duration=60):
                             needed=96 if data[0]==1 else 84
                             if len(data)<needed:raise ValueError('Invalid MP4 dimensions')
                             w,h=struct.unpack_from('>II',data,needed-8)
-                            if w and h: width,height=w>>16,h>>16
+                            if w and h:
+                                # Camera captures can store landscape pixels and apply
+                                # a quarter-turn at display time (v0 and v1 track headers).
+                                xx, xy, _, yx, yy = struct.unpack_from('>5i', data, needed - 44)
+                                if xx == yy == 0 and xy and yx:
+                                    w, h = h, w
+                                width, height = w >> 16, h >> 16
     if not duration>0 or max_duration is not None and duration>max_duration or not 0<width<=8192 or not 0<height<=8192:
         raise ValueError('Choose an MP4 video of up to 60 seconds with valid dimensions.')
     return duration,width,height

@@ -5,6 +5,7 @@ left edge goes back, as in browsers and Telegram's phone apps. Every window
 registers what "back" means for it (a dialog closes, the main window returns
 to the chat list). Keyboard: Command-[ on macOS, Alt-Left elsewhere.
 """
+from .desktop_gestures import swipe
 import sys
 import time
 import tkinter as tk
@@ -21,7 +22,7 @@ class BackTracker:
         self.started = 0.0
         self.blocked_until = 0.0
 
-    def feed(self, amount):
+    def feed(self, amount, threshold=THRESHOLD):
         """``amount`` < 0 moves content towards its start (a swipe "back").
 
         Returns True once when the swipe should go back.
@@ -34,7 +35,7 @@ class BackTracker:
             if amount >= 0:
                 return False
         self.travel += -amount
-        if self.travel >= THRESHOLD:
+        if self.travel >= threshold:
             self.travel = 0.0
             self.blocked_until = now + COOLDOWN
             return True
@@ -70,6 +71,6 @@ def overscroll(widget, amount):
     except (tk.TclError, AttributeError):
         return False
     tracker = getattr(window, '_back_tracker', None)
-    if tracker is None or not tracker.feed(amount):
+    if tracker is None or not tracker.feed(amount, swipe(widget, THRESHOLD)):
         return False
     return run(window)

@@ -74,6 +74,48 @@ async def configure_calls(accounts, enabled):
                 backend.group_call_manager = None
 
 
+async def _watch_story(app, account, backend, manager, peer, ident, epoch):
+    """Resolve the current server item inside the account worker. No camera,
+    microphone, invitations or alternate group-call lookup in this path.
+    """
+    from telethon import types
+    from .desktop_discovery import account_current
+    from .desktop_stories import can_watch_live
+    from .story_actions import story_item
+
+    def current():
+        return (account_current(app, account, backend) and can_watch_live(app)
+                and epoch == getattr(backend, '_story_epoch', 0)
+                and getattr(backend, 'group_call_manager', None) is manager)
+
+    def available():
+        for call in (getattr(backend, 'call_manager', None), manager):
+            if call and call.snapshot.get('state') not in ('idle', 'ended', None):
+                raise ValueError(tr('Another call is already active'))
+
+    lock = vars(backend).setdefault('_story_live_lock', asyncio.Lock())
+    if lock.locked():
+        return
+    async with lock:
+        if not current():
+            return
+        available()
+        item = await asyncio.wait_for(story_item(backend.client, peer, ident), 25)
+        if not current():
+            return
+        if (not isinstance(item.media, types.MessageMediaVideoStream)
+                or not isinstance(item.media.call, types.InputGroupCall)):
+            raise ValueError(tr('Stream ended.'))
+        available()
+        backend._story_start = asyncio.current_task()
+        try:
+            snapshot = await manager.start(peer, video=False, live_call=item.media.call, view_only=True)
+        finally:
+            backend._story_start = None
+        if not current():
+            await manager.hangup(token=snapshot['token'])
+
+
 class DesktopCalls:
     def channel_call_settings(self):
         from .desktop_channel_calls import open_channel_calls
@@ -87,7 +129,15 @@ class DesktopCalls:
         from .desktop_conference import open_invitation
         return open_invitation(self,self.active if peer is None else peer,message.id)
 
-    def start_group_call(self, *, conference=False, video=False, peer=None, create=False, view_only=False):
+    def start_group_call(self, *, conference=False, video=False, peer=None, create=False, view_only=False, invite=(),
+                         link_call=None, live_story_id=None):
+        if live_story_id is not None:
+            from .desktop_stories import can_watch_live
+            if (type(peer) is not int or not peer or abs(peer) > 2**52
+                    or type(live_story_id) is not int or not 1 <= live_story_id < 2**31
+                    or conference or video or create or view_only is not True
+                    or invite or link_call is not None or not can_watch_live(self)):
+                return
         peer = self.active if peer is None else peer
         if self.demo or peer is None or not feature_enabled(self, 'calls'):
             return
@@ -96,13 +146,15 @@ class DesktopCalls:
         if is_locked(owner) or owner.closing:
             return
         backend = self.service.backend
+        epoch = getattr(backend, '_story_epoch', 0)
         if create:
             from .app_dialogs import messagebox
             if not messagebox.askyesno(tr('Group call'), tr('Start a new group call?'), parent=self.root):
                 return
         async def begin():
             service = owner.service.services.get(account)
-            if service is None or service.backend is not backend:
+            if (service is None or service.backend is not backend or self.ui_account != account
+                    or owner.closing or is_locked(owner)):
                 return
             from .calls_group import GroupCallManager
             manager = getattr(backend, 'group_call_manager', None)
@@ -115,7 +167,21 @@ class DesktopCalls:
                 backend.group_call_manager = manager
             from .advanced_features import feature_enabled
             manager.video_grid = feature_enabled(self, 'group_video_grid')
-            await manager.start(peer, video=video, conference=conference, create=create, view_only=view_only)
+            if live_story_id is not None:
+                return await _watch_story(self, account, backend, manager, peer, live_story_id, epoch)
+            if link_call is not None:
+                if peer != 'me' or conference is not True or invite or create or view_only:
+                    return
+                await manager.start('me', conference=True, video=video, link_call=link_call)
+                return
+            snapshot = await manager.start(peer, video=video, conference=conference, create=create, view_only=view_only)
+            if conference is True and invite:
+                for user in dict.fromkeys(invite):
+                    if (service.backend is not backend or owner.closing or is_locked(owner)
+                            or self.ui_account != account or not feature_enabled(self, 'calls')):
+                        return
+                    if user != peer:
+                        await manager.invite(user, token=snapshot['token'])
         owner.worker.submit(begin(), lambda _: None, owner.show_error)
 
     def account_registry_changed(self, _=None):
@@ -354,8 +420,11 @@ class CallWindow:
         state = snapshot.get('state', '')
         service = self.owner.service.services.get(self.account)
         backend = getattr(service, 'backend', None)
-        peer = snapshot.get('peer')
+        live = getattr(getattr(self, 'manager', None), 'live_peer', None)
+        peer = live if type(live) is int else snapshot.get('peer')
         name = getattr(backend, 'names', {}).get(peer, str(peer or ''))
+        if type(live) is int:
+            name = tr('Live') + ' · ' + name
         self.heading.configure(text=self.owner.service.labels.get(self.account, tr('Account')) + ' · ' + name)
         from .call_outcomes import LABELS
         outcome=LABELS.get(snapshot.get('outcome')) if state in ('ended','closed') else None
@@ -385,6 +454,9 @@ class CallWindow:
                 visible = not incoming and not ended and bool(self.manager.can_manage)
             if key == 'pip':
                 visible = state == 'active' and bool(snapshot.get('video') or snapshot.get('remote_video') or snapshot.get('screen'))
+            if type(live) is int and (key == 'screen' or snapshot.get('view_only') and
+                                      key in ('devices', 'invite', 'group_settings', 'end_all')):
+                visible = False
             if key == 'hangup' and incoming:
                 visible = True
             button.flow_hidden = not visible
@@ -414,6 +486,10 @@ class CallWindow:
         from .app_lock import is_locked
         if is_locked(self.owner):
             return
+        if type(getattr(self.manager, 'live_peer', None)) is int:
+            if method == 'set_screen' or self.snapshot.get('view_only') and method in (
+                    'mute', 'set_camera', 'invite', 'participant_action', 'camera_effects', 'end_for_everyone'):
+                return
         if method in ('accept', 'decline', 'hangup'):
             kwargs['peer'] = self.snapshot.get('peer')
         if method in ('accept', 'decline', 'hangup', 'mute', 'set_camera', 'set_screen', 'invite', 'participant_action', 'local_participant_volume', 'edit_title', 'set_join_muted', 'set_recording', 'view_participant', 'camera_effects', 'end_for_everyone'):
@@ -594,6 +670,8 @@ class CallWindow:
             self.perform('local_participant_volume', row['id'], volume=value * 100)
 
     def share_screen(self):
+        if type(getattr(self.manager, 'live_peer', None)) is int:
+            return
         if self.pending or self.snapshot.get('state') != 'active':
             return
         if self.snapshot.get('screen'):

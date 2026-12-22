@@ -101,11 +101,21 @@ class DraftFormats:
         return event_action(editor, lambda: popup_menu(editor.winfo_toplevel(), actions, event=event, anchor=editor))
 
 
+def configured_target(values):
+    """Return a local UI locale only for explicit automatic or fixed mode."""
+    mode = values.get('translation_mode')
+    if mode not in ('auto', 'fixed'):
+        return None
+    target = values.get('language' if mode == 'auto' else 'translation_language')
+    return target if isinstance(target, str) and target in LANGUAGES else None
+
+
 class DesktopTools:
     def init_tools(self):
         self.format_tags, self.format_drafts = {}, {}
         self.audio_jobs = []
         self.translated, self.translation_pending, self.translation_failed = {}, set(), set()
+        self._translation_directions = {}
         self.translation_path = self.preferences.path.with_name('translations.json')
         owner = getattr(self, '_linked_owner', None)
         self.chat_translations = owner.chat_translations if owner is not None else {} if self.demo else read_json(self.translation_path, {})
@@ -384,7 +394,7 @@ class DesktopTools:
             self.account_states.pop(key, None)
             self.account_unread.pop(key, None)
             for name in ('rich_drafts', 'format_drafts', 'reply_drafts', 'preview_cache', 'avatar_images',
-                         'translated', 'reply_cache', '_emoji_files', '_standard_emoji_documents',
+                         'translated', '_translation_directions', 'reply_cache', '_emoji_files', '_standard_emoji_documents',
                          '_emoji_text_color', '_avatar_status', '_avatar_displayed'):
                 mapping = getattr(self, name, {})
                 for item in list(mapping):
@@ -611,28 +621,41 @@ class DesktopTools:
             self.show_error(error)
         requests.submit('audio',fetch(),ready,failed,timeout=None)
 
-    def language_target(self, frame):
+    def language_target(self, frame, previous=None):
+        from .message_translation import watch_language
+        values = self.preferences.values
+        selected = configured_target(values)
+        if selected:
+            target = watch_language(selected)
+            ttk.Label(frame, text=tr('Translation language')+' · '+LANGUAGES.get(target, LANGUAGES[selected]),
+                      wraplength=360).pack(anchor='w', pady=8)
+            return lambda: target
         codes = list(LANGUAGES)
+        initial = previous if previous in codes else next(
+            (code for code in codes if watch_language(code) == previous), values.get('language', 'en'))
         choice = Choice(frame, values=list(LANGUAGES.values()))
-        choice.current(codes.index(self.preferences.values['language']))
+        choice.current(codes.index(initial))
         choice.pack(fill='x', pady=8)
-        return lambda: codes[choice.current()].split('-')[0]
+        return lambda: watch_language(codes[choice.current()])
 
     def translation_key(self):
         return f'{self.ui_account}:{self.active}'
 
     def translation_dialog(self):
         from .advanced_features import feature_enabled
-        from .chat_capabilities import chat_capabilities
-        can_translate = chat_capabilities(self).allows('translate') or (getattr(self, 'thread', None) is not None and getattr(self, 'account_premium', lambda: True)())
-        if not can_translate:
+        from .chat_capabilities import account_premium, chat_capabilities
+        def can_translate():
+            return (chat_capabilities(self).allows('translate') or
+                    getattr(self, 'thread', None) is not None and account_premium(self))
+        if not can_translate():
             return
         if not feature_enabled(self, 'chat_translation'):
             return self.complex_settings()
         if self.busy or self.active is None or self.demo: return
         window, frame = self.dialog('Translate chat', '540x330')
-        target = self.language_target(frame)
-        enabled = tk.BooleanVar(value=bool(self.chat_translations.get(self.translation_key())))
+        previous = self.chat_translations.get(self.translation_key())
+        target = self.language_target(frame, previous)
+        enabled = tk.BooleanVar(master=window, value=bool(previous))
         ttk.Checkbutton(frame, text=tr('Automatic translation (Premium)'), variable=enabled).pack(anchor='w', pady=8)
         ttk.Label(frame, text=tr('Translates loaded and incoming messages. Originals are preserved.'), wraplength=480).pack(anchor='w', pady=8)
         key, backend = self.translation_key(), self.service.backend
@@ -640,7 +663,7 @@ class DesktopTools:
         def save():
             if self.busy:return
             if (scope != (self.ui_account, self.active) or backend is not self.service.backend
-                    or not (chat_capabilities(self).allows('translate') or getattr(self, 'thread', None) is not None)):
+                    or not can_translate() or not feature_enabled(self, 'chat_translation')):
                 if window.winfo_exists():window.destroy()
                 return
             value = target() if enabled.get() else None
@@ -680,17 +703,20 @@ class DesktopTools:
         if not kinds:return
         backend, account, peer = self.service.backend, self.ui_account, self.active
         window, frame = self.dialog('Message tools', '450x350')
-        target = self.language_target(frame)
+        target = self.language_target(frame) if 'translate' in kinds else None
         def perform(kind):
-            if self.busy or (account, peer) != (self.ui_account, self.active) or kind not in DesktopTools.message_tool_kinds(self, message): return
-            language = target()
+            if (self.busy or backend is not self.service.backend or (account, peer) != (self.ui_account, self.active)
+                    or kind not in DesktopTools.message_tool_kinds(self, message)):
+                return
+            language = target() if target else None
             window.destroy()
             async def operation():
                 if kind == 'translate': return (await backend.translate_messages(peer, [message.id], language)).get(message.id)
                 if kind == 'summary': return await backend.summarize_message(peer, message.id, language)
                 return await backend.transcribe_audio(peer, message.id)
             def done(result):
-                if account != self.ui_account or result is None: return
+                if (account, peer) != (self.ui_account, self.active) or backend is not self.service.backend or result is None:
+                    return
                 self.result_dialog('Translation' if kind == 'translate' else 'Telegram AI', result)
                 if getattr(result, 'pending', False): self.status.set(tr('Transcription pending. Open this action again later.'))
             self.call(operation(), done, tr('Cargando...'))
@@ -724,7 +750,8 @@ class DesktopTools:
         target = self.language_target(frame)
         ttk.Label(frame, text=tr('Telegram processes this text. Availability and quotas depend on your account.'), wraplength=440).pack(anchor='w', pady=8)
         def request(mode):
-            if self.busy: return
+            if self.busy or (account, peer) != (self.ui_account, self.active) or backend is not self.service.backend:
+                return
             language = target()
             window.destroy()
             def apply(result):
@@ -736,8 +763,10 @@ class DesktopTools:
                 self.rich_drafts[(account, peer)] = custom
                 self.restore_custom_draft()
                 self.restore_formats(formats)
-            self.call(backend.compose_ai(original, spans, emojis, mode, language),
-                      lambda result: self.result_dialog('Telegram AI', result, apply), tr('Cargando...'))
+            def done(result):
+                if (account, peer) == (self.ui_account, self.active) and backend is self.service.backend:
+                    self.result_dialog('Telegram AI', result, apply)
+            self.call(backend.compose_ai(original, spans, emojis, mode, language), done, tr('Cargando...'))
         for mode, label in [('proofread', 'Proofread'), ('emojify', 'Add emojis'), ('translate', 'Translation')]:
             ttk.Button(frame, text=tr(label), command=lambda m=mode: request(m)).pack(fill='x', pady=4)
 

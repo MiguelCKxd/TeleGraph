@@ -78,6 +78,10 @@ def open_contact_settings(app, on_saved=None):
                     variable=variables['contact_round_avatar']).pack(anchor='w', pady=6)
     color_labels = [('background', 'Header background', 'Fondo de cabecera'), ('text', 'Header text', 'Texto de cabecera'),
                     ('accent', 'Avatar accent', 'Acento del avatar'), ('border_color', 'Header border', 'Borde de cabecera')]
+    from .gradient_controls import GradientControls, GradientMotionDraft
+    animation = GradientMotionDraft(appearance, app.preferences.values)
+    from .scrolling import FlowFrame
+    gradient_rows = []
     for suffix, en, es in color_labels:
         key = 'contact_' + suffix
         variable = variables[key] = tk.StringVar(value=current_values[key])
@@ -94,6 +98,12 @@ def open_contact_settings(app, on_saved=None):
                 variables[k].set(color.lower())
         ttk.Button(row, text=caption('Choose', 'Elegir'), command=choose).pack(side='left')
         ttk.Button(row, text=caption('Inherit', 'Heredar'), command=lambda v=variable: v.set('')).pack(side='left')
+        if suffix in ('background', 'accent'):
+            gradient_row = FlowFrame(appearance)
+            gradient_row.pack(fill='x')
+            def fallback(v=variable, p='selected' if suffix == 'accent' else 'panel'):
+                return v.get() if re.fullmatch(r'#[0-9a-fA-F]{6}', v.get()) else app_palette(app.preferences.values)[p]
+            gradient_rows.append(GradientControls(gradient_row, variables, current_values, key, fallback, motion=animation))
     ttk.Label(appearance, text=caption(
         'Blank colors inherit the app theme. Buttons retain the global borders, shadows and text effects. The width adapts to the available window space.',
         'Los colores vacíos heredan el tema. Los botones conservan los bordes, sombras y efectos de texto globales. El ancho se adapta al espacio disponible.'),
@@ -145,6 +155,8 @@ def open_contact_settings(app, on_saved=None):
     def reset_fields():
         for key, variable in variables.items():
             variable.set(CONTACT_DEFAULTS[key])
+        for gradient in gradient_rows:
+            gradient.refresh()
         for key, (choice, options) in choices.items():
             choice.current(options.index(CONTACT_DEFAULTS[key]))
         for group, order in orders.items():
@@ -169,6 +181,7 @@ def open_contact_settings(app, on_saved=None):
                 if validated_contact(values) != values:
                     raise ValueError(caption('Use valid sizes and #RRGGBB colors, or leave colors blank.',
                                              'Usa tamaños válidos y colores #RRGGBB, o deja los colores vacíos.'))
+                values['color_motion_exceptions'] = animation.read(app.preferences.values)['color_motion_exceptions']
             save_contact_preferences(app, values, on_saved)
         except (ValueError, OSError, tk.TclError) as error:
             app.show_error(error)

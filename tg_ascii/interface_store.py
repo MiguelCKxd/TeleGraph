@@ -1,6 +1,8 @@
 """Declarative, recoverable interface documents. Never executes imported code."""
 from copy import deepcopy
 from datetime import datetime, timezone
+from .desktop_alignment import LABELS as ALIGNMENTS
+from .action_menus import MENUS
 import math
 import json
 from pathlib import Path
@@ -10,23 +12,26 @@ import uuid
 
 from .preferences import MAX_SETTINGS_BYTES, LAYOUT_RANGES, PALETTE_OVERRIDES, read_json, write_json
 from .contact_appearance import CONTACT_DEFAULTS
-from .color_gradients import GRADIENT_KEYS
+from .color_gradients import GRADIENT_KEYS, SURFACE_KEYS
 
 SCHEMA = 1
 MAX_UNDO_STEPS = 100
 KINDS = ('button', 'menu', 'label', 'image', 'panel')
 APPEARANCE_KEYS = {
     'theme', 'font_size', 'font_family', 'text_color', 'background_color', 'accent_color',
-    'button_radius', 'menu_radius', 'bubble_radius', 'bubbles', 'compact', 'list_size', 'preview_lines', 'list_avatar_size', 'pinned_background', 'peer_colors',
+    'button_radius', 'menu_radius', 'bubble_radius', 'bubbles', 'bubble_tails', 'compact', 'list_size', 'preview_lines', 'list_avatar_size', 'pinned_background', 'peer_colors',
     'interface_background', 'adaptive_incoming', 'incoming_source', 'animated_emoji', 'inline_media', 'photo_previews',
 }
 APPEARANCE_KEYS.update(CONTACT_DEFAULTS)
+APPEARANCE_KEYS.update(MENUS)
+APPEARANCE_KEYS.update(ALIGNMENTS)
 APPEARANCE_KEYS.update(LAYOUT_RANGES)
 APPEARANCE_KEYS.update(PALETTE_OVERRIDES)
 APPEARANCE_KEYS.update(GRADIENT_KEYS)
+APPEARANCE_KEYS.update(SURFACE_KEYS)
 APPEARANCE_KEYS.update(('separators', 'separator_color', 'separator_intensity', 'separator_inset'))
-APPEARANCE_KEYS.update(('bubble_in_color', 'bubble_out_color'))
-APPEARANCE_KEYS.update(('list_title', 'list_title_mode', 'list_status', 'chat_top_gradient', 'header_stories', 'account_menu_status'))
+APPEARANCE_KEYS.update(('bubble_in_color', 'bubble_out_color', 'animate_color_stops', 'color_motion_exceptions'))
+APPEARANCE_KEYS.update(('list_title', 'list_title_mode', 'list_status', 'chat_top_gradient', 'header_stories', 'story_alignment', 'missed_call_color', 'account_menu_status'))
 
 
 def write_layout(path, document):
