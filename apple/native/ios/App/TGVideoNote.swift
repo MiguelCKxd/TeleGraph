@@ -400,7 +400,7 @@ struct TGNoteControl: View {
                     .background(speaking && !locked ? AnyShapeStyle(theme.danger) : theme.accentFill(theme.strong), in: Circle())
             } else {
                 Group {
-                    if locked { Text(">").font(theme.ems(1.15, bold: true)).foregroundStyle(theme.strong) }
+                    if locked { Text(">").font(theme.ems(1.15, bold: true)).foregroundStyle(theme.accentFill(theme.strong)) }
                     else { Text(camera ? "📹" : "🎙").font(theme.ems(1.15)) }
                 }
                 .frame(minWidth: 44, minHeight: 44)
@@ -900,7 +900,7 @@ struct TGVoiceHoldStrip: View {
                     withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) { blink = true }
                 }
             Text(recorder.clock).monospacedDigit()
-                .foregroundStyle(theme.text)
+                .foregroundStyle(theme.textStyle)
             Spacer(minLength: 4)
             if busy {
                 ProgressView()

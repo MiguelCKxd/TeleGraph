@@ -2,6 +2,24 @@
 // pinned chat must not rebuild the chat list or the animated emoji next to each name.
 import SwiftUI
 
+private struct TGListOuterInsetsKey: EnvironmentKey {
+    static let defaultValue = EdgeInsets()
+}
+
+extension EnvironmentValues {
+    var tgListOuterInsets: EdgeInsets {
+        get { self[TGListOuterInsetsKey.self] }
+        set { self[TGListOuterInsetsKey.self] = newValue }
+    }
+}
+
+private extension View {
+    /// Extend paint only. The scroll view, grabber and controls stay in their safe rectangles.
+    func extendingToListEdges(_ outer: EdgeInsets) -> some View {
+        padding(.leading, -outer.leading).padding(.trailing, -outer.trailing)
+    }
+}
+
 @available(iOS 17.0, *)
 @MainActor
 final class TGPinCoverage: ObservableObject {
@@ -21,6 +39,7 @@ final class TGPinCoverage: ObservableObject {
 
     func row(_ id: UUID, bottom: CGFloat?) {
         bottoms[id] = bottom
+        start.cover(to: bottoms.values.max() ?? 0)
         update()
     }
 
@@ -48,14 +67,17 @@ private final class TGPinSample {
 @available(iOS 17.0, *)
 struct TGPinMarker: View {
     nonisolated static let space = "tgListSurface"
+    @Environment(\.tgListOuterInsets) private var outer
     let edge: TGPinCoverage
     @State private var sample = TGPinSample()
 
     var body: some View {
         Color.clear
             .onGeometryChange(for: CGFloat.self) { proxy in
-                // The normal case (some pinned row below the top) needs no callbacks while scrolling.
-                min(260, proxy.frame(in: .named(Self.space)).maxY.rounded())
+                // List hosts its rows separately. Use the same coordinates as the
+                // underlay when painting beside them, including after swapping panes.
+                if outer.leading + outer.trailing > 0 { return proxy.frame(in: .global).maxY }
+                return min(260, proxy.frame(in: .named(Self.space)).maxY.rounded(.up))
             } action: { sample.last = $0; edge.row(sample.id, bottom: $0) }
             .onAppear { edge.row(sample.id, bottom: sample.last) }
             .onDisappear { edge.row(sample.id, bottom: nil) }
@@ -66,13 +88,14 @@ struct TGPinMarker: View {
 
 @available(iOS 17.0, *)
 struct TGListSurface: View {
+    @Environment(\.tgListOuterInsets) private var outer
     @ObservedObject var edge: TGPinCoverage
-    let base: Color
+    let base: AnyShapeStyle
     let pins: Bool
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        base.overlay { if pins { theme.pinnedFill.opacity(edge.fraction) } }
+        Rectangle().fill(base).overlay { if pins { theme.pinnedFill.extendingToListEdges(outer).opacity(edge.fraction) } }
             .allowsHitTesting(false)
     }
 }
@@ -83,6 +106,7 @@ struct TGClassicListBar<Content: View>: View {
     let pins: Bool
     @ViewBuilder let content: () -> Content
     @Environment(\.tgTheme) private var theme
+    @Environment(\.tgListOuterInsets) private var outer
 
     var body: some View {
         var header = theme
@@ -92,6 +116,11 @@ struct TGClassicListBar<Content: View>: View {
             header.presentation.panelColor = theme.pinnedFill
         }
         return content().environment(\.tgTheme, header)
+            .background {
+                if pins && edge.fraction > 0 && outer.leading + outer.trailing > 0 {
+                    theme.pinnedFill.extendingToListEdges(outer).allowsHitTesting(false)
+                }
+            }
     }
 }
 
@@ -241,23 +270,61 @@ private struct TGHeaderBlur: UIViewRepresentable {
 /// The conversation preference is independent of every list preference.
 @available(iOS 17.0, *)
 struct TGChatTopFade: View {
+    let sample: TGChatHeaderArt.Value
+    private var art: TGChatHeaderArt.Sample? { sample.art }
+
+    // Only the wallpaper replica needs holes. The variable blur still sees
+    // the whole conversation. Resolve visible contours in the header's space
+    // without publishing scroll offsets or taking snapshots of the history.
+    private func contours(_ proxy: GeometryProxy, y: CGFloat, height: CGFloat) -> Path {
+        let band = CGRect(x: 0, y: y, width: proxy.size.width, height: height)
+        var path = Path()
+        for bubble in sample.bubbles {
+            let frame = proxy[bubble.bounds]
+            guard frame.intersects(band) else { continue }
+            path.addPath(bubble.shape.path(in: frame.offsetBy(dx: 0, dy: -y)))
+        }
+        return path
+    }
     @Environment(\.tgTheme) private var theme
     @Environment(\.accessibilityReduceTransparency) private var reduced
 
     var body: some View {
         GeometryReader { proxy in
             let bar = TGListBarBounds(proxy)
+            // ChatControllerNode and WallpaperEdgeEffectNodeImpl use a
+            // different falloff from the list, tied to the wallpaper itself.
+            let height = max(100, bar.height + 34)
+            let y = bar.height + 34 - height - bar.offset
+            let alpha: Double = art == nil ? 0.85 : art?.pattern == true ? 0.75 : 0.7
             if reduced {
-                theme.bar
-                    .frame(height: bar.height)
-                    .offset(y: -bar.offset)
+                Rectangle().fill(theme.barStyle).frame(height: bar.height).offset(y: -bar.offset)
             } else {
-                // Blur the already composited conversation. Painting its wallpaper
-                // again here would cover the bubbles as they cross the header.
-                let height = max(100, bar.height + 34)
-                TGHeaderBlur(length: 80, radius: 12)
-                    .frame(height: height)
-                    .offset(y: bar.height + 34 - height - bar.offset)
+                ZStack(alignment: .top) {
+                    theme.backdrop
+                        .overlay(alignment: .topLeading) {
+                            if let art {
+                                let rect = proxy[art.bounds]
+                                TGHeaderArtLayer(sample: art, size: rect.size)
+                                    .offset(x: rect.minX, y: rect.minY - y)
+                            }
+                        }
+                        .clipped()
+                        .compositingGroup()
+                        .opacity(alpha)
+                        .mask {
+                            TGTopEdge.tintMask(height: height, length: 80)
+                                .overlay {
+                                    contours(proxy, y: y, height: height)
+                                        .fill(.black).blendMode(.destinationOut)
+                                }
+                                .compositingGroup()
+                        }
+                    TGHeaderBlur(length: 80, radius: 1)
+                        .frame(height: max(80, height - 24))
+                }
+                .frame(height: height)
+                .offset(y: y)
             }
         }
         .allowsHitTesting(false)
@@ -283,7 +350,7 @@ struct TGListFade: View {
                     TGHeaderBlur(length: max(0, length - 4), radius: 1)
                         .frame(height: TGTopEdge.blurHeight(height, length: length))
                 }
-                TGListSurface(edge: edge, base: theme.background, pins: pins)
+                TGListSurface(edge: edge, base: theme.backgroundStyle, pins: pins)
                     .compositingGroup()
                     .opacity(reduced ? 1 : 0.85)
                     .mask(TGTopEdge.tintMask(height: height, length: length))
@@ -313,6 +380,7 @@ private struct TGListBarBounds {
 /// background. Rows still scroll above this layer, under the existing fade.
 @available(iOS 17.0, *)
 struct TGListBarUnderlay: View {
+    @Environment(\.tgListOuterInsets) private var outer
     @ObservedObject var edge: TGPinCoverage
     @Environment(\.tgTheme) private var theme
 
@@ -320,6 +388,7 @@ struct TGListBarUnderlay: View {
         GeometryReader { proxy in
             let bar = TGListBarBounds(proxy)
             theme.pinnedFill
+                .extendingToListEdges(outer)
                 .opacity(edge.fraction)
                 .frame(height: bar.height)
                 .offset(y: -bar.offset)
@@ -349,7 +418,7 @@ struct TGListTopSurface: View {
                     TGListFade(edge: edge, pins: pins, continuous: folders)
                         .frame(height: bar.height + (folders ? 0 : search ? 8 : 14))
                 } else {
-                    TGListSurface(edge: edge, base: theme.glassBars ? .clear : theme.bar, pins: pins)
+                    TGListSurface(edge: edge, base: theme.glassBars ? AnyShapeStyle(Color.clear) : theme.barStyle, pins: pins)
                         .frame(height: bar.height)
                 }
             }
@@ -389,20 +458,24 @@ struct TGListNavigationSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .toolbarBackground(theme.glassBars ? AnyShapeStyle(.ultraThinMaterial) : theme.fill(theme.bar), for: .navigationBar)
+            .toolbarBackground(theme.glassBars ? AnyShapeStyle(.ultraThinMaterial) : theme.barFill, for: .navigationBar)
             .toolbarBackground(visibility, for: .navigationBar)
             .tgCustomEdge(pins || theme.presentation.telegramBlur)
     }
 }
 
 @available(iOS 17.0, *)
-struct TGFolderPill: ViewModifier {
+struct TGFolderPill<Lens: View>: ViewModifier {
     let enabled: Bool
+    @ViewBuilder let lens: () -> Lens
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *), enabled {
+            // The moving lens belongs between the glass track and the
+            // labels. In front it would refract and blur the glyphs.
             content.clipShape(Capsule())
-                .glassEffect(.regular.interactive(), in: Capsule())
+                .background { lens() }
+                .background { Capsule().fill(.clear).glassEffect(.regular.interactive(), in: Capsule()) }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 4)
         } else {
@@ -418,7 +491,13 @@ struct TGFolderPill: ViewModifier {
 @MainActor
 final class TGPinStart: ObservableObject {
     @Published private(set) var height: CGFloat = 0
+    @Published private(set) var end: CGFloat = 0
     private var current: UUID?
+
+    func cover(to bottom: CGFloat) {
+        let next = max(0, bottom)
+        if end != next { end = next }
+    }
 
     func mark(_ id: UUID, _ top: CGFloat?) {
         guard top != nil || current == id else { return }
@@ -430,12 +509,14 @@ final class TGPinStart: ObservableObject {
 @available(iOS 17.0, *)
 struct TGPinStartMarker: View {
     let edge: TGPinStart
+    @Environment(\.tgListOuterInsets) private var outer
     @State private var sample = TGPinSample()
 
     var body: some View {
         Color.clear
             .onGeometryChange(for: CGFloat.self) { proxy in
-                max(0, proxy.frame(in: .named(TGPinMarker.space)).minY.rounded(.up))
+                if outer.leading + outer.trailing > 0 { return max(0, proxy.frame(in: .global).minY) }
+                return max(0, proxy.frame(in: .named(TGPinMarker.space)).minY.rounded(.up))
             } action: { sample.last = $0; edge.mark(sample.id, $0) }
             .onAppear { if let last = sample.last { edge.mark(sample.id, last) } }
             .onDisappear { edge.mark(sample.id, nil) }
@@ -446,13 +527,22 @@ struct TGPinStartMarker: View {
 
 @available(iOS 17.0, *)
 struct TGPinUnderlay: View {
+    @Environment(\.tgListOuterInsets) private var outer
     @ObservedObject var edge: TGPinStart
     @Environment(\.tgTheme) private var theme
 
     var body: some View {
-        theme.pinnedFill.frame(height: edge.height)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        GeometryReader { proxy in
+            // Both the modern navigation bar and the classic header can move
+            // this layer down. Only draw up to the last row's actual bottom.
+            let landscape = outer.leading + outer.trailing > 0
+            let length = max(edge.end, edge.height) - proxy.frame(in: .global).minY
+            theme.pinnedFill
+                .extendingToListEdges(outer)
+                .frame(height: landscape ? max(0, length) : edge.height)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

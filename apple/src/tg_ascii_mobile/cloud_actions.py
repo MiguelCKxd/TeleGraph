@@ -17,6 +17,95 @@ def visibility(core):
     return restricted
 
 
+async def composer_identity(core, backend, peer, topic, args, check, restricted):
+    """Read available authors only for a visible composer. A tap always rechecks permissions."""
+    import time
+    from telethon import functions as f, types as t, utils
+    from tg_ascii import send_as
+    from tg_ascii.cloud_panel import Context, act, row, s, title_of, view
+    from tg_ascii.peer_tools import is_secret_peer
+
+    empty = view(s('Send as', 'Enviar como'))
+    if (type(peer) is not int or is_secret_peer(peer) or utils.resolve_id(peer)[1] != t.PeerChannel
+            or topic is not None and (type(topic) is not int or not 0 < topic < 2**31)
+            or set(args) not in ({'picker'}, {'picker', 'token'}) or restricted(None, None, peer)):
+        raise ValueError('Invalid context.')
+    chat = next((item for item in core.chats if item.id == peer), None)
+    if core.open_send_rules(peer, chat).get('can_send') is False:
+        return empty
+    ctx = Context(backend, peer, topic, args, check, restricted)
+    choosing = 'token' in args
+    selected = ctx.take('composer_author', once=True) if choosing else None
+    # Short-lived, session-local cache. No tokens or selections are shared across chats or topics.
+    cache = backend.__dict__.setdefault('_composer_authors', {})
+    now = time.monotonic()
+    record = cache.get(peer)
+    if choosing or not record or record[0] <= now:
+        target, authors = await send_as.options(backend, peer)
+        check()
+        if utils.get_peer_id(target) != peer:
+            raise ValueError('Chat changed.')
+        if len(cache) >= 24 and peer not in cache:
+            cache.pop(next(iter(cache)))
+        cache[peer] = (now + 30, authors)
+    else:
+        authors = record[1]
+    allowed = {key: obj for key, obj in authors.items() if not restricted(None, obj, key)}
+    if choosing:
+        # Membership, account restrictions or write rights can change during GetSendAs.
+        current = next((item for item in core.chats if item.id == peer), None)
+        if (selected not in allowed or len(allowed) < 2
+                or core.open_send_rules(peer, current).get('can_send') is False
+                or restricted(None, getattr(current, 'entity', None), peer)):
+            raise PermissionError('Sender unavailable.')
+        name = title_of(allowed[selected])
+        await ctx.rpc(f.messages.SaveDefaultSendAsRequest(target, utils.get_input_peer(allowed[selected])))
+        backend.__dict__.setdefault('_default_authors', {})[peer] = (selected, name)
+        send_as.choose(backend, peer, selected, name)
+        core.patch_chat(peer)
+    elif len(allowed) < 2:
+        return empty
+    else:
+        # A read must never set an explicit sender or consume a one-off choice.
+        selected = send_as.selection(backend, peer)[0]
+        if selected not in allowed:
+            full = getattr(backend, '_capability_full', {}).get(peer)
+            if full is None:
+                # The history/header request may already have populated full_chat.
+                from_cache = record and record[0] > now and len(record) > 2
+                if from_cache:
+                    selected = record[2]
+                else:
+                    if record and record[0] > now:
+                        target = await ctx.resolve()
+                    full = (await ctx.rpc(f.channels.GetFullChannelRequest(target))).full_chat
+            if full is not None:
+                default = getattr(full, 'default_send_as', None)
+                selected = utils.get_peer_id(default) if default else None
+            if selected is None:
+                channel = getattr(chat, 'kind', '') == 'channel' or getattr(allowed.get(peer), 'broadcast', False)
+                selected = peer if channel or ctx.me not in allowed else ctx.me
+            if selected not in allowed:
+                return empty
+            cache[peer] = (cache[peer][0], authors, selected)
+    rows = []
+    for ident, person in allowed.items():
+        count = getattr(person, 'participants_count', None)
+        if ident > 0:
+            detail = s('Personal account', 'Cuenta personal')
+        elif getattr(person, 'broadcast', False):
+            detail = s('Channel', 'Canal')
+            if type(count) is int and count >= 0:
+                unit = s('subscriber', 'suscriptor') if count == 1 else s('subscribers', 'suscriptores')
+                detail = f'{count} {unit}' if unit not in ('subscriber', 'subscribers') else f'{detail} · {count}'
+        else:
+            detail = s('Linked discussion group', 'Grupo de conversación') if ident == peer else s('Group', 'Grupo')
+        token = ctx.token('composer_author', ident)
+        rows.append(row(title_of(person), detail, avatar=ident, selected=ident == selected,
+                        action=act(s('Send as', 'Enviar como'), 'identity', {'picker': True, 'token': token})))
+    return view(empty['title'], rows, done=choosing, sender_id=selected, sender_name=title_of(allowed[selected]))
+
+
 async def show_panel(core,account,page,peer,topic_id,args):
     from tg_ascii.cloud_panel import panel
     from .story_actions import story_row
@@ -27,6 +116,9 @@ async def show_panel(core,account,page,peer,topic_id,args):
         if getattr(core,'in_background',False):
             raise PermissionError('Inactive')
     check()
+    if page == 'identity' and isinstance(args, dict) and args.get('picker') is True:
+        async with asyncio.timeout(12):
+            return await composer_identity(core, backend, peer, topic_id, args, check, restricted)
     if page == 'account_emoji':
         doc_id = (args or {}).get('id') if isinstance(args,dict) else None
         if not isinstance(doc_id,str) or not doc_id.isdecimal() or len(doc_id)>20 or not any(

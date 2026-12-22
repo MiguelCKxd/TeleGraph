@@ -40,6 +40,8 @@ val TG_METHODS: List<String> = listOf(
     "cache_size",
     "call_action",
     "call_frames",
+    "call_history_delete",
+    "call_link",
     "call_pip",
     "call_state",
     "calls",
@@ -113,6 +115,7 @@ val TG_METHODS: List<String> = listOf(
     "export_open",
     "export_start",
     "export_status",
+    "folder_bulk",
     "folder_details",
     "folder_leave_suggestions",
     "folder_link_preview",
@@ -145,6 +148,7 @@ val TG_METHODS: List<String> = listOf(
     "group_call_manage",
     "group_call_state",
     "group_change",
+    "history_cached",
     "install_pack",
     "join",
     "join_folder_link",
@@ -209,6 +213,7 @@ val TG_METHODS: List<String> = listOf(
     "older",
     "open",
     "open_file",
+    "open_home_icons",
     "open_profile_photo",
     "open_url",
     "outbox_edit",
@@ -337,6 +342,8 @@ val TG_METHODS: List<String> = listOf(
     "story_delete",
     "story_hide",
     "story_link",
+    "story_live",
+    "story_options",
     "story_pin",
     "story_react",
     "story_read",
@@ -411,6 +418,7 @@ val TG_EVENT_TYPES: List<String> = listOf(
     "native_call",
     "news_settings",
     "notice_revoked",
+    "notification_route",
     "other_account",
     "outbox",
     "peer_palettes",
@@ -536,12 +544,22 @@ class TGApi(private val client: TGClient) {
         client.call("call_action", params("action" to action, "peer" to peer, "token" to token, "video" to video, "value" to value))
     suspend fun callFrames(token: Any?): Any? =
         client.call("call_frames", params("token" to token))
+    /**
+     * One confirmed call group or a separate, explicit whole-history action.
+     */
+    suspend fun callHistoryDelete(account: Any?, peer: Any? = Unset, ids: Any? = Unset, clear: Any? = Unset, everyone: Any? = Unset): Any? =
+        client.call("call_history_delete", params("account" to account, "peer" to peer, "ids" to ids, "clear" to clear, "everyone" to everyone))
+    /**
+     * Keep the call handle private and bind revocation to the creating account.
+     */
+    suspend fun callLink(account: Any?, action: Any?, token: Any? = Unset): Any? =
+        client.call("call_link", params("account" to account, "action" to action, "token" to token))
     suspend fun callPip(token: Any?, group: Any? = Unset): Any? =
         client.call("call_pip", params("token" to token, "group" to group))
     suspend fun callState(): Any? =
         client.call("call_state", params())
-    suspend fun calls(offset: Any? = Unset, missed: Any? = Unset): Any? =
-        client.call("calls", params("offset" to offset, "missed" to missed))
+    suspend fun calls(offset: Any? = Unset, missed: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("calls", params("offset" to offset, "missed" to missed, "account" to account))
     /**
      * List Telegram colour themes. Only shared emoji themes can be applied to a conversation.
      */
@@ -566,8 +584,8 @@ class TGApi(private val client: TGClient) {
         client.call("clear_chat", params("peer" to peer, "everyone" to everyone))
     suspend fun clearNotifyExceptions(account: Any?, kind: Any? = Unset): Any? =
         client.call("clear_notify_exceptions", params("account" to account, "kind" to kind))
-    suspend fun close(peer: Any? = Unset, window: Any? = Unset): Any? =
-        client.call("close", params("peer" to peer, "window" to window))
+    suspend fun close(peer: Any? = Unset, window: Any? = Unset, account: Any? = Unset): Any? =
+        client.call("close", params("peer" to peer, "window" to window, "account" to account))
     /**
      * Open the post's discussion in the requesting window.
      */
@@ -765,6 +783,11 @@ class TGApi(private val client: TGClient) {
     suspend fun exportStatus(peer: Any?, account: Any?, id: Any?): Any? =
         client.call("export_status", params("peer" to peer, "account" to account, "id" to id))
     /**
+     * Apply one confirmed action to the visible membership, never to a different account or a new chat.
+     */
+    suspend fun folderBulk(folder: Any?, action: Any?, account: Any?): Any? =
+        client.call("folder_bulk", params("folder" to folder, "action" to action, "account" to account))
+    /**
      * One folder as the editor shows it: name (and its emoji), icon, colour, chat types, chosen and
      * excluded chats; ``folder`` None: a new, empty one. Also the icons Telegram offers.
      */
@@ -882,6 +905,11 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun groupChange(peer: Any?, field: Any?, value: Any? = Unset, key: Any? = Unset, account: Any? = Unset): Any? =
         client.call("group_change", params("peer" to peer, "field" to field, "value" to value, "key" to key, "account" to account))
+    /**
+     * Recover an already loaded main chat page after a dropped event without opening or reading it.
+     */
+    suspend fun historyCached(account: Any?, peer: Any?): Any? =
+        client.call("history_cached", params("account" to account, "peer" to peer))
     suspend fun installPack(id: Any?): Any? =
         client.call("install_pack", params("id" to id))
     suspend fun join(peer: Any?): Any? =
@@ -1099,6 +1127,11 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun openFile(peer: Any?, id: Any?, action: Any? = Unset, account: Any? = Unset): Any? =
         client.call("open_file", params("peer" to peer, "id" to id, "action" to action, "account" to account))
+    /**
+     * Open the local home icon editor from the unlocked primary window.
+     */
+    suspend fun openHomeIcons(account: Any?): Any? =
+        client.call("open_home_icons", params("account" to account))
     suspend fun openProfilePhoto(peer: Any?, account: Any?, action: Any?, photo: Any? = Unset, offset: Any? = Unset): Any? =
         client.call("open_profile_photo", params("peer" to peer, "account" to account, "action" to action, "photo" to photo, "offset" to offset))
     suspend fun openUrl(url: Any?): Any? =
@@ -1171,8 +1204,8 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun profileTab(peer: Any?, kind: Any?, offset: Any? = Unset): Any? =
         client.call("profile_tab", params("peer" to peer, "kind" to kind, "offset" to offset))
-    suspend fun publishStory(account: Any?, key: Any?, caption: Any? = Unset, audience: Any? = Unset): Any? =
-        client.call("publish_story", params("account" to account, "key" to key, "caption" to caption, "audience" to audience))
+    suspend fun publishStory(account: Any?, key: Any?, caption: Any? = Unset, audience: Any? = Unset, options: Any? = Unset): Any? =
+        client.call("publish_story", params("account" to account, "key" to key, "caption" to caption, "audience" to audience, "options" to options))
     /**
      * The code of a person (peer) or of this account (no peer): its link, the label under it, its modules
      * and, for your own, the look you chose and the colours to choose from.
@@ -1209,7 +1242,7 @@ class TGApi(private val client: TGClient) {
     suspend fun reactions(peer: Any?, id: Any?): Any? =
         client.call("reactions", params("peer" to peer, "id" to id))
     /**
-     * End a preview: mark the chat as read now.
+     * End a preview only while its conversation is still open.
      */
     suspend fun read(peer: Any?): Any? =
         client.call("read", params("peer" to peer))
@@ -1229,7 +1262,7 @@ class TGApi(private val client: TGClient) {
     suspend fun removeNotifyException(peer: Any?, account: Any?): Any? =
         client.call("remove_notify_exception", params("peer" to peer, "account" to account))
     /**
-     * Put the folders in ``order`` (their ids) in Telegram; «All chats» keeps its place.
+     * Zero explicitly positions All chats. Older clients omit it to preserve the server position.
      */
     suspend fun reorderFolders(order: Any?, account: Any? = Unset): Any? =
         client.call("reorder_folders", params("order" to order, "account" to account))
@@ -1510,6 +1543,10 @@ class TGApi(private val client: TGClient) {
         client.call("story_hide", params("account" to account, "peer" to peer, "hidden" to hidden))
     suspend fun storyLink(account: Any?, peer: Any?, id: Any?): Any? =
         client.call("story_link", params("account" to account, "peer" to peer, "id" to id))
+    suspend fun storyLive(account: Any?, action: Any?, options: Any? = Unset, token: Any? = Unset): Any? =
+        client.call("story_live", params("account" to account, "action" to action, "options" to options, "token" to token))
+    suspend fun storyOptions(account: Any?, peer: Any? = Unset): Any? =
+        client.call("story_options", params("account" to account, "peer" to peer))
     suspend fun storyPin(account: Any?, id: Any?, pinned: Any? = Unset): Any? =
         client.call("story_pin", params("account" to account, "id" to id, "pinned" to pinned))
     suspend fun storyReact(account: Any?, peer: Any?, id: Any?, emoji: Any? = Unset): Any? =

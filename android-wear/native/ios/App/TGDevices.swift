@@ -232,7 +232,7 @@ struct TGDevicesScreen: View {
 
     private var classicBody: some View {
         ZStack {
-            theme.background.ignoresSafeArea()
+            theme.backdrop.ignoresSafeArea()
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
@@ -265,10 +265,10 @@ struct TGDevicesScreen: View {
                             }
                             classicSection("") {
                                 HStack(spacing: theme.emLength(0.4)) {
-                                    Text(store.t("End inactive sessions after")).font(theme.ems(0.95)).foregroundStyle(theme.text)
+                                    Text(store.t("End inactive sessions after")).font(theme.ems(0.95)).foregroundStyle(theme.textStyle)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     ttlMenu {
-                                        Text(devices.daysLabel(devices.ttl) + " ▾").font(theme.ems(0.95)).foregroundStyle(theme.text)
+                                        Text(devices.daysLabel(devices.ttl) + " ▾").font(theme.ems(0.95)).foregroundStyle(theme.textStyle)
                                             .padding(.horizontal, theme.emLength(0.5)).padding(.vertical, theme.emLength(0.25))
                                             .overlay(theme.buttonShape.stroke(theme.line, lineWidth: 1))
                                             .frame(minHeight: 44)
@@ -295,7 +295,8 @@ struct TGDevicesScreen: View {
     private func classicSection<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: theme.emLength(0.45)) {
             if !title.isEmpty {
-                Text(title).font(theme.ems(0.95, bold: true)).foregroundStyle(theme.strong).accessibilityAddTraits(.isHeader)
+                Text(title).font(theme.ems(0.95, bold: true)).foregroundStyle(theme.accentFill(theme.strong)).accessibilityAddTraits(.isHeader)
+                    .tgTextAlignment(theme, .sheet)
             }
             content()
         }
@@ -326,7 +327,7 @@ struct TGDevicesScreen: View {
 
     private func classicToggle(_ label: String, _ isOn: Binding<Bool>) -> some View {
         HStack(spacing: theme.emLength(0.4)) {
-            Text(label).font(theme.ems(0.95)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
+            Text(label).font(theme.ems(0.95)).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             TGToggle(isOn: isOn, label: label)
         }
@@ -367,7 +368,7 @@ struct TGDevicesScreen: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .refreshable { await devices.load() }
-        .background(theme.background.ignoresSafeArea())
+        .background(theme.backdrop.ignoresSafeArea())
         .navigationTitle(store.t("Devices"))
         .navigationBarTitleDisplayMode(.inline)
         .tgBarBackground(theme)
@@ -377,7 +378,7 @@ struct TGDevicesScreen: View {
     @ViewBuilder private var modernStatus: some View {
         if let failed = devices.failed {
             VStack(spacing: 12) {
-                Text(failed).font(theme.font(.body)).foregroundStyle(theme.secondary).multilineTextAlignment(.center)
+                Text(failed).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle).multilineTextAlignment(.center)
                 Button(store.t("Retry")) { Task { await devices.load() } }
                     .buttonStyle(.bordered).tint(theme.controlStrong).font(theme.font(.body, bold: true))
             }
@@ -385,21 +386,21 @@ struct TGDevicesScreen: View {
         } else {
             HStack(spacing: 10) {
                 ProgressView().tint(theme.secondary)
-                Text(store.t("Cargando...")).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                Text(store.t("Cargando...")).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle)
             }
             .frame(maxWidth: .infinity, minHeight: 120)
         }
     }
 
     private func header(_ text: String) -> some View {
-        Text(text).font(theme.font(.footnote)).foregroundStyle(theme.secondary).textCase(nil)
+        Text(text).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle).textCase(nil)
     }
 
     @ViewBuilder private var sessionSections: some View {
         Section { ForEach(devices.mine) { modernCard($0) } } header: { header(store.t("This device")) }
         Section {
             if devices.others.isEmpty {
-                Text(store.t("No other sessions.")).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                Text(store.t("No other sessions.")).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle)
                     .listRowBackground(theme.panel)
             } else {
                 ForEach(devices.others) { modernCard($0) }
@@ -419,10 +420,10 @@ struct TGDevicesScreen: View {
         Section {
             ttlMenu {
                 HStack(spacing: 12) {
-                    Text(store.t("End inactive sessions after")).font(theme.font(.body)).foregroundStyle(theme.text)
+                    Text(store.t("End inactive sessions after")).font(theme.font(.body)).foregroundStyle(theme.textStyle)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(devices.daysLabel(devices.ttl)).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                    Text(devices.daysLabel(devices.ttl)).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle)
                     Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(theme.muted)
                 }
                 .contentShape(Rectangle())
@@ -434,41 +435,41 @@ struct TGDevicesScreen: View {
     private var scanSection: some View {
         Section {
             Button { Task { await devices.scan() } } label: {
-                Label(store.t("Scan QR code"), systemImage: "qrcode.viewfinder").font(theme.font(.body)).foregroundStyle(theme.controlStrong)
+                Label(store.t("Scan QR code"), systemImage: "qrcode.viewfinder").font(theme.font(.body)).foregroundStyle(theme.controlStrongStyle)
             }
             .listRowBackground(theme.panel)
             Button { devices.picking = true } label: {
-                Label(store.t("From a photo"), systemImage: "photo").font(theme.font(.body)).foregroundStyle(theme.controlStrong)
+                Label(store.t("From a photo"), systemImage: "photo").font(theme.font(.body)).foregroundStyle(theme.controlStrongStyle)
             }
             .listRowBackground(theme.panel)
         } footer: {
             Text(store.t("Scan the login QR code shown on another device to sign it in with this account."))
-                .font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                .font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
         }
     }
 
     private func modernCard(_ session: TGSession) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Image(systemName: tgDeviceSymbol(session)).font(.title3).foregroundStyle(theme.controlStrong).frame(width: 28)
+                Image(systemName: tgDeviceSymbol(session)).font(.title3).foregroundStyle(theme.controlStrongStyle).frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.name.isEmpty ? store.t("Devices") : session.name).font(theme.font(.body, bold: true))
-                        .foregroundStyle(theme.text)
+                        .foregroundStyle(theme.textStyle)
                     if !session.details.isEmpty {
-                        Text(session.details).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                        Text(session.details).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-            Text(devices.times(session)).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+            Text(devices.times(session)).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
                 .fixedSize(horizontal: false, vertical: true)
             if !session.current {
                 Toggle(isOn: Binding(get: { session.calls }, set: { on in Task { await devices.flag(session, calls: on) } })) {
-                    Text(store.t("Accept calls")).font(theme.font(.body)).foregroundStyle(theme.text)
+                    Text(store.t("Accept calls")).font(theme.font(.body)).foregroundStyle(theme.textStyle)
                 }
                 .tint(theme.controlStrong)
                 Toggle(isOn: Binding(get: { session.secretChats }, set: { on in Task { await devices.flag(session, secretChats: on) } })) {
-                    Text(store.t("Accept secret chats")).font(theme.font(.body)).foregroundStyle(theme.text)
+                    Text(store.t("Accept secret chats")).font(theme.font(.body)).foregroundStyle(theme.textStyle)
                 }
                 .tint(theme.controlStrong)
                 Button(role: .destructive) { devices.end(session) } label: {

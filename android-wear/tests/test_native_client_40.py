@@ -64,12 +64,15 @@ fun main(arguments: Array<String>): Unit = runBlocking {
     if (arguments.getOrNull(2) == "burst") {
         var count = 0
         var locked = false
+        var unicode = false
         client.events().first { event ->
+            if (event.type == "history") unicode = (event.data as JSONObject).optString("text") ==
+                "A\u0085B\u2028C\u2029🥝\r\n" + "x".repeat(90_000)
             if (event.type == "message" && ++count == 1) delay(150)  // UI busy while the stream fills
             if (event.type == "lock") locked = event.data == true
             event.type == "reconnected"
         }
-        println(JSONObject().put("count", count).put("locked", locked))
+        println(JSONObject().put("count", count).put("locked", locked).put("unicode", unicode))
         System.out.flush()
         Runtime.getRuntime().halt(0)
     }
@@ -174,7 +177,9 @@ class NativeClients(unittest.IsolatedAsyncioTestCase):
                 writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n')
                 if len(connections) == 1:
                     writer.write(b'data: {"type":"message","data":1}\n\n' * 180)
-                    writer.write(b'data: {"type":"lock","data":true}\n\n')
+                    history = {'type':'history', 'data':{'text':'A\u0085B\u2028C\u2029🥝\r\n' + 'x'*90_000}}
+                    writer.write(b'data: ' + json.dumps(history, ensure_ascii=False).encode() + b'\r\n\r\n')
+                    writer.write(b'data: {"type":"lock","data":true}\r\n\r\n')
                 await writer.drain()
             finally:
                 writer.close()
@@ -190,7 +195,7 @@ class NativeClients(unittest.IsolatedAsyncioTestCase):
                     process.kill()
                     await process.wait()
         self.assertEqual(process.returncode, 0, err.decode())
-        self.assertEqual(json.loads(out), {"count": 180, "locked": True})
+        self.assertEqual(json.loads(out), {"count": 180, "locked": True, "unicode": True})
 
 
 if __name__ == '__main__':

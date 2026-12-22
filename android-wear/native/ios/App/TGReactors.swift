@@ -180,7 +180,7 @@ struct TGReactorsSheet: View {
         HStack(spacing: 12) {
             avatar(person)
             VStack(alignment: .leading, spacing: 2) {
-                Text(person.name).font(font(.body, 1)).foregroundStyle(theme.text).lineLimit(1)
+                Text(person.name).font(font(.body, 1)).foregroundStyle(theme.textStyle).lineLimit(1)
                 Text(when(person.date)).font(font(.footnote, 0.8)).foregroundStyle(modern ? theme.secondary : theme.muted)
                     .lineLimit(1)
             }
@@ -195,7 +195,7 @@ struct TGReactorsSheet: View {
     @ViewBuilder private func avatar(_ person: TGReactor) -> some View {
         let initials = String(person.name.prefix(1)).uppercased()
         let fallback = Circle().fill(theme.strong.opacity(0.25))
-            .overlay(Text(initials).font(font(.subheadline, 0.9, bold: true)).foregroundStyle(theme.text))
+            .overlay(Text(initials).font(font(.subheadline, 0.9, bold: true)).foregroundStyle(theme.textStyle))
         if let account = conversation.account {
             TGCachedImage(url: store.client.resource("/avatar", ["peer": String(person.peer), "account_key": account]), side: 38) {
                 fallback
@@ -255,7 +255,7 @@ struct TGReactorsSheet: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button(store.t("Cerrar")) { then {} }.foregroundStyle(theme.controlStrong)
+                            Button(store.t("Cerrar")) { then {} }.foregroundStyle(theme.controlStrongStyle)
                         }
                     }
                 }

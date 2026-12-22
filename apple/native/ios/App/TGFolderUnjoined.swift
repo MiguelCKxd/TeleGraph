@@ -83,7 +83,7 @@ struct TGFolderUnjoined: View {
         HStack(spacing: 12) {
             TGModernChatAvatar(store: store, chat: peer.chat, size: modern ? 46 : 38)
             VStack(alignment: .leading, spacing: 2) {
-                Text(peer.name).font(theme.font(.body, bold: true)).foregroundStyle(theme.text).lineLimit(1)
+                Text(peer.name).font(theme.font(.body, bold: true)).foregroundStyle(theme.textStyle).lineLimit(1)
                 Text(store.t(peer.kind == "channel" ? "Channel" : "Group"))
                     .font(theme.font(.subheadline)).foregroundStyle(theme.muted).lineLimit(1)
             }

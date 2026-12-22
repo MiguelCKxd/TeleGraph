@@ -12,7 +12,7 @@ const groups = [
   {peer:3,name:'Expired',kind:'user',read_max:0,stories:[story(2,now-1)]},
   {peer:4,name:'Hidden',kind:'user',hidden:true,read_max:0,stories:[story(6)]},
 ];
-const chats = Array.from({length:34}, (_,i) => ({id:i+1,name:'Chat '+(i+1),kind:'user',photo:'0',unread:i===0?8:0,
+const chats = Array.from({length:34}, (_,i) => ({id:i+1,name:'Chat '+(i+1),kind:'user',photo:i===0?'576':'0',unread:i===0?8:0,
   unread_mark:i===1,muted:i===1,pinned:i<3,preview:'Preview'}));
 const folders = [{id:15,title:'Family',chats:[1,2,3],pins:[1]},{id:18,title:'Other',chats:[2,3]}];
 
@@ -53,7 +53,7 @@ const folders = [{id:15,title:'Family',chats:[1,2,3],pins:[1]},{id:18,title:'Oth
         await new Promise(resolve => {release = resolve; mediaReady();});
         return route.fulfill(photo);
       }
-      if (name === '/avatar') return route.fulfill(photo);
+      if (name === '/avatar') return route.fulfill({...photo,body:photo.body.replace('gold','black')});
       return route.fulfill({path:path.join(web,name==='/'?'index.html':name)}).catch(()=>route.fulfill({status:404}));
     });
     await page.goto('http://test.invalid/?platform=iOS&t=fixture');
@@ -61,6 +61,13 @@ const folders = [{id:15,title:'Family',chats:[1,2,3],pins:[1]},{id:18,title:'Oth
     await rings.first().waitFor();
     assert.equal(await rings.count(),2);
     assert.equal(await page.locator('#chatlist .story-avatar.unread').count(),1);
+    const checkPhoto = async owner => {
+      const loaded = owner.locator('.avatar.photo').first();
+      await loaded.waitFor();
+      assert.equal(await loaded.evaluate(el => getComputedStyle(el).backgroundImage), 'none');
+    };
+    await checkPhoto(rings.first());
+    assert.match(await rings.last().locator('.avatar').evaluate(el=>getComputedStyle(el).backgroundImage), /linear-gradient/);
     assert.equal(await stack.count(),0);
     await page.locator('#tabs .tab').nth(1).click();
     assert.equal(await page.locator('#chatlist .row').count(),3);
@@ -75,6 +82,7 @@ const folders = [{id:15,title:'Family',chats:[1,2,3],pins:[1]},{id:18,title:'Oth
       for (let i=0;i<40;i++) drawChatList();
     });
     await stack.waitFor();
+    await checkPhoto(stack);
     assert.deepEqual(await page.locator('#tabs .folder-unread').allTextContents(),['1','1']);
     assert.equal(await page.locator('#tabs .folder-unread.muted').count(),2);
     await page.evaluate(() => {
@@ -86,6 +94,7 @@ const folders = [{id:15,title:'Family',chats:[1,2,3],pins:[1]},{id:18,title:'Oth
     });
     await page.locator('.chat-story-strip.expanded').waitFor();
     assert.equal(await page.locator('.chat-story-item').count(),2);
+    await checkPhoto(page.locator('.chat-story-item').first());
     assert.deepEqual(requests,['qa']);
     assert.deepEqual(reads,[]); assert.equal(release,undefined);
     await page.locator('.chat-story-item').first().press('Escape');
@@ -110,7 +119,32 @@ const folders = [{id:15,title:'Family',chats:[1,2,3],pins:[1]},{id:18,title:'Oth
     await page.waitForFunction(() => !document.querySelector('#chatlist .story-avatar.unread'));
     assert.equal(reads.length,1); assert.equal(reads[0].peer,1); assert.equal(reads[0].id,5);
     assert.deepEqual(opened,[]);
-    await page.evaluate(() => document.querySelector('.story-viewer').close());
+    // Profile and chat are different destinations. Neither route is allowed
+    // to act on a different account after the viewer has been presented.
+    await page.evaluate(() => {
+      window.routes = []; window.originalOpen = [openChat,openProfile];
+      openChat = id => routes.push(['chat',id]);
+      openProfile = peer => routes.push(['profile',peer.id]);
+    });
+    const author = page.locator('.story-viewer[open] button.story-author');
+    await checkPhoto(author);
+    await author.locator('.name').click();
+    assert.deepEqual(await page.evaluate(() => routes),[['chat',1]]);
+    await page.evaluate(groups => {
+      state.appearance.presentation.story_open_profile = true;
+      storyViewer(groups,0,2);
+    }, groups);
+    await author.locator('.avatar').click();
+    assert.deepEqual(await page.evaluate(() => routes),[['chat',1],['profile',1]]);
+    await page.evaluate(groups => {
+      storyViewer(groups,0,2);
+      ++state.accountRevision;
+      document.querySelector('.story-viewer[open] .story-author').click();
+      document.querySelector('.story-viewer[open]').close();
+      --state.accountRevision;
+      [openChat,openProfile] = originalOpen;
+    }, groups);
+    assert.deepEqual(await page.evaluate(() => routes),[['chat',1],['profile',1]]);
     await page.evaluate(() => {document.querySelector('.chat-list-scroll').scrollTop=110;});
     await page.waitForFunction(() => {
       const list = document.querySelector('#chatlist');

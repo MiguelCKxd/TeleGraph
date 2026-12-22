@@ -108,7 +108,8 @@ class TGClient private constructor(private val server: AtomicReference<Endpoint>
 
     /** POST /api/<method>. Retries while the local server comes back, like the web interface did. */
     suspend fun call(method: String, params: Map<String, Any?>): Any? = request(method, params,
-        retry = method != "sticker_create" && method != "mini_app_open" && method != "mini_app_session" &&
+        retry = method != "story_live" && method != "publish_story" && method != "folder_bulk" && method != "reorder_folders" && method != "call_link" && method != "call_history_delete" && method != "typing" &&
+            method != "sticker_create" && method != "mini_app_open" && method != "mini_app_session" &&
             method != "ai_write" && method != "ai_tone" && method != "news_update" && method != "news_action" &&
             // A lost reply can follow an upload, a cursor advance or an accepted profile change.
             method != "tone_change" && method != "poll_votes" && method != "business_hours" && method != "business_location")

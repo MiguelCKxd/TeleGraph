@@ -35,9 +35,28 @@ class ChatSwipeTests(unittest.TestCase):
         functions = source[source.index('private fun swipeArmed'):source.index('@Composable')]
         code = 'import kotlin.math.abs\n' + functions + '''
 fun main() {
+    for (mode in listOf("folders", "actions", "mixed", "telegram_android", "unknown"))
+        check(tgFolderSwipeMode(mode, true, true) == "actions")
+    check(tgFolderSwipeMode("actions", true, false) == "actions")
+    check(tgFolderSwipeMode("unknown", true, false) == "actions")
+    check(tgFolderSwipeMode("folders", false, false) == "folders")
+    check(tgFolderSwipeMode("telegram_android", true, false) == "folders")
+    check(tgFolderSwipeMode("telegram_android", false, false) == "actions")
+    check(tgFolderSwipeMode("mixed", true, false) == "mixed")
+    check(tgFolderSwipeMode("mixed", false, false) == "actions")
+    for ((width, edge) in listOf(200f to 44f, 600f to 100f, 2000f to 160f)) {
+        check(!swipeFoldersHere(true, edge - 1f, width, 2f))
+        check(swipeFoldersHere(true, edge, width, 2f))
+        check(swipeFoldersHere(true, width - edge, width, 2f))
+        check(!swipeFoldersHere(true, width - edge + 1f, width, 2f))
+        check(!swipeFoldersHere(false, width / 2f, width, 2f))
+    }
     fun action(dx: Int, vx: Int = 0, vy: Int = 0, idle: Long = 0, release: Boolean = true,
                left: String = "archive", width: Float = 1000f) =
         swipeAction(left, "read", dx.toFloat(), width, release, vx.toFloat(), vy.toFloat(), idle)
+    fun custom(dx: Int, factor: Float) = swipeAction("archive", "read", dx.toFloat(), 1000f, true, 0f, 0f, 0, factor)
+    check(custom(134, 0.3f) == null && custom(135, 0.3f) == "read")
+    check(custom(-809, 1.8f) == null && custom(-810, 1.8f) == "archive")
     check(action(449) == null && action(-449) == null)
     check(action(450) == "read" && action(-450) == "archive")
     check(action(270, width = 600f) == "read")

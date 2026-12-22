@@ -226,10 +226,11 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.show_error = getattr(app, 'show_error', None)
         self.chat_translations = getattr(app, 'chat_translations', {})
         self.translated = getattr(app, 'translated', {})
-        self.translation_pending = getattr(app, 'translation_pending', set())
+        self._translation_directions = getattr(app, '_translation_directions', {})
+        self.translation_pending = set()
         self.translation_failed = getattr(app, 'translation_failed', set())
         self._translation_originals = getattr(app, '_translation_originals', set())
-        self._translation_attempted = getattr(app, '_translation_attempted', set())
+        self._translation_attempted = set()
         self.reply_cache = getattr(app, 'reply_cache', {})
         self.message_palettes = getattr(app, 'message_palettes', {})
         self.wallpaper_path = getattr(app, 'wallpaper_path', None)
@@ -321,6 +322,10 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.editor = Composer(self.window, self, height=3, wrap='word', font=font, undo=True,
                                bg=colors['panel'], fg=colors['text'], insertbackground=colors['text'],
                                selectbackground=colors['line'], highlightbackground=colors['line'], highlightthickness=1)
+        from .desktop_alignment import explicit
+        from .rtl_ui import align_composer
+        self.editor._tg_alignment = explicit(self.preferences.values, 'align_composer')
+        align_composer(self.editor)
         self.snapshot_custom = self.editor.snapshot_custom
         self.editor.pack(fill='x', padx=8, pady=4)
         controls = ttk.Frame(self.window, padding=6)
@@ -1005,6 +1010,13 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.dirty = False
         preferences = getattr(self, 'preferences', None) or getattr(getattr(self, 'app', None), 'preferences', None)
         pref_values = getattr(preferences, 'values', {})
+        from .desktop_alignment import explicit
+        from .rtl_ui import align_text, align_message
+        self.history._tg_message_alignment = explicit(pref_values, 'align_message')
+        composer = explicit(pref_values, 'align_composer')
+        if hasattr(self, 'editor') and composer != getattr(self.editor, '_tg_alignment', None):
+            self.editor._tg_alignment = composer
+            align_text(self.editor)
         from .line_breaking import needs_canvas, apply_text_widget
         canvas_view = bool(pref_values.get('bubbles', True) or chat_backdrop(self) or text_effects_enabled(pref_values) or needs_canvas(pref_values))
         if not canvas_view and preferences is not None:apply_text_widget(SimpleNamespace(preferences=preferences), self.history)
@@ -1074,6 +1086,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             if first_media:
                 _linked_media(self, message, tag, epoch)
                 self.history.insert('end', '\n', tag)
+            body_start = self.history.index('end-1c') if self.history._tg_message_alignment else None
             raw = message.raw_text if message.raw_text is not None else message.text
             if raw and raw != message.text and message.text.endswith(raw):
                 self.history.insert('end', self.app.text_display(message.text[:-len(raw)]), tag)
@@ -1092,6 +1105,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
                     self.history.tag_configure(link, underline=True)
                     bind_text_action(self.history,link,'<Button-1>',lambda _, target=url: self.app.open_link(target))
                 else: self.history.insert('end', self.app.text_display(text), tag)
+            if body_start:
+                align_message(self.history, body_start, 'end-1c', message.text)
             if not getattr(message,'caption_above',False):
                 text_preview(self, raw_msg, tag)
             if message.media and not first_media:
@@ -1667,6 +1682,8 @@ def sync_window_accounts(owner):
 
 def watch_shared_design(owner):
     """One event-driven observer; no timer per view and no polling of files."""
+    from .translation_queue import watch_scope
+    watch_scope(owner)
     pending = set()
     def changed():
         if owner.closed or owner.closing or not getattr(owner, '_app_windows', ()):

@@ -53,18 +53,20 @@ internal fun TGSelectionBar(store: TGStore, selection: TGListSelection, visible:
     }
     if (selection.actions && peers.isNotEmpty()) {
         TGListDialog(store, modern, "${store.t("Selected")} · ${peers.size}", { selection.actions = false }) {
-            item(store.t("Select all")) { selection.ids = visible().map { it.id }.toSet(); selection.actions = false }
-            item(store.t("Desmarcar todos")) { selection.ids = emptySet(); selection.actions = false }
-            for ((action, yes, no) in listOf(
-                Triple("archive", "Archivar", "Desarchivar"), Triple("mute", "Silenciar", "Activar sonido"),
-                Triple("read", "Marcar como leido", "Marcar como no leido"), Triple("pin", "Fijar", "Desfijar"))) {
-                for ((label, value) in listOf(yes to true, no to false)) item(store.t(label)) {
-                    selection.actions = false
-                    batch(peers, action, value)
+            personalize(theme.presentation.menu(TGActionMenu.ChatSelection)) {
+                row("select_all").item(store.t("Select all")) { selection.ids = visible().map { it.id }.toSet(); selection.actions = false }
+                row("deselect_all").item(store.t("Desmarcar todos")) { selection.ids = emptySet(); selection.actions = false }
+                for ((action, yes, no) in listOf(
+                    Triple("archive", "Archivar", "Desarchivar"), Triple("mute", "Silenciar", "Activar sonido"),
+                    Triple("read", "Marcar como leido", "Marcar como no leido"), Triple("pin", "Fijar", "Desfijar"))) {
+                    for ((label, value) in listOf(yes to true, no to false)) row(if (value) action else "un" + action).item(store.t(label)) {
+                        selection.actions = false
+                        batch(peers, action, value)
+                    }
                 }
+                row("folder").item(store.t("Add to folder")) { selection.actions = false; selection.foldersFor = peers }
+                row("delete").item(store.t("Delete chat"), danger = true) { selection.actions = false; selection.deleting = peers }
             }
-            item(store.t("Add to folder")) { selection.actions = false; selection.foldersFor = peers }
-            item(store.t("Delete chat"), danger = true) { selection.actions = false; selection.deleting = peers }
         }
     }
     selection.deleting?.let { ids ->
@@ -112,7 +114,7 @@ private fun TGListDialog(store: TGStore, modern: Boolean, title: String, close: 
                          content: TGMenuEntries.() -> Unit) {
     val theme = LocalTGTheme.current
     val items = TGMenuEntries().apply(content).items
-    AlertDialog(onDismissRequest = close, containerColor = theme.panel, titleContentColor = theme.strong,
+    AlertDialog(onDismissRequest = close, containerColor = theme.panel, titleContentColor = theme.title,
         title = { Text(title) }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 items.forEach { option ->
@@ -163,6 +165,6 @@ private fun TGListOption(modern: Boolean, text: String, danger: Boolean = false,
 private fun TGListHeader(text: String, modern: Boolean) {
     if (!modern) return TGSheetTitle(text)
     val theme = LocalTGTheme.current
-    Text(text, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
+    Text(text, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush),
         modifier = Modifier.padding(horizontal = 4.dp).padding(top = 8.dp, bottom = 2.dp))
 }

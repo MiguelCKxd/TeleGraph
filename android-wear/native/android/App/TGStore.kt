@@ -367,7 +367,9 @@ class TGStore(
                     windows.reconnected()
                     savedChanged(state.value.account)
                 }
-                if (first || reconnecting) launch { notices.route() }
+                // The first successful state after PIN or biometrics can now resolve a pending
+                // home icon. route() still rejects locked, secondary or unready sessions.
+                launch { notices.route() }
                 return
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -399,6 +401,8 @@ class TGStore(
         strings = values.keys().asSequence().mapNotNull { key -> (values.opt(key) as? String)?.let { key to it } }.toMap()
     }
 
+    internal val translationScope get() = TGTranslationTarget(state.value.look["presentation"]).direction
+
     private suspend fun loadLook(revision: Int? = null) {
         val look = runCatching { api.nativeLook() as? JSONObject }.getOrNull() ?: return
         // 5.1: toMap() keeps nested JSONObjects, which compare by identity, so every load published an unequal
@@ -406,8 +410,13 @@ class TGStore(
         val text = look.toString()
         if (text == lookText) return
         if (revision != null && state.value.revision != revision) return
+        val previousScope = translationScope
         lookText = text
         mutable.update { it.copy(look = look.toMap()) }
+        if (previousScope != translationScope) {
+            conversation.translationScopeChanged()
+            windows.translationScopeChanged()
+        }
     }
 
     /** 5.1: «settings» and «appearance» awaited the look inside the event stream, so the events after them
@@ -793,6 +802,8 @@ class TGStore(
             tabOwner = owner
         }
         if (owner == null) return make()
+        // A lock or a reconnect may keep the same account but invalidate an invitation and its history.
+        if ((tabModels[kind] as? TGCallHistory)?.current() == false) tabModels.remove(kind)
         return tabModels.getOrPut(kind, make) as T
     }
 
@@ -1101,7 +1112,68 @@ class TGStore(
             "Send without sound", "Schedule message", "Scheduled messages", "No scheduled messages.", "Send now", "Send when online", "Vote",
             "Retract vote", "Close poll", "Attachment", "Read article",
             // Phase 3g: the message's menu and the outbox.
-            "Select text", "Translation", "Summarize with Telegram AI", "Transcribe audio", "Open", "Save", "Share",
+            "Automatic translation", "Translate entire chat", "Translate sent messages only", "Translate received messages only",
+            "Select text", "Translation", "Translation language", "Ask every time", "Automatic (app language)", "Always translate to…",
+            "Accessibility", "Gesture sensitivity", "Double tap interval", "Long press duration", "Drag detection distance",
+            "Swipe action distance", "Edge gesture area", "App default", "System default", "Reset gestures",
+            "Applies to gestures handled by TeleGraph. System controls keep their own settings.",
+            "Action menus", "Tap to show or hide an action. Drag to reorder.", "Selected chats", "Selected messages",
+            "Chat header", "Chat list header", "Selected contacts", "Featured actions", "Highlight action", "Remove highlight",
+            "Bubble tails",
+            "Double view by section", "All sections", "Choose sections", "Chats always uses double view when it is on.",
+            "Recent calls", "All calls", "Missed calls", "Call details", "Clear call history",
+            "Delete these call entries and their service messages?", "Delete the entire call history and its service messages?",
+            "Create call link", "Call link", "Anyone with this link can join the call.", "Open call", "Join with camera on",
+            "Revoke the link and end the call for everyone?", "Revoke call link", "Get QR code", "Missed call color", "Incoming", "Outgoing",
+            "Calls are unavailable on this device.",
+            "Expanded story alignment", "Left", "Centered", "Right",
+            "Text and element alignment", "Chat names", "Chat previews", "Message text", "Message field",
+            "Conversation title", "News text", "Menu items", "Panel titles",
+            "Swipe on the chat list", "Chat actions", "Switch folders", "Mixed",
+            "Read all", "Mute all", "Unmute all", "Show unread", "Reorder tabs",
+            "Mute all chats in this folder?", "Unmute all chats in this folder?", "Mark all chats in this folder as read?",
+            "Some chats could not be updated.", "Folder changed. Refresh and try again.",
+            "Chats tab counter", "Counter background", "Counter number",
+            "Counter shape", "Number only", "Pill",
+            "Rounded square", "Custom bar only",
+            "Animate gradient",
+            "Animate custom gradients",
+            "Reset the stream key? This disconnects external encoders.", "Start streaming now?", "Delete this comment?",
+            "Microphone is unavailable.", "Stream unavailable.", "No camera on this device.",
+            "Show stream key", "Hide stream key", "Discard collage?",
+            "Photo", "Video", "Live",
+            "Collage", "Dual camera", "Camera is unavailable.",
+            "Allow camera access in Settings.", "Microphone", "Allow microphone access in Settings.",
+            "Retake", "Post as", "Post to my profile",
+            "Allow screenshots", "Exclude people", "Allow comments",
+            "Stars per comment", "Start live stream", "Stream with another app",
+            "Live settings", "Stream key", "Reset stream key",
+            "End live stream", "End this live stream?", "Start live story as",
+            "Story duration", "Available stories", "Weekly limit",
+            "Monthly limit", "Story limits", "Photo library",
+            "Personal account", "Video cover", "Mute video",
+            "Add link", "Add reaction", "Add location",
+            "Story unavailable.", "Story limit reached.", "Check your story settings.",
+            "Delete comment", "Save draft", "Discard draft",
+            "My story", "Grid", "Use this video",
+            "Choose a photo or a video up to 60 seconds long.", "Allow access", "Start recording",
+            "Stop recording", "Add weather", "Temperature",
+            "Stream URL", "Reset the stream key?", "Anyone with the stream key can broadcast. Keep it private.",
+            "Save on this device", "Resume draft", "The previous draft will be replaced.",
+            "Active stories", "Allow replies", "Change layout",
+            "Move elements by dragging them on the preview.", "Video duration", "Split into {count} stories and publish?",
+            "Parts already published", "Part", "A live story is already active.",
+            "Story posting requires Telegram Premium.", "Try again later.", "Live stream unavailable.",
+            "A story can last up to 60 seconds.", "Your weekly story limit has been reached.", "Your monthly story limit has been reached.",
+            "Live stream", "Selected people", "Stream ended.",
+            "Active story limit", "Trim video", "Start time",
+            "End time", "Split into %d stories", "Published parts",
+            "There are not enough available stories for this video.", "Review the published parts before trying again.", "Temperature (°C)",
+            "Move on the preview", "Preview story", "Story elements",
+            "Story link", "Discard this story?", "Only photos and videos can be used in a story.",
+            "Who can see your story?", "Caption formatting", "Video processing failed.",
+            "Preparing video",
+            "Summarize with Telegram AI", "Transcribe audio", "Open", "Save", "Share",
             "Denunciar mensaje", "Denuncia enviada a Telegram.", "Comentario", "Reactions", "Editado el", "Read time",
             "No enviado", "Pendiente de envio", "Guardar", "Copy", "Sin resultados.", "Cargando...",
             "Transcription pending. Open this action again later.",
@@ -1161,7 +1233,7 @@ class TGStore(
             "Organizar este grupo por temas. Un grupo básico se convertirá en supergrupo.", "Owner", "Member",
             // Phase 3n: «Ajustes» and Telegram's notification settings.
             "This section opens in the Web design.",
-            "Apariencia", "Customization", "Notifications", "Cuenta", "Telegram Premium", "App logos",
+            "Apariencia", "Customization", "Notifications", "Cuenta", "Telegram Premium", "App logos", "Custom app icon",
             "Funciones complejas", "App data", "Original media in the viewer",
             "Show photos at the highest quality available from Telegram, without recompression. Previews stay small. Uses more data and memory.",
             "Native Liquid Glass",
@@ -1189,7 +1261,7 @@ class TGStore(
             "La interfaz de todas las versiones de TeleGraph, dibujada como una página web.", "Default", "Sistema",
             "Idioma", "Nombre visible de la app", "Restablecer nombre", "Tema", "Oscuro", "Claro", "Tamaño de letra",
             "Text color", "Background color", "Accent color", "Color de burbujas recibidas", "Color de burbujas enviadas",
-            "Typeface", "Burbujas", "View", "Automatic", "Single view", "Double view", "Reset panel sizes",
+            "Typeface", "Burbujas", "View", "Automatic", "Single view", "Double view", "Reset panel sizes", "Swap panels",
             "Restablecer ajustes de apariencia", "Composición de la interfaz", "Texto y legibilidad",
             "Cero hereda el tamaño general. Los tamaños independientes no cambian la fuente elegida.",
             "Tamaño de mensajes (px)", "Tamaño de cabecera (px)", "Tamaño de nombres (px)",
@@ -1399,6 +1471,7 @@ class TGStore(
             "monthly users", "Open in Telegram", "Showing saved news", "Shuffle",
             "Repeat", "Packs", "View {count} packs",
             "Chat header gradient", "App name", "Account name", "Custom text", "Show my emoji status in the chat list header", "Stories in the chat list header",
+            "Open profile instead of chat when tapping a story author",
             "Top gradient", "Gray background for pinned chats", "Telegram blur", "Show peer colors",
             "Bottom bar style", "Search bubble", "Show tab labels", "Tab color",
             "Tab order", "Third-party verification", "Colored silhouettes",
@@ -1412,7 +1485,7 @@ class TGStore(
             "Quote selection", "Quote", "Link preview", "Message effects", "Search with bot", "Caption above", "Caption below",
             "Saved GIFs", "Member tags", "Forum view", "Invite links", "Moderation", "Restrict saving content",
             "Edit story", "Close friends", "Auto-delete messages", "Pattern colors", "Dimming",
-            "Telegram tools", "Mentions", "Mark all mentions as read", "Media calendar", "Send as", "Story albums",
+            "Telegram tools", "Mentions", "Mark all mentions as read", "Media calendar", "Send as", "Send anonymously", "Use channel colors in News", "Story albums",
             "Public posts", "Telegram Business", "Quick replies", "Requests and recent actions", "Statistics", "Next mention",
             // Phase 4b: accessibility.
             "Move to next corner",

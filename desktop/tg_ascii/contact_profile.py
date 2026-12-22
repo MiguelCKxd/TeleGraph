@@ -334,14 +334,26 @@ class ContactProfile:
         self.banner.bind('<ButtonRelease-1>',self.avatar_click)
         self.repaint.request()
     def paint_header(self):
+        from .gradient_motion import reset_canvas
+        reset_canvas(self.banner)
         canvas=self.banner;canvas.delete('all');width=max(1,canvas.winfo_width());pad=self.padding;size=self.avatar_size
         center=self.style.get('alignment','left')=='center' or width<size+240
         height=size+2*pad+(85 if center else 0)
+        from .appearance import gradient_surface
+        from .color_gradients import _paint, moving, stops
+        values = self.app.preferences.values
+        backdrop = stops(values, 'contact_background', self.colors['panel'])
+        title_ink = self.colors['text']
         if self.banner_colors:
             first,last=self.banner_colors[0],self.banner_colors[-1]
             for index in range(48):
                 ratio=index/47;rgb=[round(((first>>shift)&255)*(1-ratio)+((last>>shift)&255)*ratio) for shift in (16,8,0)]
                 canvas.create_rectangle(index*width/48,0,(index+1)*width/48+1,height,fill='#%02x%02x%02x'%tuple(rgb),outline='',tags='gradient')
+        elif backdrop:
+            if not self.style.get('text'):
+                backdrop, title_ink = _paint(backdrop)
+            gradient_surface(canvas, 0, 0, width, height, {'stops': backdrop}, tag='gradient',
+                             animate=moving(values, 'contact_background'))
         if self.pattern:
             for x in range(24,width,54):
                 for y in range(20,height,50):canvas.create_image(x,y,image=self.pattern)
@@ -349,20 +361,28 @@ class ContactProfile:
         self.avatar_bounds=(x-size/2,y-size/2,x+size/2,y+size/2)
         if self.avatar:canvas.create_image(x,y,image=self.avatar)
         else:
-            shape=canvas.create_oval if self.style.get('round_avatar',True) else canvas.create_rectangle
-            shape(x-size/2,y-size/2,x+size/2,y+size/2,fill=self.colors['selected'],outline='')
+            round_avatar = self.style.get('round_avatar', True)
+            avatar_ink = self.colors['text']
+            if accent := stops(values, 'contact_accent', self.colors['selected']):
+                if not self.style.get('text'):
+                    accent, avatar_ink = _paint(accent)
+                gradient_surface(canvas, x-size/2, y-size/2, size, size, {'stops': accent},
+                                 radius=size/2 if round_avatar else 0, animate=moving(values, 'contact_accent'))
+            else:
+                shape=canvas.create_oval if round_avatar else canvas.create_rectangle
+                shape(x-size/2,y-size/2,x+size/2,y+size/2,fill=self.colors['selected'],outline='')
             initials=''.join(word[0] for word in self.profile['name'].split()[:2]).upper() or '?'
-            canvas.create_text(x,y,text=initials,font=(self.app.font_family,max(18,size//3),'bold'),fill=self.colors['text'])
+            canvas.create_text(x,y,text=initials,font=(self.app.font_family,max(18,size//3),'bold'),fill=avatar_ink)
         anchor='n' if center else 'nw';tx=width/2 if center else pad*2+size;ty=pad+size+10 if center else pad+12
         text_width=width-pad*2 if center else max(80,width-tx-pad)
-        ink=self.colors['text']
+        ink=title_ink
         if self.banner_colors and not self.style.get('text'):
             rgb=[sum((color>>shift)&255 for color in self.banner_colors)/len(self.banner_colors) for shift in (16,8,0)]
             ink='#101820' if .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]>150 else '#ffffff'
         name=canvas.create_text(tx,ty,text=self.app.text_display(self.profile['name']),width=text_width,anchor=anchor,
                            fill=ink,font=(self.app.font_family,self.app.preferences.values['font_size']+5,'bold'))
         status=canvas.create_text(tx,canvas.bbox(name)[3]+7,text=profile_subtitle(self.profile),width=text_width,anchor=anchor,
-                           fill=ink if self.banner_colors else self.colors['muted'],font=(self.app.font_family,self.app.preferences.values['font_size']))
+                           fill=ink if self.banner_colors or backdrop else self.colors['muted'],font=(self.app.font_family,self.app.preferences.values['font_size']))
         needed=max(height,canvas.bbox(status)[3]+pad)
         if int(float(canvas.cget('height')))!=needed:canvas.configure(height=needed)
         if needed!=height:

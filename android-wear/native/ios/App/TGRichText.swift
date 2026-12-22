@@ -407,10 +407,15 @@ struct TGRichTextView: View {
     var quoteStyle = TGPeerStyle()
     private let look: TGRowLook
     private let messageID: Int64?
+    private let outgoing: Bool?
+    private var wordsStyle: AnyShapeStyle {
+        guard let outgoing else { return AnyShapeStyle(ink) }
+        return theme.messageStyle(out: outgoing, ink: ink)
+    }
     @State private var dateMenu: TGFormattedDate?
 
     init(store: TGStore, conversation: TGConversation, text: String, formats: [TGFormat], font: Font, ink: Color,
-         linkColor: Color? = nil, emoji: [TGDraftEmoji] = [], quoteStyle: TGPeerStyle = TGPeerStyle(), messageID: Int64? = nil) {
+         linkColor: Color? = nil, emoji: [TGDraftEmoji] = [], quoteStyle: TGPeerStyle = TGPeerStyle(), messageID: Int64? = nil, outgoing: Bool? = nil) {
         self.store = store
         self.conversation = conversation
         self.text = text
@@ -421,6 +426,7 @@ struct TGRichTextView: View {
         self.emoji = emoji
         self.quoteStyle = quoteStyle
         self.messageID = messageID
+        self.outgoing = outgoing
         look = TGRowLook(store)
     }
     @State private var pictures: [String: UIImage] = [:]
@@ -455,6 +461,7 @@ struct TGRichTextView: View {
                 content
             }
         }
+        .modifier(TGAlignedText(placement: messageID != nil ? theme.presentation.placement(.message) : .auto, width: nil))
         .environment(\.layoutDirection, text.tgWritingDirection ?? direction)
     }
 
@@ -469,9 +476,9 @@ struct TGRichTextView: View {
             }
         } else if (emoji.isEmpty || store.asciiText) && blocks.allSatisfy(\.plain) {
             if let room {
-                (Text(text) + room.text).font(font).foregroundStyle(ink).tgMessageText(theme).accessibilityLabel(text)
+                (Text(text) + room.text).font(font).foregroundStyle(wordsStyle).tgMessageText(theme).accessibilityLabel(text)
             } else {
-                Text(text).font(font).foregroundStyle(ink).tgMessageText(theme)
+                Text(text).font(font).foregroundStyle(wordsStyle).tgMessageText(theme)
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {
@@ -508,7 +515,7 @@ struct TGRichTextView: View {
 
     @ViewBuilder private func rendered(_ block: TGTextBlock, last: Bool) -> some View {
         let room = last ? self.room : nil
-        let shown = (inlineText(block) + (room?.text ?? Text(verbatim: ""))).font(font).foregroundStyle(ink)
+        let shown = (inlineText(block) + (room?.text ?? Text(verbatim: ""))).font(font).foregroundStyle(wordsStyle)
             .tint(linkColor ?? ink).tgMessageText(theme)
         if !revealed, block.runs.contains(where: \.spoiler) {
             // Phase 4b: a screen reader says «[Spoiler]» for the hidden words, not each shade, and can show them.
@@ -536,7 +543,7 @@ struct TGRichTextView: View {
                         Text(verbatim: language).font(.caption.monospaced().bold()).foregroundStyle(linkColor ?? ink)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
-                        Text(verbatim: code).font(.callout.monospaced()).foregroundStyle(ink).fixedSize()
+                        Text(verbatim: code).font(.callout.monospaced()).foregroundStyle(wordsStyle).fixedSize()
                             .textSelection(.enabled)
                     }
                 }
@@ -791,7 +798,7 @@ struct TGFormatBar: View {
                         if modern {
                             Button { formatting.apply(item.style, to: choice) } label: {
                                 Image(systemName: face.symbol).font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(theme.text).frame(width: 40, height: 34)
+                                    .foregroundStyle(theme.textStyle).frame(width: 40, height: 34)
                                     .background(theme.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -832,7 +839,7 @@ struct TGComposerField: View {
             .tgEmojiImages(formatting.store, marks, $pictures)
             .overlay(alignment: .leading) {
                 if text.isEmpty {
-                    prompt.lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
+                    prompt.lineLimit(1).tgTextAlignment(theme, .composer).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
             .accessibilityLabel(prompt)
@@ -948,7 +955,7 @@ struct TGChatSearchSheet: View {
             .submitLabel(.search)
             .onSubmit(search)
             .font(modern ? theme.font(.body) : theme.ems(1))
-            .foregroundStyle(theme.text)
+            .foregroundStyle(theme.textStyle)
             .tint(theme.text)
             .accessibilityLabel(store.t("Buscar en el chat"))
     }
@@ -975,7 +982,7 @@ struct TGChatSearchSheet: View {
                 HStack(spacing: theme.emLength(0.3)) {
                     Text(store.t("Date") + ":").font(theme.ems(0.9)).foregroundStyle(theme.muted)
                     TGSymbolButton("‹", label: store.t("Previous page")) { moveDay(-1) }
-                    Text(day.map(dayLabel) ?? "—").font(theme.ems(0.95, bold: true)).foregroundStyle(theme.strong)
+                    Text(day.map(dayLabel) ?? "—").font(theme.ems(0.95, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
                     TGSymbolButton("›", label: store.t("Next page")) { moveDay(1) }
                         .disabled(day == nil || Calendar.current.isDateInToday(day!))
                     if day != nil { TGSymbolButton("×", label: store.t("Quitar")) { day = nil } }
@@ -1034,7 +1041,7 @@ struct TGChatSearchSheet: View {
                             choosing = false
                             search()
                         }
-                        .frame(maxWidth: .infinity).foregroundStyle(theme.controlStrong)
+                        .frame(maxWidth: .infinity).foregroundStyle(theme.controlStrongStyle)
                     }
                     if !status.isEmpty { Text(status).font(theme.font(.footnote)).foregroundStyle(theme.muted) }
                 }
@@ -1052,7 +1059,7 @@ struct TGChatSearchSheet: View {
                                              ?? message.time)
                                             .font(theme.font(.caption)).foregroundStyle(theme.muted)
                                     }
-                                    TGInlineLabel(store: store, text: message.quote(store), emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
+                                    TGInlineLabel(store: store, text: message.quote(store), emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.textStyle).lineLimit(2)
                                 }
                             }
                         }
@@ -1066,10 +1073,10 @@ struct TGChatSearchSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                    Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrongStyle)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(store.t("Buscar"), action: search).foregroundStyle(theme.controlStrong)
+                    Button(store.t("Buscar"), action: search).foregroundStyle(theme.controlStrongStyle)
                 }
             }
         }

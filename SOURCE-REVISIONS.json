@@ -1,42 +1,42 @@
 {
-  "version": "5.3.2",
-  "public_core_source": "aedf198e099bc4ee19568fcc9dc775fe3d33db4e",
-  "core_tree": "3ff420d4750f47e032ffa1dc44930624e9f45b47",
+  "version": "5.4.0",
+  "public_core_source": "91c1334bdba377b5a67258e304ef66e0112d636f",
+  "core_tree": "aecf359fcd9d6daa68b790a4486a36c302a7dbae",
   "tvos_sources": {
-    "branch": "apple-v5.3.2-build3",
-    "commit": "51750edaebdcc2ed1b476af125dcbd3d6b0fd3b2",
+    "branch": "apple-v5.4",
+    "commit": "92014ba1552c0eae1bf366d6c5e2c0b6c3be749f",
     "directory": "tv",
-    "tree": "020b795193089148f17b950f71a493bb41b33ded"
+    "tree": "b9fc29956c37b6dec37b8097a47454a4108bfc95"
   },
   "sources": {
-    "desktop": "75ddfb6f110c4e30651d9a6b10c6895e4eb5d80e",
-    "linux": "52e296661a135faf481ac21d080546b2d22bcac8",
-    "android-wear": "744fec7a503fdefa7b9679cdca59bfc22e8b72c3",
-    "apple": "56aacd6a3ec908f4bbe118eb31260628fd503bbc"
+    "desktop": "6e3090c12cafd83837d835bd95aef218c5cad2a8",
+    "linux": "f9ff80fafdf184ce08ea17756540dcbe812d4d31",
+    "android-wear": "afc3a5e9cac2eb55b355435a8ea0f67b9334cf7c",
+    "apple": "92014ba1552c0eae1bf366d6c5e2c0b6c3be749f"
   },
   "source_branches": {
-    "desktop": "escritorio-v5.3.2-build4",
-    "linux": "linux-v5.3.2-build4",
-    "android-wear": "movil-v5.3.2-build3",
-    "apple": "apple-v5.3.2-build5"
+    "desktop": "escritorio-v5.4",
+    "linux": "linux-v5.4",
+    "android-wear": "movil-v5.4",
+    "apple": "apple-v5.4"
   },
   "platform_builds": {
     "ios_ipados_watchos_notification_extension": 5,
-    "android_wearos": 3
+    "android_wearos": 2
   },
-  "public_core_branch": "nucleo-movil-v5.3.2",
+  "public_core_branch": "nucleo-movil-v5.4",
   "desktop_and_linux": {
-    "version": "5.3.2",
-    "build": 4
+    "version": "5.4.0",
+    "build": 1
   },
   "tvos": {
-    "version": "5.3.2",
+    "version": "5.4.0",
     "build": 1
   },
   "wearos_sources": {
-    "branch": "wear-v5.3.2-build3",
-    "commit": "a4b5b0a8ac32058cf0467d04d04d636211a88f63",
-    "tree": "9769327dcb686574bfb4c2d8853c5414e5d30172"
+    "branch": "movil-v5.4",
+    "commit": "afc3a5e9cac2eb55b355435a8ea0f67b9334cf7c",
+    "tree": "ad01af0b76a2b60900bb6c81e14b4832b9e0fd30"
   },
-  "release_tag": "v5.3.2.5"
+  "release_tag": "v5.4"
 }

@@ -21,6 +21,9 @@ const texts = [
 const rows = channels.map((channel, i) => ({channel, text:texts[i], peer:-1000000000110-i, id:i+1,
   media:i===0?'video/webm':i===4?'photo':'', duration:i===0?45:0, views:2450+i*51,
   preview_safe:[0,4].includes(i), can_share:true, date:Math.floor(Date.now()/1000)-60*(8+i*12)}));
+rows[0].peer_style = {dark:['#2277aa'], light:['#883311']};
+rows[2].peer_style = {dark:['invalid']};
+rows[3].color = 0;
 const landscape = '<svg width="384" height="216" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="sky" x2="0" y2="100%"><stop stop-color="#6482c1"/><stop offset="60%" stop-color="#ffe2c7"/><stop offset="100%" stop-color="#4295a1"/></linearGradient></defs><rect width="384" height="216" fill="url(#sky)"/><circle cx="238" cy="68" r="32" fill="#ffdd9b"/><path d="M0 113 95 35 211 115 308 59 384 113V134H0" fill="#815a7a"/><path d="M0 66 138 123 0 157M384 99 263 125 384 145" fill="#253752"/><path d="M0 109 155 156 0 216M384 147 290 180 384 192" fill="#13303b"/></svg>';
 (async()=>{
   const browser = await chromium.launch({executablePath, headless:true});
@@ -56,7 +59,8 @@ const landscape = '<svg width="384" height="216" xmlns="http://www.w3.org/2000/s
     const state = {account:'demo',stage:'ready',language:'es',connection:'online',accounts:[],
       appearance:{font:'system',presentation:{navigation:'tabs',controls:'icons',text_decoration:false}},
       settings:{reduce_animations:true, background_color:'#101924',text_color:'#ecf2fb',accent_color:'#73c6ff',font_size:13,menu_radius:18,button_radius:12}};
-    const replies = {state,chats:rows.map(r=>({name:r.channel,id:r.peer,kind:'channel',photo:'0'})),
+    const replies = {state,chats:rows.map((r,i)=>({name:r.channel,id:r.peer,kind:'channel',photo:'0',
+      peer_style:i===1?{dark:['#c15e33']}:null})),
       pinned:[],recent_searches:[],folders:[],contacts:[],languages:[['es','Español'],['en','English']],windows:[],strings:{
         'Share':'Compartir','More options':'Más opciones','Save':'Guardar','Back':'Volver','Close':'Cerrar',
         "News settings":"Ajustes de Noticias",
@@ -157,6 +161,33 @@ const landscape = '<svg width="384" height="216" xmlns="http://www.w3.org/2000/s
     const layout=page.locator('.news-layout');
     const feedSearch=page.locator('.news-scroll .news-search');
     const post=id=>scope.locator('[data-message="'+id+'"]');
+    const headline=id=>post(id).locator('.news-channel strong').evaluate(el=>getComputedStyle(el).color);
+    assert.equal(await headline(1),'rgb(34, 119, 170)');
+    assert.equal(await headline(2),'rgb(193, 94, 51)');
+    assert.equal(await headline(3),'rgb(115, 198, 255)');
+    assert.equal(await headline(4),'rgb(225, 80, 82)');
+    await page.evaluate(()=>EVENTS.peer_palettes({styles:[{color:0,dark:['#aabbcc']}]}));
+    assert.equal(await headline(4),'rgb(170, 187, 204)');
+    await page.evaluate(()=>{
+      state.settings.theme='light';
+      state.appearance.presentation.peer_colors=false;
+      applySettings();
+    });
+    assert.equal(await headline(1),'rgb(136, 51, 17)');
+    const setting=await page.evaluate(()=>{
+      const toggle=()=>tgPresentation.settings().querySelector('[data-presentation-key=news_peer_colors] [role=switch]');
+      const initial=toggle().getAttribute('aria-checked');
+      EVENTS.appearance({...state.appearance,presentation:{...state.appearance.presentation,news_peer_colors:false}});
+      return [initial,toggle().getAttribute('aria-checked')];
+    });
+    assert.deepEqual(setting,['true','false']);
+    assert.equal(await headline(1),'rgb(115, 198, 255)');
+    await page.evaluate(()=>{
+      state.settings.theme='dark';
+      EVENTS.appearance({...state.appearance,presentation:{...state.appearance.presentation,news_peer_colors:true}});
+    });
+    assert.equal(await headline(1),'rgb(34, 119, 170)');
+    assert.equal(await headline(2),'rgb(193, 94, 51)');
     const swipe=async(id,dx)=>{
       const rect=await post(id).boundingBox(), x=dx>0?75:300, y=rect.y+rect.height*.56;
       await page.mouse.move(x,y); await page.mouse.down(); await page.mouse.move(x+dx,y,{steps:10}); await page.mouse.up();

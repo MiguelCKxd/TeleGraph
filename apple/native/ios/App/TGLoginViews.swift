@@ -107,7 +107,7 @@ struct TGLoginView: View {
     private var qrStep: some View {
         VStack(spacing: 18) {
             Text(store.t("Escanea este codigo desde Telegram en otro dispositivo: Ajustes > Dispositivos > Vincular dispositivo."))
-                .font(theme.ems(1)).foregroundStyle(theme.text).multilineTextAlignment(.center)
+                .font(theme.ems(1)).foregroundStyle(theme.textStyle).multilineTextAlignment(.center)
             ZStack {
                 Rectangle().fill(.white)
                 if let matrix = store.qr { TGQRCode(matrix: matrix).padding(14).transition(.scale.combined(with: .opacity)) }
@@ -124,7 +124,7 @@ struct TGLoginView: View {
         VStack(spacing: 14) {
             TGHeading(store.t("New account"))
             Text(store.t("Create your account in the official Telegram app for iPhone or Android, then return here to sign in."))
-                .font(theme.ems(1)).foregroundStyle(theme.text).multilineTextAlignment(.center)
+                .font(theme.ems(1)).foregroundStyle(theme.textStyle).multilineTextAlignment(.center)
             TGButton(store.t("Open") + " Telegram (Android / iOS)", primary: true) { openURL(URL(string: "https://telegram.org/apps")!) }
             TGButton(store.t("Sign in again")) { Task { await store.signupBack() } }
         }
@@ -161,7 +161,7 @@ struct TGHeading: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text).font(theme.ems(1.35, bold: true)).foregroundStyle(theme.text).multilineTextAlignment(.center)
+        Text(text).font(theme.ems(1.35, bold: true)).foregroundStyle(theme.textStyle).multilineTextAlignment(.center)
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -281,7 +281,7 @@ struct TGChooserView: View {
     var body: some View {
         VStack(spacing: theme.emLength(1)) {
             TGLogo(store: store).padding(.top, 40)
-            Text(store.t("Choose account")).font(theme.ems(1.17, bold: true)).foregroundStyle(theme.strong)
+            Text(store.t("Choose account")).font(theme.ems(1.17, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
                 .accessibilityAddTraits(.isHeader)
             ScrollView {
                 VStack(spacing: 0) {
@@ -290,9 +290,9 @@ struct TGChooserView: View {
                             HStack(spacing: theme.emLength(0.6)) {
                                 TGAccountAvatar(store: store, account: account)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(account.title).font(theme.ems(1, bold: true)).foregroundStyle(theme.title)
+                                    Text(account.title).font(theme.ems(1, bold: true)).foregroundStyle(theme.titleStyle)
                                     if !account.alias.isEmpty {
-                                        Text(account.label).font(theme.ems(0.85)).foregroundStyle(theme.secondary)
+                                        Text(account.label).font(theme.ems(0.85)).foregroundStyle(theme.secondaryStyle)
                                     }
                                 }
                                 Spacer(minLength: 0)
@@ -318,7 +318,7 @@ struct TGChooserView: View {
             }
             HStack(spacing: theme.emLength(0.4)) {
                 TGToggle(isOn: $ask, label: store.t("Choose account at startup when several are saved"))
-                Text(store.t("Choose account at startup when several are saved")).font(theme.ems(0.85)).foregroundStyle(theme.text)
+                Text(store.t("Choose account at startup when several are saved")).font(theme.ems(0.85)).foregroundStyle(theme.textStyle)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 24).padding(.bottom, 12)

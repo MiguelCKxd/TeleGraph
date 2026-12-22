@@ -105,7 +105,7 @@ private fun TGClassicDevices(store: TGStore, devices: TGDevices, state: TGDevice
         Column(Modifier.fillMaxWidth().tgSeparator(theme, "dashed", color = theme.line)
             .padding(horizontal = theme.emDp(0.8f), vertical = theme.emDp(0.6f)),
             verticalArrangement = Arrangement.spacedBy(theme.emDp(0.45f))) {
-            if (title.isNotEmpty()) Text(title, style = theme.small(0.95f, theme.strong, bold = true), modifier = Modifier.semantics { heading() })
+            if (title.isNotEmpty()) Text(title, style = theme.small(0.95f, theme.title, bold = true, brush = theme.titleBrush), modifier = Modifier.semantics { heading() })
             content()
         }
     }
@@ -141,13 +141,13 @@ private fun TGClassicDevices(store: TGStore, devices: TGDevices, state: TGDevice
                         section("") {
                             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f)),
                                 verticalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
-                                Text(store.t("End inactive sessions after"), style = theme.small(0.95f, theme.text),
+                                Text(store.t("End inactive sessions after"), style = theme.small(0.95f, theme.text, brush = theme.textBrush),
                                     modifier = Modifier.weight(1f).align(Alignment.CenterVertically))
                                 Box {
                                     Box(Modifier.heightIn(min = 44.dp).clip(theme.buttonShape).border(1.dp, theme.line, theme.buttonShape)
                                         .clickable(role = Role.DropdownList, onClickLabel = store.t("End inactive sessions after")) { choosing = true }
                                         .padding(horizontal = theme.emDp(0.5f)), contentAlignment = Alignment.Center) {
-                                        Text(devices.daysLabel(state.ttl) + " ▾", style = theme.small(0.95f, theme.text))
+                                        Text(devices.daysLabel(state.ttl) + " ▾", style = theme.small(0.95f, theme.text, brush = theme.textBrush))
                                     }
                                     TGDevicesTtlMenu(store, devices, state, modern = false, open = choosing) { choosing = false }
                                 }
@@ -181,7 +181,7 @@ private fun TGClassicSession(store: TGStore, devices: TGDevices, session: TGSess
         if (!session.current) {
             val toggle: @Composable (String, Boolean, (Boolean) -> Unit) -> Unit = { label, on, change ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
-                    Text(label, style = theme.small(0.95f, theme.text), modifier = Modifier.weight(1f))
+                    Text(label, style = theme.small(0.95f, theme.text, brush = theme.textBrush), modifier = Modifier.weight(1f))
                     TGToggle(on, label) { change(it) }
                 }
             }
@@ -202,7 +202,7 @@ private fun TGModernDevices(store: TGStore, devices: TGDevices, state: TGDevices
     var refreshing by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf(false) }
     val header: @Composable (String) -> Unit = { text ->
-        Text(text, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
+        Text(text, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush),
             modifier = Modifier.padding(start = 16.dp, bottom = 6.dp).semantics { heading() })
     }
     val card: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = { content ->
@@ -210,11 +210,11 @@ private fun TGModernDevices(store: TGStore, devices: TGDevices, state: TGDevices
     }
     val divider: @Composable () -> Unit = { Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(theme.line)) }
     TGModernMaterial {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
+        Column(Modifier.fillMaxSize().tgBackground(theme)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
-                Text(store.t("Devices"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(),
+                Text(store.t("Devices"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = tgReadableLines(),
                     modifier = Modifier.tgHeading().weight(1f))
             }
             val failed = state.failed
@@ -222,9 +222,9 @@ private fun TGModernDevices(store: TGStore, devices: TGDevices, state: TGDevices
                 // 5.1: a list that could not be read says why and can be asked for again.
                 Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(failed, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                    Text(failed, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                     androidx.compose.material3.TextButton({ scope.launch { devices.load() } }) {
-                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                 }
                 return@Column
@@ -233,7 +233,7 @@ private fun TGModernDevices(store: TGStore, devices: TGDevices, state: TGDevices
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(10.dp))
-                    Text(store.t("Cargando..."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                    Text(store.t("Cargando..."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                 }
                 return@Column
             }
@@ -252,7 +252,7 @@ private fun TGModernDevices(store: TGStore, devices: TGDevices, state: TGDevices
                             header(store.t("Other sessions"))
                             card {
                                 if (state.others.isEmpty()) {
-                                    Text(store.t("No other sessions."), style = theme.style(TGTextStyle.BODY, color = theme.secondary),
+                                    Text(store.t("No other sessions."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush),
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                                 } else state.others.forEachIndexed { index, it -> if (index > 0) divider(); TGModernSession(store, devices, it) }
                             }
@@ -273,7 +273,7 @@ private fun TGModernDevices(store: TGStore, devices: TGDevices, state: TGDevices
                                 Spacer(Modifier.width(12.dp))
                                 // The menu hangs from the value, as the system's pop-up buttons do.
                                 Box {
-                                    Text(devices.daysLabel(state.ttl) + " ▾", style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                                    Text(devices.daysLabel(state.ttl) + " ▾", style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                                     TGDevicesTtlMenu(store, devices, state, modern = true, open = choosing) { choosing = false }
                                 }
                             }
@@ -289,7 +289,7 @@ private fun TGModernDevices(store: TGStore, devices: TGDevices, state: TGDevices
                                 }
                             }
                             Text(store.t("Scan the login QR code shown on another device to sign it in with this account."),
-                                style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), modifier = Modifier.padding(horizontal = 16.dp))
+                                style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush), modifier = Modifier.padding(horizontal = 16.dp))
                         }
                     }
                 }
@@ -305,7 +305,7 @@ private fun TGModernDeviceAction(icon: ImageVector, text: String, enabled: Boole
         .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(icon, null, tint = theme.controlStrong, modifier = Modifier.size(22.dp))
-        Text(text, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+        Text(text, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
     }
 }
 
@@ -318,10 +318,10 @@ private fun TGModernSession(store: TGStore, devices: TGDevices, session: TGSessi
             Icon(tgDeviceIcon(session), null, tint = theme.controlStrong, modifier = Modifier.size(26.dp))
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(session.name.ifEmpty { store.t("Devices") }, style = theme.style(TGTextStyle.BODY, bold = true))
-                if (session.details.isNotEmpty()) Text(session.details, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                if (session.details.isNotEmpty()) Text(session.details, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
             }
         }
-        Text(devices.times(session), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+        Text(devices.times(session), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
         if (!session.current) {
             val toggle: @Composable (String, Boolean, (Boolean) -> Unit) -> Unit = { label, on, change ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).toggleable(on, role = Role.Switch, onValueChange = change),

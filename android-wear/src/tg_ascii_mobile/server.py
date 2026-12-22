@@ -834,8 +834,9 @@ class Server:
         writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n'
                      b'Connection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\nretry: 1000\n: hello\n\n')
         await writer.drain()
-        from .event_queue import EventQueue
+        from .event_queue import EventQueue, unpack_event
         queue = EventQueue()
+        queue.wire_format = True
         queue.window_account = headers.get('x-tg-window-account', query.get('window_account'))
         self.core.subscribers.add(queue)
         try:
@@ -844,7 +845,7 @@ class Server:
                     data = await asyncio.wait_for(queue.get(), HEARTBEAT)
                     if data is None:
                         return  # Overflow. The page resynchronizes on reconnect.
-                    writer.write(b'data: ' + data.encode('utf-8') + b'\n\n')
+                    writer.write(b'data: ' + unpack_event(data) + b'\n\n')
                 except asyncio.TimeoutError:
                     writer.write(b': ping\n\n')
                 await writer.drain()

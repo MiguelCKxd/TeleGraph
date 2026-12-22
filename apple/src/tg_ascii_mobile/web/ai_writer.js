@@ -363,7 +363,23 @@ function createAIWriter() {
       const tabs = h('div', {class: 'ai-writer-tabs', role: 'group', 'aria-label': t('Telegram AI')},
         [['translate', t('Translate')], ['style', t('Style')], ['proofread', t('Proofread')]].map(([key, title]) =>
           h('button', {type: 'button', 'aria-pressed': String(mode === key),
-            onclick: () => { if (mode !== key) { mode = key; changed(); } }}, title)));
+            onclick: () => { if (mode !== key) {
+              if (key === 'translate') {
+                const preferred = preferredTranslation();
+                if (!preferred) {
+                  const target = h('select', {'aria-label':t('Translation'), onchange:event => {
+                    if (!active() || !languages.has(event.target.value)) return;
+                    language = event.target.value; mode = key; changed();
+                  }}, h('option',{value:'',selected:true,disabled:true},t('Idioma')),
+                    ...[...languages].map(([value,name]) => h('option',{value},name)));
+                  show(t('Translation language'), [target], button(t('Volver'), editor));
+                  target.focus();
+                  return;
+                }
+                language = preferred;
+              }
+              mode = key; changed();
+            } }}, title)));
       const tones = style && stylePicker();
       const [emojiLabel, emoji] = check(t('Emojify'), emojify);
       emoji.onchange = () => { emojify = emoji.checked; changed(); };

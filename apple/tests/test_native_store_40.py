@@ -92,6 +92,9 @@ import org.tgas.nativeui.TGStore
 import org.tgas.nativeui.TGNotifySheet
 import org.tgas.nativeui.TGSettingRow
 import org.tgas.nativeui.TGSettings
+import org.tgas.nativeui.TGTranslationTarget
+import org.tgas.nativeui.TGActionMenu
+import org.tgas.nativeui.TGMenuOrder
 import org.tgas.nativeui.TGSettingsSheet
 import org.tgas.nativeui.TGSettingsTab
 import org.tgas.nativeui.TGGalleryWallpaper
@@ -102,6 +105,10 @@ import org.tgas.nativeui.tgAllChats
 import org.tgas.nativeui.TGDevices
 import org.tgas.nativeui.TGStories
 import org.tgas.nativeui.TGStorySheet
+import org.tgas.nativeui.tgStoryParts
+import org.tgas.nativeui.TGStoryPolicy
+import org.tgas.nativeui.TGStoryMarker
+import org.tgas.nativeui.TGStoryPlan
 import org.tgas.nativeui.TG_DELETE_ACCOUNT_URL
 import org.tgas.nativeui.loadTab
 import org.tgas.nativeui.pin
@@ -238,6 +245,7 @@ fun main(args: Array<String>): Unit = runBlocking {
     report.put("message", chats { it.chats[3].preview == "Un mensaje nuevo" }.chats[3].id)
     ask("typing")
     report.put("typing", chats { it.typing.isNotEmpty() }.typing(201L))
+    splitSections(store)
     // phase 2b: the open chat
     suspend fun talk(what: (TGConversationState) -> Boolean): TGConversationState =
         withTimeout(10_000) { store.conversation.state.first(what) }
@@ -421,9 +429,56 @@ fun main(args: Array<String>): Unit = runBlocking {
     composeAndCompanions(store, report) { ask(it) }
     lockAndRestore(store, report) { ask(it) }
     cachedStartup(store) { ask(it) }
+    cachedHistoryRecovery(store)
     report.put("haptics", haptics)
     println(report)
     Runtime.getRuntime().halt(0)
+}
+
+// Dropped first SSE page: recover on a same-server reconnect, or from the timeout.
+suspend fun cachedHistoryRecovery(store: TGStore) {
+    val model = store.conversation
+    suspend fun wait(peer: Long, confirmed: Boolean) = withTimeout(8_000) {
+        model.state.first { it.peer == peer && !it.loading && it.historyConfirmed == confirmed }
+    }
+    model.previewNext = 700011L
+    model.open(700011L)
+    check(wait(700011, false).messages.isEmpty())
+    model.reconnected()
+    model.reconnected()
+    val preview = wait(700011, true)
+    check(preview.preview && preview.messages.single().text == "A\u0085B\u2028C\u2029🥝")
+    check(preview.composerText == "borrador" && !preview.openFailed)
+    model.jump(5L)
+    check(model.state.value.detached)
+    model.latest()
+    check(!model.state.value.detached && model.state.value.preview)
+    // The fixture rejects the first manual read. The second must still be offered and sent.
+    model.endPreview()
+    model.endPreview()
+    withTimeout(3_000) { model.state.first { !it.preview } }
+    model.open(700012L)
+    check(wait(700012, false).messages.isEmpty())
+    val ordinary = wait(700012, true)
+    check(!ordinary.preview && !ordinary.openFailed && ordinary.messages.single().id == 91L)
+    // An actual SSE page owns its chat even when a local cache read is already in flight.
+    model.open(700013L)
+    wait(700013, false)
+    model.reconnected()
+    store.client.call("test_cache_started", emptyMap())
+    model.receive(org.tgas.nativeui.TGEvent("history", JSONObject().put("peer",700013L)
+        .put("messages",JSONArray().put(JSONObject().put("id",92L).put("text","new"))), "account"))
+    store.client.call("test_cache_release", emptyMap())
+    check(wait(700013, true).messages.single().id == 92L)
+    model.open(700014L)
+    wait(700014, false)
+    model.reconnected()
+    val empty = wait(700014, true)
+    check(!empty.openFailed && empty.messages.isEmpty())
+    model.open(700015L)
+    val retry = withTimeout(9_000) { model.state.first { it.peer == 700015L && it.openFailed } }
+    check(!retry.historyConfirmed && retry.messages.isEmpty() && !retry.loading)
+    model.close()
 }
 
 /** A cached row can only queue a selection for the matching live account. */
@@ -459,6 +514,41 @@ suspend fun cachedStartup(store: TGStore, ask: (String) -> Unit) {
     withTimeout(8000) { store.chats.state.first { it.loaded && it.account == "account" } }
     check(store.takeStartupChat()?.id == 201L)
     check(store.takeStartupChat() == null)
+}
+
+/** A section switch closes the actual peer. The next open, even a different destination, must
+ * wait for this receipt. A preview is restored as a preview and a prior account is never reused. */
+suspend fun splitSections(store: TGStore) {
+    val chats = store.chats.state.value
+    val current = store.state.value
+    val target = org.tgas.nativeui.TGSplitTarget(checkNotNull(chats.chat(202)))
+    val hold = org.tgas.nativeui.TGSplitMemory()
+    val model = store.conversation
+    suspend fun ready(peer: Long) = withTimeout(6000) { model.state.first { it.peer == peer && !it.loading } }
+    model.previewNext = 202L
+    model.open(202L)
+    check(ready(202).preview)
+    hold.park(target, chats, store)
+    check(model.state.value.peer == null && model.previewNext == null)
+    val next = checkNotNull(hold.take(chats, store))
+    check(next.chat.id == 202L && hold.take(chats, store) == null)
+    model.open(next.chat.id)
+    check(ready(202).preview)
+    hold.park(target, chats, store)
+    hold.discard()
+    check(hold.take(chats, store) == null && model.previewNext == null)
+    for (invalid in listOf(current.copy(account = "other"), current.copy(locked = true), current.copy(revision = current.revision + 1))) {
+        hold.park(target, chats, store)
+        hold.validate(chats, invalid)
+        check(hold.take(chats, store) == null)
+    }
+    hold.park(target, chats, store)
+    hold.validate(chats.copy(chats = emptyList()), current)
+    check(hold.take(chats, store) == null)
+    val custom = org.tgas.nativeui.TGSplitSections("settings")
+    check(custom.allows("chats") && custom.allows("settings") && !custom.allows("contacts"))
+    check(custom.custom("chats", false) == "chats,settings")
+    check(org.tgas.nativeui.TGSplitSections("").allows("contacts"))
 }
 
 /** Phase 3e: a forum's topics (pages, search, creating, pinning, deleting) and the conversation of each
@@ -511,7 +601,9 @@ suspend fun forums(store: TGStore, report: JSONObject, forum: org.tgas.nativeui.
     val arrived = talk { s -> s.messages.any { it.body == "Hola tema" } && s.pending.isEmpty() }.messages.last { it.body == "Hola tema" }
     report.put("topic_sent", JSONObject().put("ok", topicSent).put("topic", arrived.topicId == general.id).put("out", arrived.out))
     store.conversation.edited("Borrador del tema")
-    store.conversation.close()
+    val parked = org.tgas.nativeui.TGSplitMemory()
+    parked.park(org.tgas.nativeui.TGSplitTarget(forum, topic = general), store.chats.state.value, store)
+    check(parked.take(store.chats.state.value, store)?.topic?.id == general.id)
     store.conversation.open(forum.id, avisos)
     val inAvisos = talk { !it.loading && it.topic?.id == avisos.id && it.pinned.isNotEmpty() }
     report.put("topic_other", JSONObject().put("composer", inAvisos.composerText)
@@ -643,6 +735,53 @@ suspend fun compose(store: TGStore, report: JSONObject) {
 }
 
 // Phase 3g: the outbox (changed, taken back, sent again) and the message's tools.
+private suspend fun directionChecks(store: TGStore, model: TGSettings, incoming: Long, sent: Long) {
+    val conversation = store.conversation
+    val current = conversation.state.value
+    fun row() = model.sections(TGSettingsTab.CHATS).flatMap { it.rows }
+        .first { it.key == "p:translation_scope" } as TGSettingRow.Choice
+    suspend fun choose(value: String) {
+        model.choose(row(), row().options.first { it.value == value })
+        check(row().value == value && store.translationScope == value)
+    }
+    fun event(data: JSONObject) {
+        conversation.receive(org.tgas.nativeui.TGEvent("chat_translation", data.put("peer", 208), current.account))
+    }
+    suspend fun awaitText(id: Long) = withTimeout(10_000) {
+        conversation.state.first { it.translated[id]?.text == "translated" }
+    }
+    check(TGTranslationTarget(JSONObject().put("translation_scope", "invalid")).direction == "all")
+    check(row().value == "all" && row().options.map { it.value } == listOf("all", "sent", "received"))
+    choose("sent")
+    check(conversation.state.value.translate == null)
+    event(JSONObject().put("translate", "fr"))
+    val first = store.client.call("test_chat_batch", emptyMap()) as JSONArray
+    val sentIds = current.messages.filter { it.out && !it.service && it.body.isNotBlank() }.takeLast(60).map { it.id }
+    check((0 until first.length()).map(first::optLong) == sentIds)
+    choose("received")
+    val received = awaitText(incoming)
+    check(received.translated.keys.all { id -> current.messages.any { it.id == id && !it.out } })
+    conversation.toggleOriginal(incoming)
+    check(incoming in conversation.state.value.originals)
+    choose("sent")
+    check(incoming !in conversation.state.value.originals && incoming !in conversation.state.value.translated)
+    check(incoming !in awaitText(sent).translated)
+    val cached = JSONObject().put("translate", "fr").put("translated", JSONObject()
+        .put(incoming.toString(), JSONObject().put("text", "hidden"))
+        .put(sent.toString(), JSONObject().put("text", "translated")))
+    event(cached)
+    check(conversation.state.value.translated.keys == setOf(sent))
+    val window = org.tgas.nativeui.TGWindow(store.chats.state.value.chat(208L)!!, current.account!!, 1L,
+        org.tgas.nativeui.TGWindowRect(), messages = current.messages)
+    check(window.withTranslation(cached, "received").translations.keys == setOf(incoming))
+    check(window.withTranslation(cached, "sent").translations.keys == setOf(sent))
+    choose("all")
+    check(sent in awaitText(incoming).translated)
+    event(JSONObject().put("translate", JSONObject.NULL))
+    check(conversation.state.value.translated.isEmpty())
+    choose("sent") // the individual translation of a received message must still work
+}
+
 suspend fun menu(store: TGStore, report: JSONObject) {
     suspend fun talk(what: (TGConversationState) -> Boolean): TGConversationState =
         withTimeout(10_000) { store.conversation.state.first(what) }
@@ -670,8 +809,21 @@ suspend fun menu(store: TGStore, report: JSONObject) {
     val chat = store.chats.state.value.chat(208L)!!
     val target = delivered.messages.last { !it.out && !it.service && it.body.isNotEmpty() && it.poll == null }
     val languages = store.conversation.translationLanguages
-    store.conversation.translate(target, "fr")
+    check(store.conversation.translationTarget == null)
+    store.conversation.requestTranslation(target, delivered)
+    check(store.conversation.state.value.tool is TGMessageTool.Languages)
+    store.conversation.showTool(null)
+    val translationPrefs = TGSettings(store)
+    directionChecks(store, translationPrefs, target.id, delivered.messages.last { it.out && it.body == failed.full }.id)
+    suspend fun translateMode(mode: String) {
+        val options = JSONObject().put("translation_mode", mode).put("translation_language", "fr")
+        check(translationPrefs.saveLook(JSONObject().put("presentation_changes", options)))
+    }
+    translateMode("fixed")
+    store.conversation.requestTranslation(target, delivered)
     val translated = result()
+    check(translationPrefs.set("p:translation_scope", "all"))
+    translateMode("ask")
     store.conversation.showTool(null)
     store.conversation.summarize(target)
     val summary = result()
@@ -1358,7 +1510,15 @@ suspend fun backgrounds(store: TGStore, report: JSONObject, ask: (String) -> Uni
     talk { it.peer == 201L && !it.loading && it.messages.isNotEmpty() }
     val offered = store.conversation.offersTranslation
     val toolsBefore = tools(ana)
-    store.conversation.translateChat("en")
+    val idle = store.conversation.state.value
+    store.conversation.toggleTranslation(idle)
+    check(store.conversation.state.value.tool == TGMessageTool.ChatLanguages)
+    store.conversation.showTool(null)
+    val pref = TGSettings(store)
+    val fixedEn = JSONObject().put("translation_mode", "fixed").put("translation_language", "en")
+    check(pref.saveLook(JSONObject().put("presentation_changes", fixedEn)))
+    check(store.conversation.state.value.translate == null)
+    store.conversation.toggleTranslation(idle)
     val on = talk { it.translate == "en" && it.translated.isNotEmpty() }
     val wanted = on.messages.filter { !it.service && it.body.isNotBlank() }.takeLast(60)
     val message = wanted.last()
@@ -1369,7 +1529,8 @@ suspend fun backgrounds(store: TGStore, report: JSONObject, ask: (String) -> Uni
     val original = message.id in store.conversation.state.value.originals
     store.conversation.toggleOriginal(message.id)
     val translatedAgain = message.id !in store.conversation.state.value.originals
-    store.conversation.translateChat(null)
+    store.conversation.toggleTranslation(on)
+    check(pref.saveLook(JSONObject().put("presentation_changes", JSONObject().put("translation_mode", "ask"))))
     val off = talk { it.translate == null }
     report.put("translation", JSONObject().put("offered", offered).put("before", toolsBefore).put("on", toolsOn)
         .put("elsewhere", elsewhere).put("all", wanted.all { on.translation(it) != null })
@@ -1377,7 +1538,161 @@ suspend fun backgrounds(store: TGStore, report: JSONObject, ask: (String) -> Uni
         .put("off", "${off.translated.size}|${off.translation(message) == null}|${tools(ana).getString(tools(ana).length() - 1)}"))
 }
 
+suspend fun gestureSettings(model: TGSettings) {
+    fun sheet() = model.state.value.sheet
+    // Accessibility edits only the chosen gesture and preserves unrelated appearance preferences.
+    fun gestureRows() = model.sections(TGSettingsTab.ACCESSIBILITY).flatMap { it.rows }
+    fun gesture(name: String) = gestureRows().first { it.key == "gesture:$name" } as TGSettingRow.Choice
+    check(gestureRows().none { it.key.contains("edge_width") })
+    check(gesture("long_press_ms").options.any { it.value == "system" })
+    check(gesture("drag_threshold").options.none { it.value == "system" })
+    val gestures = mapOf("double_tap_ms" to 700, "long_press_ms" to 1500, "drag_threshold" to 48, "swipe_threshold" to 180)
+    for ((name, upper) in gestures) {
+        val choice = gesture(name)
+        check(choice.value == "app")
+        model.choose(choice, choice.options.first { it.value == "custom" })
+        val prompt = sheet() as TGSettingsSheet.Prompt
+        check(prompt.max == upper && prompt.min > 0)
+        model.dismiss()
+        check(gesture(name).value == "app")
+        check(model.submit(prompt, (upper + 1).toString()))
+        val slider = gestureRows().first { it.key == "p:$name" } as TGSettingRow.Number
+        check(slider.value == upper && gesture(name).value == "custom")
+        check(model.number(slider, prompt.min))
+    }
+    val hold = gesture("long_press_ms")
+    model.choose(hold, hold.options.first { it.value == "system" })
+    check(gesture("long_press_ms").value == "system")
+    model.act("a:reset_gestures")
+    check(gestures.keys.all { gesture(it).value == "app" })
+}
+
+suspend fun accessibilityAndTranslation(model: TGSettings, store: TGStore) {
+    fun sheet() = model.state.value.sheet
+    fun row(tab: TGSettingsTab, key: String) = model.sections(tab).flatMap { it.rows }.first { it.key == key }
+    val automatic = TGTranslationTarget(mapOf("translation_mode" to "auto"))
+    check(automatic.resolve("oc_FR") == "ca" && automatic.resolve("an-ES") == "es")
+    check(automatic.resolve("sq") == "sq" && automatic.resolve("ZH-Hant") == "zh")
+    check(TGTranslationTarget(mapOf("translation_mode" to "fixed", "translation_language" to "de")).resolve("en") == null)
+    fun destination() = row(TGSettingsTab.CHATS, "p:translation_mode") as TGSettingRow.Choice
+    suspend fun pick(value: String) = model.choose(destination(), destination().options.first { it.value == value })
+    check(destination().value == "ask" && store.conversation.translationTarget == null)
+    pick("auto")
+    check(store.conversation.translationTarget == store.conversation.interfaceLanguage)
+    pick("fixed")
+    val targets = (sheet() as TGSettingsSheet.Choose).row
+    check(targets.key == "p:translation_language")
+    check(targets.options.map { it.value }.distinct().size == targets.options.size)
+    check(targets.options.none { it.value in setOf("de", "oc", "an") })
+    model.dismiss()
+    check(destination().value == "auto")
+    model.choose(targets, targets.options.first { it.value == "sq" })
+    check(destination().value == "fixed" && store.conversation.translationTarget == "sq")
+    check(row(TGSettingsTab.CHATS, "p:translation_language").shown.contains("Shqip"))
+    gestureSettings(model)
+    check(store.conversation.translationTarget == "sq")
+    pick("ask")
+    check(store.conversation.translationTarget == null)
+}
+
 /** Phase 3n: «Ajustes» (TGSettings) and Telegram's notification settings (TGNotifications). */
+private suspend fun checkSwipeAndAlignment(model: TGSettings) {
+    fun row(tab: TGSettingsTab, key: String) = model.sections(tab).flatMap { it.rows }.first { it.key == key }
+    fun swipeMode() = row(TGSettingsTab.CHATS, "p:chat_swipe_mode") as TGSettingRow.Choice
+    check(swipeMode().value == "actions" && model.matches(swipeMode().label).any { swipeMode() in it.section.rows })
+    val priorLeft = row(TGSettingsTab.CHATS, "l:swipe_left")
+    val priorRight = row(TGSettingsTab.CHATS, "l:swipe_right")
+    for (mode in listOf("folders", "mixed", "telegram_android", "actions")) {
+        model.choose(swipeMode(), swipeMode().options.first { it.value == mode })
+        check(swipeMode().value == mode)
+        check(row(TGSettingsTab.CHATS, "l:swipe_left") == priorLeft && row(TGSettingsTab.CHATS, "l:swipe_right") == priorRight)
+    }
+    fun alignment(key: String) = row(TGSettingsTab.APPEARANCE, "p:$key") as TGSettingRow.Choice
+    check(alignment("story_alignment").value == "center")
+    for (key in listOf("story_alignment", "align_list_name", "align_list_preview", "align_message", "align_composer",
+            "align_chat_header", "align_news", "align_menu", "align_sheet")) {
+        val pick = alignment(key)
+        check(model.matches(pick.label).any { pick in it.section.rows })
+        if (key != "story_alignment") check(pick.value == "auto")
+        model.choose(pick, pick.options.last())
+        check(alignment(key).value == "right")
+        model.choose(alignment(key), pick.options.first { it.value == pick.value })
+        check(alignment(key).value == pick.value)
+    }
+}
+
+suspend fun checkColorEditor(model: TGSettings) {
+    fun colour(key: String) = model.sections(TGSettingsTab.APPEARANCE).flatMap { it.rows }
+        .first { it.key == key } as TGSettingRow.Colour
+    // Native colour editors write all stops in one appearance call. Legacy endpoints remain editable.
+    val ramp = listOf("#112233", "#334455", "#778899", "#fedcba")
+    val endpoint = colour("s:accent_end_color")
+    check(endpoint.end && endpoint.paletteKey == "s:accent_color")
+    check(!model.colours(endpoint, ramp + "#ddeeff"))
+    check(!model.colours(endpoint, listOf("#ffffff", "red")))
+    check(!model.colorMotion().global)
+    check(model.colours(endpoint, ramp, true))
+    check(model.colorMotion().on("s:accent_color") && !model.colorMotion().on("p:title_color"))
+    check(model.colours(colour("p:title_color"), ramp, true))
+    check(model.colorMotion().csv == "p:title_color,s:accent_color")
+    check(model.set("p:animate_color_stops", true))
+    check(model.colorMotion().global && model.colorMotion().csv.isBlank())
+    check(model.colours(endpoint, ramp, false))
+    check(!model.colorMotion().on("s:accent_color") && model.colorMotion().on("p:title_color"))
+    check(model.set("p:animate_color_stops", false))
+    check(!model.colorMotion().global && model.colorMotion().csv.isBlank())
+    check(model.colours(endpoint, ramp, true))
+    check(model.colourStops(colour("s:accent_color")) == ramp)
+    check(colour("s:accent_color").value.lowercase() == ramp.first())
+    check(colour("s:accent_end_color").value.lowercase() == ramp.last())
+    check(model.colour(colour("s:accent_end_color"), "#445566"))
+    check(model.colourStops(endpoint) == ramp.dropLast(1) + "#445566")
+    check(model.colours(endpoint, listOf("#223344")))
+    check(!model.colorMotion().on("s:accent_color"))
+    check(colour("s:accent_end_color").value.isEmpty() && model.colourStops(endpoint) == listOf("#223344"))
+    check(model.colours(endpoint, emptyList()))
+    check(colour("s:accent_color").value.isEmpty() && model.colourStops(endpoint).isEmpty())
+    check(model.colours(colour("p:title_color"), ramp))
+    check(model.colourStops(colour("p:title_color")) == ramp)
+    check(model.colours(colour("p:title_color"), emptyList()))
+    check(model.colourStops(colour("p:title_color")).isEmpty())
+    fun shape() = model.sections(TGSettingsTab.APPEARANCE).flatMap { it.rows }
+        .first { it.key == "p:tab_badge_shape" } as TGSettingRow.Choice
+    check(shape().value == "auto")
+    check(shape().options.map { it.value } == listOf("auto", "capsule", "rounded", "square", "number"))
+    val counter = colour("p:tab_badge_color")
+    val ink = colour("p:tab_badge_text_color")
+    val nearby = colour("p:badge_color").value to colour("p:tab_color").value
+    check(model.colours(counter, ramp, true) && model.colours(ink, ramp.reversed(), false))
+    for (option in shape().options.reversed()) {
+        model.choose(shape(), option)
+        check(shape().value == option.value)
+        check(model.colourStops(counter) == ramp && model.colourStops(ink) == ramp.reversed())
+        check(model.colorMotion().on(counter.key) && !model.colorMotion().on(ink.key))
+    }
+    check(nearby == (colour("p:badge_color").value to colour("p:tab_color").value))
+    check(model.colours(counter, emptyList()) && model.colourStops(ink) == ramp.reversed())
+    check(model.colours(ink, emptyList()) && !model.colorMotion().on(counter.key))
+}
+
+// Calls reuse the same row and details after the seconds preference changes.
+fun callTimestampChecks(history: org.tgas.nativeui.TGCallHistory, enabled: Boolean) {
+    val now = java.util.Calendar.getInstance().apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 12)
+        set(java.util.Calendar.MINUTE, 10)
+        set(java.util.Calendar.SECOND, 0)
+    }.timeInMillis / 1000
+    val record = org.tgas.nativeui.TGCallRecord(99, 22, date = now.toDouble(), duration = 83)
+    val later = record.copy(date = record.date + 42)
+    fun short(t: Long) = org.tgas.nativeui.TGChatTime.short(t, enabled)
+    check((short(now) != short(now + 42)) == enabled)
+    check((history.date(record) != history.date(later)) == enabled)
+    check(history.date(later) == history.date(later, enabled))
+    check(history.detail(record).endsWith(org.tgas.nativeui.tgClockTime(83)))
+    check(history.date(record.copy(date = 0.0)).isEmpty())
+    check(short(now - 9 * 86400) == org.tgas.nativeui.TGChatTime.short(now - 9 * 86400))
+}
+
 suspend fun settingsScreen(store: TGStore, report: JSONObject) {
     val model = TGSettings(store)
     val ios = TGSettings(store, "iOS")
@@ -1402,14 +1717,18 @@ suspend fun settingsScreen(store: TGStore, report: JSONObject) {
     check(english.map { it.value } != spanish.map { it.value })
     check(model.save(JSONObject().put("language", previousLanguage)))
     check(model.state.value.languages == loaded.languages)
+    accessibilityAndTranslation(model, store)
     // 4.2: changing the preference changes the same message's menu at once. Two timestamps in one minute.
     val edit = TGMessage(id = 1, editedAt = 1_704_067_200L)
     fun sameMinute() = store.conversation.editedLine(edit) == store.conversation.editedLine(edit.copy(editedAt = 1_704_067_242L))
     check(!store.state.value.showSeconds && sameMinute() && store.conversation.editedLine(edit) != null)
+    val callHistory = org.tgas.nativeui.TGCallHistory(store)
+    callTimestampChecks(callHistory, false)
     for (enabled in listOf(true, false)) {
         model.tap(row(TGSettingsTab.CHATS, "s:show_seconds"))
         withTimeout(10_000) { store.state.first { it.showSeconds == enabled } }
         check(sameMinute() == !enabled)
+        callTimestampChecks(callHistory, enabled)
     }
     val retention = row(TGSettingsTab.NOTIFICATIONS, "s:history_retention_days") as TGSettingRow.Choice
     report.put("settings", JSONObject()
@@ -1440,6 +1759,7 @@ suspend fun settingsScreen(store: TGStore, report: JSONObject) {
     model.colour(text, "#ABCDEF")
     val chosen = colour("s:text_color").value
     model.colour(colour("s:text_color"), text.value)
+    checkColorEditor(model)
     model.tap(row(TGSettingsTab.APPEARANCE, "s:app_display_name"))
     val prompt = sheet() as TGSettingsSheet.Prompt
     model.submit(prompt, "  Mi Tele  ")
@@ -1450,7 +1770,50 @@ suspend fun settingsScreen(store: TGStore, report: JSONObject) {
     val lines = number("p:preview_lines").value
     model.step(number("p:message_font_size"), 1)  // zero (the usual size) jumps to its least
     val least = number("p:message_font_size").value
+    checkSwipeAndAlignment(model)
+    val profileKey = "p:story_open_profile"
+    fun storyProfile() = (row(TGSettingsTab.APPEARANCE, profileKey) as TGSettingRow.Toggle).on
+    check(!storyProfile())
+    for (q in listOf("perfil historias", "story author", "ficha contacto")) {
+        check(model.matches(q).any { match -> match.section.rows.any { it.key == profileKey } })
+    }
+    model.tap(row(TGSettingsTab.APPEARANCE, profileKey))
+    check(storyProfile())
+    fun tails() = row(TGSettingsTab.APPEARANCE, "p:bubble_tails") as TGSettingRow.Toggle
+    check(!tails().on && model.matches(store.t("Bubble tails")).any { tails() in it.section.rows })
+    model.tap(tails())
+    check(tails().on && storyProfile())
+    fun split() = row(TGSettingsTab.APPEARANCE, "p:split_sections") as TGSettingRow.Choice
+    check(split().value.isEmpty() && model.matches(store.t("Double view by section")).any { split() in it.section.rows })
+    model.choose(split(), split().options.last())
+    check(split().value == "chats")
+    model.tap(row(TGSettingsTab.APPEARANCE, "split:settings"))
+    check(split().value == "chats,settings")
+    model.tap(row(TGSettingsTab.APPEARANCE, "split:contacts"))
+    check(split().value == "chats,contacts,settings")
+    check(!model.set("split:chats", false))
+    val missedKey = "p:missed_call_color"
+    check(colour(missedKey).value.isBlank())
+    check(model.colour(colour(missedKey), "#ff8745"))
+    check(colour(missedKey).value.lowercase() == "#ff8745")
+    check(model.colour(colour(missedKey), ""))
+    model.choose(split(), split().options.first())
+    check(split().value.isEmpty())
+    // Each manual ink travels from its own setting to the native presentation, then back to automatic.
+    val inks = mapOf("incoming_text_color" to "#00ffee", "outgoing_text_color" to "#ffffff",
+        "incoming_metadata_color" to "#fabc10", "outgoing_metadata_color" to "#00ff88")
+    fun ink(key: String): String = when (val look = store.state.value.look["presentation"]) {
+        is JSONObject -> look.getString(key)
+        is Map<*, *> -> look[key] as String
+        else -> error("Missing native presentation")
+    }.lowercase()
+    for ((key, value) in inks) check(model.colour(colour("p:$key"), value))
+    for ((key, value) in inks) check(ink(key) == value)
+    check(model.colour(colour("p:outgoing_metadata_color"), ""))
+    check(ink("outgoing_metadata_color").isEmpty() && ink("outgoing_text_color") == "#ffffff")
     model.act("a:reset_presentation")
+    check(inks.keys.all { ink(it).isEmpty() && colour("p:$it").value.isEmpty() })
+    check(!storyProfile() && !tails().on)
     report.put("setting_edits", JSONObject()
         .put("sound", "${sound.on}|$silent|${(row(TGSettingsTab.NOTIFICATIONS, "s:notify_sound") as TGSettingRow.Toggle).on}")
         .put("kept", "$kept|${(row(TGSettingsTab.NOTIFICATIONS, "s:history_retention_days") as TGSettingRow.Choice).value}")
@@ -1564,6 +1927,50 @@ suspend fun settingsScreen(store: TGStore, report: JSONObject) {
         .put("reactions", "${reactionForm.current.messages}|${reactionForm.contacts}|$savedReactions|$resetTold"))
 }
 
+suspend fun verifyMenuPreferences(model: TGSettings, store: TGStore) {
+    val tab = TGSettingsTab.CUSTOMIZATION
+    val menuRows = model.sections(tab).single { it.title == store.t("Action menus") }.rows
+    check(menuRows.size == TGActionMenu.entries.size)
+    check(model.matches(store.t("Action menus")).any { it.tab == tab && it.section.rows.containsAll(menuRows) })
+    for (menu in TGActionMenu.entries) {
+        val button = menuRows.first { it.key == "a:" + menu.field }
+        model.tap(button)
+        val sheet = model.state.value.sheet as TGSettingsSheet.Menu
+        check(sheet.field == menu.field && sheet.initial.isEmpty())
+        model.dismiss()
+        for (modern in listOf(false, true)) {
+            val catalog = menu.catalog(modern)
+            check(catalog.isNotEmpty() && catalog.distinctBy { it.id } == catalog)
+            check(catalog.all { it.label.isNotBlank() })
+            val pairs = catalog.map { it.id to it.label }
+            check(TGMenuOrder.default.arrange(pairs) == catalog.map { it.label })
+            val custom = catalog.reversed().mapIndexed { i, row -> row.copy(hidden = !row.required && i % 2 == 0) }
+            val encoded = TGMenuOrder.default.save(custom, reset = false)
+            check(TGMenuOrder(encoded).draft(catalog) == custom)
+            check(TGMenuOrder(encoded).arrange(pairs) == custom.filterNot { it.hidden }.map { it.label })
+            check(TGMenuOrder(encoded).save(catalog, reset = true) == "")
+            if (modern) {
+                check(model.set("p:" + menu.field, encoded))
+                model.tap(button)
+                check((model.state.value.sheet as TGSettingsSheet.Menu).initial == encoded)
+                model.dismiss()
+                check(model.set("p:" + menu.field, ""))
+            }
+        }
+    }
+    val local = TGActionMenu.Message.catalog(true)
+    val cross = TGMenuOrder("forward,-new_option,-copy,forward,-settings,unknown,reply,Invalid!")
+    check(cross.arrange(listOf("copy" to 3, "reply" to 1, "other" to 5, "forward" to 4, "settings" to 2)) == listOf(4,2,1,5))
+    val restored = cross.save(local, reset = true)
+    check(restored == "-new_option,-settings,unknown")
+    check(!TGMenuOrder(restored).hidden("settings"))
+    val edited = cross.save(cross.draft(local).reversed(), reset = false)
+    check("-new_option" in edited.split(',') && "unknown" in edited.split(','))
+    check(TGMenuOrder(edited).draft(local) == cross.draft(local).reversed())
+    // Unknown or protected commands are not injected by an order saved elsewhere.
+    check(TGMenuOrder("reply,copy,forward").arrange(listOf("reply" to 1)) == listOf(1))
+}
+
 /** Phase 3p: «Personalización» and «Logos de la app» (TGSettingsLook.kt): their rows, what each one saves. */
 suspend fun customizationScreen(store: TGStore, report: JSONObject) {
     val model = TGSettings(store)
@@ -1574,6 +1981,7 @@ suspend fun customizationScreen(store: TGStore, report: JSONObject) {
     fun sheet() = model.state.value.sheet
     fun text(key: String) = (model.look(key) as? String).orEmpty()
     val rows = keys(TGSettingsTab.CUSTOMIZATION)
+    verifyMenuPreferences(model, store)
     // 4.2: searchable under Chats; inverse label but still the same close_picker stored by 4.1.
     fun keepOpen() = row(TGSettingsTab.CHATS, "n:keep_picker") as TGSettingRow.Toggle
     check(!keepOpen().on && keepOpen().label == store.t("Keep the emoji and sticker picker open"))
@@ -1638,6 +2046,9 @@ suspend fun customizationScreen(store: TGStore, report: JSONObject) {
     model.act("a:logos")
     model.load(TGSettingsTab.LOGOS)
     val logoRows = keys(TGSettingsTab.LOGOS)
+    for (q in listOf("widget", "acceso directo", store.t("Custom app icon"))) {
+        check(model.matches(q).any { it.tab == TGSettingsTab.LOGOS && it.section.rows.any { r -> r.key == "a:home_icons" } })
+    }
     val colour = row(TGSettingsTab.LOGOS, "o:color") as TGSettingRow.Choice
     model.choose(colour, colour.options.first { it.value == "blue" })
     val preview = row(TGSettingsTab.LOGOS, "o:preview") as TGSettingRow.Picture
@@ -1797,6 +2208,45 @@ suspend fun accountScreen(store: TGStore, report: JSONObject) {
 /** Phase 3q: the stories list and viewer, against the same in-process preview as the chat list. */
 suspend fun stories(store: TGStore, report: JSONObject) {
     val model = TGStories(store)
+    // All three Android entry points use the same local studio, before staging an attachment.
+    model.create()
+    check(model.state.value.sheet == TGStorySheet.Creator)
+    model.show(null)
+    for (duration in listOf(100L, 60000L, 60001L, 60999L, 61000L, 120000L, 120321L, 301241L)) {
+        val clips = tgStoryParts(duration)
+        check(clips.size.toLong() == (duration + 59999) / 60000)
+        check(clips.first().first == 0L && clips.last().last == duration - 1)
+        check(clips.all { it.last - it.first + 1 in minOf(1000L, duration)..60000L })
+        check(clips.zipWithNext().all { (a,b) -> a.last + 1 == b.first })
+    }
+    val policy = TGStoryPolicy(0L, JSONObject().put("allowed", true).put("remaining", 2)
+        .put("targets", JSONArray().put(JSONObject().put("peer", -55L))))
+    check(policy.targets.single().id == -55L && policy.periods == listOf(86400))
+    check(policy.activeRelay == null && policy.relayPeer == null)
+    val exhausted = TGStoryPolicy(0L, JSONObject().put("allowed", false).put("remaining", 0)
+        .put("active_rtmp", "sample").put("active_rtmp_peer", -55L))
+    check(!exhausted.accepts(1) && exhausted.activeRelay == "sample" && exhausted.relayPeer == -55L)
+    check(TGStoryPolicy(0L, JSONObject().put("active_rtmp", JSONObject.NULL)).activeRelay == null)
+    check(TGStoryPolicy(0L, JSONObject().put("active_rtmp", " ")).activeRelay == null)
+    check(!policy.accepts(0) && !policy.accepts(3) && policy.accepts(2))
+    check(TGStoryPolicy(0L, JSONObject().put("allowed", true)).accepts(3))
+    check(!TGStoryPolicy(0L, JSONObject().put("allowed", false)).accepts(1))
+    val area = TGStoryMarker("reaction", "😀", JSONObject().put("emoji", "😀")).moved(500f, -300f)
+    check(area.x == 93f && area.y == 4f && area.json().getString("type") == "reaction")
+    val review = TGStoryPlan(audience = "selected", include = setOf(42L), exclude = setOf(36L),
+        caption = "😀AB", entities = listOf(TGDraftFormat(2, 4, "bold", text = "AB")), screenshots = false,
+        areas = listOf(area), albums = setOf(5L), muted = true, cover = 61200L, comments = false, stars = 15)
+    check(!review.copy(include=emptySet()).validAudience)
+    val part = review.media(60000L..61999L, true)
+    check(part.getLong("peer") == 0L && part.getBoolean("noforwards") && part.getBoolean("muted"))
+    check(part.getJSONArray("entities").getJSONObject(0).getInt("offset") == 2)
+    check(part.getJSONArray("include").getLong(0) == 42L && !part.has("exclude"))
+    check(part.getDouble("cover") == 1.2 && !review.media(0L..59999L, true).has("cover"))
+    check(review.copy(audience="contacts").privacy().getJSONArray("exclude").getLong(0) == 36L)
+    val channelReview = review.target(-55)
+    check(channelReview.audienceKey == "everyone" && !channelReview.privacy().has("include") &&
+        channelReview.albums.isEmpty() && channelReview.areas.isEmpty() && channelReview.entities.isEmpty())
+    check(!review.stream(true).getBoolean("video") && review.stream(false).getInt("stars") == 0)
     val own = 101L
     val ana = 201L
     val channel = -1001000000302L
@@ -1820,8 +2270,10 @@ suspend fun stories(store: TGStore, report: JSONObject) {
     model.refresh(false)
 
     model.open(own)
+    check(model.author(own, 31) == null)
     model.moveGroup(1)
     check(at(ana, 12) && state().currentStory!!.video)
+    check(model.author(ana, 12) == null)
     val firstTurn = state().leaving!!
     check(firstTurn.peer == own && firstTurn.story == 0 && firstTurn.forward)
     model.moveGroup(-1)
@@ -1834,6 +2286,9 @@ suspend fun stories(store: TGStore, report: JSONObject) {
     check(state().leaving == null)
 
     model.open(ana)
+    val beforeAuthor = store.conversation.state.value
+    check(model.author(ana, 12)?.id == ana && model.author(ana, 11) == null && model.author(channel, 12) == null)
+    check(store.conversation.state.value == beforeAuthor)
     check(at(ana, 12) && readState() == Triple(11L, true, 2))
     repeat(2) { model.read(ana, 12) }
     check(readState() == Triple(12L, true, 1))
@@ -1846,6 +2301,7 @@ suspend fun stories(store: TGStore, report: JSONObject) {
     model.share()
     // 5.1: the viewer fades out before it goes (it calls dismissed()).
     check(state().closing && store.sharing.state.value.request == TGShareRequest.Story(ana, 12))
+    check(model.author(ana, 12) == null)
     model.dismissed()
     check(!state().viewing)
     store.sharing.cancel()
@@ -1863,6 +2319,7 @@ suspend fun stories(store: TGStore, report: JSONObject) {
     val next = state().leaving!!
     check(at(channel, 71) && next.peer == ana && next.story == 2 && next.forward)
     model.turned(next.serial)
+    check(model.author(channel, 71)?.id == channel)
     check(model.canCopyLink(state().currentGroup!!) && model.link() == "https://t.me/noticiastec/s/71")
     model.moveGroup(1)
     check(at(202L, 21))
@@ -2140,11 +2597,37 @@ suspend fun news(store: TGStore, report: JSONObject) {
 /** Phase 3s: «Llamadas» against the same in-process preview: who can be called, Bruno calling (answered, muted, hung
  *  up), a video call made, a group's voice chat (its sheet, joined, a hand raised, minimised, left), a conference
  *  invitation from the history, and the history's pages and missed calls. */
+/** Opening or navigating the viewer alone never joins a stream. Only a current, explicit tap may. */
+suspend fun checkStoryViewer(store: TGStore) {
+    val stories = TGStories(store)
+    val ana = store.chats.state.value.chat(201L)!!
+    val group = org.tgas.nativeui.TGStoryGroup.from(JSONObject().put("peer", ana.id)
+        .put("stories", JSONArray().put(JSONObject().put("kind", "live").put("id", 89))))!!
+    val live = group.stories.single()
+    check(group.live && live.live && !live.video)
+    stories.openStory(ana, live, false)
+    check(stories.url(group, live, "watch").isEmpty())
+    check(!stories.reply("blocked"))
+    check(!stories.watchLive(202L, live.id) && !stories.watchLive(ana.id, 12L))
+    stories.dismissed()
+    check(!stories.watchLive(ana.id, live.id) && store.calls.state.value.group == null)
+    stories.openStory(ana, live, false)
+    check(stories.watchLive(ana.id, live.id))
+    val now = store.calls.state.value.group!!
+    check(now.viewOnly && now.muted && !now.video && !now.screen)
+    check(stories.state.value.closing && !stories.state.value.joiningLive)
+    check(!stories.watchLive(ana.id, live.id))
+    store.calls.leave()
+    check(store.calls.state.value.group == null)
+}
+
 suspend fun calls(store: TGStore, report: JSONObject, ask: (String) -> Unit) {
     val calls = store.calls
     suspend fun until(what: (org.tgas.nativeui.TGCalls.State) -> Boolean) = withTimeout(10_000) { calls.state.first(what) }
     calls.refresh()
     until { it.available && it.groupAvailable }
+    checkStoryViewer(store)
+
     val bruno = store.chats.state.value.chat(202L)!!
     val team = store.chats.state.value.chat(-1001000000301L)!!
     val dial = "${calls.dials(bruno)}|${calls.dials(team)}|${calls.gathers(team)}|${calls.gathers(bruno)}"
@@ -2196,6 +2679,7 @@ suspend fun calls(store: TGStore, report: JSONObject, ask: (String) -> Unit) {
     until { it.group == null }
     history.choose(missed = true)
     val missed = history.state.value.items.map { "${it.peer}:${it.missed}" }
+    callLogChecks(history, calls)
     report.put("calls", JSONObject().put("dial", dial).put("ringing", "${ringing.peer}|${calls.name(ringing)}|${calls.status(ringing, false)}")
         .put("answered", "${answered.state}|${answered.emojis.isNotEmpty()}|$muted").put("made", "${made.peer}|${made.video}")
         .put("group", JSONObject().put("choices", JSONArray(choices)).put("note", note)
@@ -2203,6 +2687,40 @@ suspend fun calls(store: TGStore, report: JSONObject, ask: (String) -> Unit) {
             .put("people", JSONArray(people.map { it.name })).put("hand", hand).put("minimised", minimised))
         .put("history", JSONObject().put("first", first).put("second", second).put("detail", detail)
             .put("conference", conference).put("joined", "${inConference.conference}").put("missed", JSONArray(missed))))
+}
+
+suspend fun callLogChecks(history: org.tgas.nativeui.TGCallHistory, calls: org.tgas.nativeui.TGCalls) {
+    val first = history.state.value.items.first()
+    val one = first.copy(date = 79199.0, missed = false)
+    val rows = listOf(one, one.copy(outgoing = !one.outgoing), one.copy(date = 79200.0), one,
+        one.copy(missed = true), one.copy(missed = true), one.copy(conference = true),
+        one.copy(conference = true), one.copy(peer = 89), one.copy(peer = 90))
+    val grouped = org.tgas.nativeui.TGCallGroup.from(rows, java.util.TimeZone.getTimeZone("GMT+02:00"))
+    check(grouped.map { it.rows.size } == listOf(2, 1, 1, 2, 1, 1, 1, 1))
+    check(history.summary(grouped.first()).contains(", "))
+    check(!history.delete(listOf(first.copy(message = -10)), everyone = true))
+    check(!history.delete(listOf(first), everyone = true, clear = true))
+    check(!history.delete(emptyList(), everyone = false))
+    check(history.changeLink())
+    val link = checkNotNull(history.link)
+    check(link.url == "https://t.me/call/synthetic-call" && link.token == "synthetic-token")
+    check(org.tgas.nativeui.TGCreatedCallLink.from(JSONObject().put("link", "https://t.me.example/call/test").put("token", "t")) == null)
+    check(history.joinLink(link))
+    check(!history.joinLink(link))
+    val opened = withTimeout(12_000) { calls.state.first { it.group?.active == true }.group!! }
+    check(!opened.video && opened.conference)
+    calls.leave()
+    withTimeout(10_000) { calls.state.first { it.group == null } }
+    check(history.changeLink(link) && history.link == null && !history.changeLink(link) && !history.joinLink(link))
+    val peers = listOf(203L, 204L, 204L).map { org.tgas.nativeui.TGChat(id = it, name = "Synthetic", kind = "user") }
+    history.dial(peers, true)
+    check(calls.state.value.group?.video == true && calls.state.value.group?.conference == true)
+    calls.leave()
+    withTimeout(10_000) { calls.state.first { it.group == null } }
+    check(history.delete(listOf(first), everyone = false))
+    check(history.state.value.items.none { it.id == first.id })
+    check(history.delete(emptyList(), everyone = true, clear = true))
+    check(history.state.value.items.isEmpty() && !history.state.value.more)
 }
 
 /** Phase 3m: a group's and a channel's «Ajustes» and members (TGCommunity, TGMembers). */
@@ -2580,10 +3098,16 @@ class AndroidStore(unittest.IsolatedAsyncioTestCase):
 private fun <T> mutableStateOf(value: T) = kotlin.properties.Delegates.observable(value) { _, _, _ -> }
 private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
 ''', 'utf-8')
-        sources = (STORE, CHATS, CONVERSATION, finder, DOWNLOADS, CONTACTS, SHARE, ATTACH, FORUM, STICKERS,
+        # Both call history layouts use the chat list clock, which lives beside Compose views.
+        clock = Path(folder) / 'TGChatTime.kt'
+        screen = (STORE.parent / 'TGChatList.kt').read_text('utf-8')
+        start = screen.index('object TGChatTime {')
+        model = screen[start:screen.index('\n}', start) + 2]
+        clock.write_text('package org.tgas.nativeui\nimport java.util.*\nimport java.text.SimpleDateFormat\n' + model, 'utf-8')
+        sources = (STORE, CHATS, CONVERSATION, finder, clock, DOWNLOADS, CONTACTS, SHARE, ATTACH, FORUM, STICKERS,
                    RICH_TEXT, SECRET, WALLPAPERS, COMMUNITY, SETTINGS, SETTINGS_ACCOUNT,
                    SETTINGS_AUTO_SAVE, SETTINGS_EXCEPTIONS, DEVICES,
-                   SETTINGS_LOOK, STORIES, NEWS, CALLS, NOTICES, WINDOWS, qr, reactor, main)
+                   SETTINGS_LOOK, SETTINGS.with_name('TGMenuCatalog.kt'), SETTINGS.with_name('TGSplitSections.kt'), STORIES, NEWS, CALLS, NOTICES, WINDOWS, qr, reactor, main)
         return await asyncio.to_thread(native.build_kotlin, Path(folder) / 'classes', sources)
 
     @unittest.skipUnless(native.kotlin_toolchain(), 'Kotlin compiler not in the Gradle cache')
@@ -2744,8 +3268,50 @@ private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
             call = core.call
             ordering = []
             ad_seen = asyncio.Event()
+            chat_batch = asyncio.Event()
+            first_batch = []
+            recovered, openings, reads = [], [], []
+            started, release = asyncio.Event(), asyncio.Event()
 
             async def delay_close(name, params):
+                if name == 'test_cache_started':
+                    await asyncio.wait_for(started.wait(), 4)
+                    return True
+                if name == 'test_cache_release':
+                    release.set()
+                    return True
+                peer = params.get('peer')
+                if peer in range(700011, 700016) and name in ('open', 'read', 'history_cached', 'pinned', 'context'):
+                    if name == 'pinned':
+                        return []
+                    if name == 'read':
+                        reads.append(peer)
+                        return len(reads) == 2
+                    self.assertEqual(params['account'], 'account')
+                    if name == 'context':
+                        return [{'id': 5, 'text': 'older'}]
+                    if name == 'open':
+                        openings.append((name, peer, params.get('read', True)))
+                        return {'peer': peer, 'messages': [], 'draft': {'text': 'borrador'}}
+                    recovered.append(peer)
+                    if peer == 700013:
+                        started.set()
+                        await asyncio.wait_for(release.wait(), 4)
+                    if peer == 700015:
+                        return None
+                    rows = [] if peer == 700014 else [{'id': 91, 'text': 'A\u0085B\u2028C\u2029🥝'}]
+                    return {'peer': peer, 'messages': rows}
+
+                if name == 'translate' and params.get('chat') and params.get('peer') == 208:
+                    first = not chat_batch.is_set()
+                    if first:
+                        first_batch.extend(params['ids'])
+                        chat_batch.set()
+                        await asyncio.sleep(.6)  # finish after scope changes
+                    return {str(i): {'text': 'stale' if first else 'translated'} for i in params['ids']}
+                if name == 'test_chat_batch':
+                    await asyncio.wait_for(chat_batch.wait(), 10)
+                    return first_batch
                 if name == 'global_page' and params.get('query') == 'de' and params.get('scope') == 'users':
                     if params.get('offset') == 'expired':
                         raise ValueError('Invalid search cursor.')
@@ -2755,6 +3321,42 @@ private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
                     return await asyncio.wait_for(ad_seen.wait(), 10)
                 if name == 'chats' and core.stage == 'loading':
                     return core.chats
+                if name == 'story_live':
+                    self.assertEqual(params.get('account'), core.account)
+                    self.assertEqual(params.get('action'), 'watch')
+                    self.assertEqual(params.get('options'), {'peer': 201, 'id': 89})
+                    core.group_call_action(dict(action='join', peer=201))
+                    core.group_call.update(view_only=True, muted=True, video=False, can_share_screen=False)
+                    return {'group': dict(core.group_call)}
+                if name in ('calls', 'call_link', 'call_history_delete'):
+                    self.assertEqual(params.get('account'), core.account)
+                    if name == 'call_link':
+                        if params['action'] == 'create':
+                            return {'link': 'https://t.me/call/synthetic-call', 'token': 'synthetic-token', 'matrix': []}
+                        self.assertEqual(params.get('token'), 'synthetic-token')
+                        if params['action'] == 'join':
+                            return core.group_call_action(dict(action='conference', peer=201))
+                        self.assertEqual(params['action'], 'revoke')
+                        return True
+                    if name == 'call_history_delete':
+                        if params.get('clear'):
+                            self.assertNotIn('peer', params)
+                            self.assertNotIn('ids', params)
+                            self.assertIs(params.get('everyone'), True)
+                            core.call_history.clear()
+                        else:
+                            self.assertIs(params.get('everyone'), False)
+                            self.assertEqual(params.get('peer'), 202)
+                            self.assertEqual(params.get('ids'), [5001])
+                            core.call_history[:] = [row for row in core.call_history if row['id'] not in params['ids']]
+                        return True
+                if name == 'close' and 'peer' not in params:
+                    self.assertEqual(params.get('account'), core.account)
+                    ordering.append('release')
+                    await asyncio.sleep(.075)
+                    ordering.append('released')
+                if name == 'open' and params.get('peer') == 202 and params.get('read') is False:
+                    ordering.append('peek')
                 if str(params.get('peer')) == '201' and name in ('close', 'open'):
                     if name == 'close':
                         ordering.append('closing')
@@ -2797,7 +3399,12 @@ private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
             finally:
                 server.server.close()
         self.assertEqual(process.returncode, 0, err.decode())
+        self.assertEqual(openings, [('open', 700011, False)] * 2 +
+                         [('open', peer, True) for peer in range(700012, 700016)])
+        self.assertEqual(reads, [700011, 700011])
+        self.assertEqual(recovered, list(range(700011, 700016)))
         self.assertIn('closing close open', ' '.join(ordering))
+        self.assertIn('peek release released peek release released open', ' '.join(ordering))
         self.assertNotIn('closing open', ' '.join(ordering))
         report = json.loads(lines[-1])
         self.assertEqual(report['restored_window_draft'], 'borrador de Bruno')
@@ -3186,7 +3793,7 @@ private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
         settings = report['settings']
         self.assertEqual(settings['loaded'], 'true|notifications|true|true')
         self.assertEqual(settings['tabs'], ['appearance', 'customization', 'chats', 'notifications', 'account', 'premium',
-                                            'logos', 'advanced', 'data'])
+                                            'logos', 'accessibility', 'advanced', 'data'])
         switches = ['notifications', 'notify_preview', 'notify_sound', 'notify_active']
         general = ['s:' + name for name in switches] + [
             'a:check_notifications', 'a:notification_history', 's:history_retention_days',
@@ -3264,7 +3871,9 @@ private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
         self.assertEqual(look['rows'], [
             'd:design', 'd:note', 'n:material', 'n:motion', 'n:haptics', 'n:floating_button',
             'n:folder_tags', 'n:transparent', 'n:note', 'a:logos',
-            'l:native_dialogs', 's:reduce_animations', 's:bubble_radius', 's:button_radius', 's:menu_radius',
+            'l:native_dialogs', 's:reduce_animations', 'a:menu_chat', 'a:menu_message', 'a:menu_chats', 'a:menu_conversation',
+            'a:menu_chat_selection', 'a:menu_message_selection', 'a:menu_contact_selection', 'a:menu_news',
+            's:bubble_radius', 's:button_radius', 's:menu_radius',
             'a:chat_themes', 'a:wallpaper_all', 'b:follow', 'a:background_image', 'l:background_sync', 'b:note',
             'e:text_bold', 'e:text_italic', 'e:text_strike', 'e:text_uppercase', 'e:text_underline', 'e:text_underline_color',
             'e:text_shadow', 'e:text_shadow_color', 'e:text_border', 'e:text_border_color', 'e:button_border',
@@ -3287,7 +3896,7 @@ private fun mutableIntStateOf(value: Int) = mutableStateOf(value)
         # icon; a picture of its own, then removed
         logos = report['logos']
         self.assertEqual(logos['tab'], 'logos')
-        self.assertEqual(logos['rows'], ['o:variant', 'o:color', 'o:theme', 'o:preview', 'a:logo_apply', 'o:selected',
+        self.assertEqual(logos['rows'], ['a:home_icons', 'o:variant', 'o:color', 'o:theme', 'o:preview', 'a:logo_apply', 'o:selected',
                                          'a:logo_image'])
         self.assertTrue(logos['variants'])
         self.assertEqual(logos['drafted'], 'blue|/logo|blue|3')

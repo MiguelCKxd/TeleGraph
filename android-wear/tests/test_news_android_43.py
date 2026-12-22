@@ -63,6 +63,8 @@ fun main() {
 
     def test_both_layouts_have_a_shared_route_to_the_account_settings(self):
         source = (APP / 'TGNewsViews.kt').read_text(encoding='utf-8')
+        self.assertIn('if (!presentation.newsPeerColors)', source)
+        self.assertEqual(source.count('theme.newsChannelStyle(store, chat, post, modern'), 2)
         self.assertIn('if (state.showSettings) TGNewsSettingsScreen(store, modern)', source)
         self.assertIn('TGSettingsSheet.News -> key(sheet) { TGNewsSettingsScreen(store, modern, gone)', (
             APP / 'TGSettingsViews.kt').read_text(encoding='utf-8'))
@@ -76,6 +78,8 @@ fun main() {
     @unittest.skipUnless(native.kotlin_toolchain(), 'Requires the Kotlin compiler and org.json')
     def test_feed_state_and_outgoing_actions(self):
         # Keep the actual model intact. Only the surrounding shell, peer records and network are fakes.
+        chats = (APP / 'TGChats.kt').read_text(encoding='utf-8')
+        style = chats[chats.index('data class TGPeerStyle('):chats.index('/** Update already visible rows')]
         program = '''
 @file:Suppress("UNUSED_PARAMETER")
 package org.tgas.nativeui
@@ -85,7 +89,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 
 object Unset
-data class TGChat(val id: Long, val name: String, val kind: String, val photo: String? = null)
+''' + style + '''
+data class TGChat(val id: Long, val name: String, val kind: String, val photo: String? = null,
+                  val color: Int? = null, val peerStyle: TGPeerStyle = TGPeerStyle())
 class TGFolder { companion object { fun list(value: Any?) = emptyList<TGFolder>() } }
 class TGLinkPreview(url: String, site: String, title: String, summary: String, photo: Boolean)
 object TGTextLink { fun browserUrl(value: String) = value.takeIf { it.startsWith("https://") } }
@@ -164,6 +170,10 @@ fun main() = runBlocking {
         check(!news.change("expanded", true) && !news.state.value.settings.expanded && !news.state.value.saving)
         store.reject = false
         fun visible() = news.state.value.visible(store::t).items.map { (it as TGNewsItem.Post).post }
+        val raw = store.row(-101, 42, "Coloured").put("color", 2)
+            .put("peer_style", JSONObject().put("color", 9).put("dark", JSONArray().put("#cee4ff")))
+        val channel = news.chat(TGNewsPost.from(raw)!!)
+        check(channel.color == 2 && channel.peerStyle.color == 9 && channel.peerStyle.dark == listOf("#cee4ff"))
         val post = visible().first()
         check(post.viewable?.duration == 32 && post.copy(previewSafe = false).viewable == null)
         check(news.preview(post).single().peer == post.peer && store.actions.isEmpty())
@@ -207,7 +217,10 @@ fun main() = runBlocking {
         check(!news.state.value.page.loading && visible().size == 2)
         check(store.reads.takeLast(2) == listOf("for_you/false/", "for_you/true/"))
         news.search("alpha")
-        withTimeout(2000) { while (store.reads.last() != "for_you/false/alpha") delay(10) }
+        // A request is recorded before its response is applied. Wait for the
+        // search page itself to finish before checking the filtered posts.
+        withTimeout(2000) { while (news.state.value.page.first || news.state.value.page.loading) delay(10) }
+        check(store.reads.last() == "for_you/false/alpha")
         // The rejected post stays out of recommendations and server search too. Hide its
         // channel from this search, then verify both cached sections without any reload.
         check(visible().map { it.key } == listOf("-1/2", "-2/1"))

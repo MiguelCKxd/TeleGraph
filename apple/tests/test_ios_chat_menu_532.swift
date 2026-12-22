@@ -15,7 +15,7 @@ let menuRow = section(modern, "private func chatMenuRow", "private func row(_ ch
 precondition(menuRow.contains("if chatListMenu == .system"))
 precondition(menuRow.contains("content.contextMenu") && menuRow.contains("TGReadOnlyChatPeek(store: store, chat: chat)"))
 precondition(menuRow.contains("TGDeferred { menu(chat, nested: true) }"))
-precondition(menuRow.contains("TGPeekGesture { if !editingList { peek.show(chat, in: store) } }"))
+precondition(menuRow.contains("TGPeekGesture(feedback: showPressFeedback, glass: glassFolders) { if !editingList { peek.show(chat, in: store) } }"))
 precondition(!menuRow.contains("markRead") && !menuRow.contains("path.append"))
 precondition(modern.contains("@AppStorage(TGChatListMenuStyle.preference) private var chatListMenu: TGChatListMenuStyle = .telegraph"))
 precondition(modern.contains("TGMenuOpener(token: systemMenu.token)") && modern.contains("Button { peek.show(chat, in: store) }"))

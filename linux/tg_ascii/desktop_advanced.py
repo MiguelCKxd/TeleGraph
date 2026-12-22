@@ -1,4 +1,5 @@
 """Opt-in message tools. Dialogs load data only after an explicit user action."""
+from .action_menus import action_text
 import tkinter as tk
 import weakref
 from copy import copy, deepcopy
@@ -193,14 +194,13 @@ class DesktopAdvancedMixin:
             def open_scoped():
                 if (account, peer) == (self.ui_account, self.active) and backend is self.service.backend:
                     callback(message)
-            entries.append((tr('Open') + ' · ' + tr({'poll': 'Poll', 'checklist': 'Checklist', 'location': 'Location',
-                'contact': 'Contact', 'gift': 'Gift', 'article': 'Article'}[kind]), open_scoped))
+            entries.append((action_text(kind, tr('Open') + ' · ' + action_text(kind)), open_scoped))
         if feature_enabled(self, 'stars_gifts') and caps.allows_message('star_react', message):
             account, peer, backend = self.ui_account, self.active, self.service.backend
             def paid():
                 if (account, peer) == (self.ui_account, self.active) and backend is self.service.backend and chat_capabilities(self).allows_message('star_react', message):
                     self.paid_reaction_dialog(message)
-            entries.append((tr('Send Star reaction'), paid))
+            entries.append((action_text('star'), paid))
         return entries
 
     def open_advanced_message(self, message, peer=None):

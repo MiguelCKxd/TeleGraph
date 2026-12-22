@@ -371,7 +371,7 @@ struct TGContactsScreen: View {
 
     var body: some View {
         ZStack {
-            theme.background.ignoresSafeArea()
+            theme.backdrop.ignoresSafeArea()
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
@@ -420,17 +420,26 @@ struct TGContactsScreen: View {
         }
         .sheet(isPresented: $choosing, onDismiss: run) {
             TGSheet(title: store.t("Selected") + ": \(contacts.selection?.count ?? 0)") {
-                TGSheetItem(store.t("Select all")) { choose { contacts.selectAll() } }
-                TGSheetItem(store.t("Share contact")) {
-                    choose {
-                        store.sharing.show(.contacts((contacts.selection ?? []).sorted()))
-                        contacts.clearSelection()
+                ForEach(theme.menuOrder(.contactSelection).visible, id: \.self) { id in
+                    switch id {
+                    case "select_all":
+                        TGSheetItem(store.t("Select all")) { choose { contacts.selectAll() } }
+                    case "share":
+                        TGSheetItem(store.t("Share contact")) {
+                            choose {
+                                store.sharing.show(.contacts((contacts.selection ?? []).sorted()))
+                                contacts.clearSelection()
+                            }
+                        }
+                    case "new_group":
+                        TGSheetItem(store.t("Nuevo grupo con seleccionados")) { choose { contacts.newGroup() } }
+                    case "profile":
+                        if let only = contacts.selection, only.count == 1, let id = only.first,
+                           let contact = contacts.items?.first(where: { $0.id == id }) {
+                            TGSheetItem(store.t("Contact card")) { choose { navigate(.profile(chats.chat(id) ?? contact.chat)) } }
+                        }
+                    default: EmptyView()
                     }
-                }
-                TGSheetItem(store.t("Nuevo grupo con seleccionados")) { choose { contacts.newGroup() } }
-                if let only = contacts.selection, only.count == 1, let id = only.first,
-                   let contact = contacts.items?.first(where: { $0.id == id }) {
-                    TGSheetItem(store.t("Contact card")) { choose { navigate(.profile(chats.chat(id) ?? contact.chat)) } }
                 }
                 TGSheetItem(store.t("Cancelar")) { choosing = false }
             }
@@ -476,9 +485,11 @@ struct TGContactsScreen: View {
     /// `.selection-bar`: how many, «Select all», «Desmarcar todos», «Actions» and «x».
     private func selectionBar(_ chosen: Set<Int64>) -> some View {
         TGFlow(spacing: theme.emLength(0.3)) {
-            Text(store.t("Selected") + ": \(chosen.count)").font(theme.ems(0.9)).foregroundStyle(theme.text)
+            Text(store.t("Selected") + ": \(chosen.count)").font(theme.ems(0.9)).foregroundStyle(theme.textStyle)
                 .frame(minHeight: theme.emLength(2.2))
-            TGButton(store.t("Select all")) { contacts.selectAll() }
+            if theme.menuOrder(.contactSelection).visible.contains("select_all") {
+                TGButton(store.t("Select all")) { contacts.selectAll() }
+            }
             TGButton(store.t("Desmarcar todos")) { contacts.clearSelection() }
             TGButton(store.t("Actions"), primary: true) { choosing = true }
             TGSymbolButton("x", label: store.t("Cancelar")) { contacts.clearSelection() }
@@ -486,7 +497,7 @@ struct TGContactsScreen: View {
         .padding(.horizontal, theme.emLength(0.6))
         .padding(.vertical, theme.emLength(0.4))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.bar)
+        .background(theme.barStyle)
         .tgSeparator(theme, style: "solid", color: theme.line)
     }
 
@@ -508,7 +519,7 @@ struct TGContactsScreen: View {
         .tgField(focused: focused)
         .padding(.horizontal, theme.emLength(0.6))
         .padding(.vertical, theme.emLength(0.5))
-        .background(theme.bar)
+        .background(theme.barStyle)
         .tgSeparator(theme, style: "solid", color: theme.line)
     }
 
@@ -545,9 +556,9 @@ struct TGContactsScreen: View {
                 TGChatAvatar(store: store, chat: chats.chat(contact.id) ?? contact.chat, size: theme.emLength(2.4))
             }
             VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
-                TGInlineLabel(store: store, text: contact.name, emoji: contact.nameEmoji, status: contact.emojiStatus).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(store.peerPalette.apply(contact.peerStyle).nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) ?? theme.title).lineLimit(1)
+                TGInlineLabel(store: store, text: contact.name, emoji: contact.nameEmoji, status: contact.emojiStatus).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(theme.titleStyle(overriding: store.peerPalette.apply(contact.peerStyle).nameColor(dark: theme.dark, enabled: theme.presentation.peerColors))).lineLimit(1)
                 if !contact.detail.isEmpty {
-                    Text(contact.detail).font(theme.ems(0.9)).foregroundStyle(theme.secondary).lineLimit(1)
+                    Text(contact.detail).font(theme.ems(0.9)).foregroundStyle(theme.secondaryStyle).lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -560,7 +571,7 @@ struct TGContactsScreen: View {
             // 4.2: a tap opens the person's card, as Telegram (Miguel: «que se abra su tarjeta de contacto, no el chat»).
             if contacts.selection != nil { contacts.toggle(contact.id) } else { openCard(contact) }
         }
-        .onLongPressGesture(minimumDuration: 0.45) {
+        .onLongPressGesture(minimumDuration: theme.presentation.gestures.hold(0.45)) {
             TGHaptics.tap()
             menu = contact
         } onPressingChanged: { pressing in
@@ -612,7 +623,7 @@ struct TGModernContactsScreen: View {
                 HStack(spacing: 10) {
                     if contacts.items == nil && contacts.failed == nil { ProgressView() }
                     Text(contacts.failed ?? store.t(contacts.items == nil ? "Cargando..." : "Sin resultados."))
-                        .foregroundStyle(theme.secondary)
+                        .foregroundStyle(theme.secondaryStyle)
                 }
                 .frame(maxWidth: .infinity, minHeight: 120)
                 .listRowBackground(Color.clear)
@@ -621,7 +632,7 @@ struct TGModernContactsScreen: View {
             // 4.2: Telegram's «Add with QR code», above the contacts.
             if contacts.selection == nil && contacts.query.isEmpty {
                 Button { scanPerson() } label: {
-                    Label(store.t("Add with QR code"), systemImage: "qrcode").foregroundStyle(theme.controlStrong)
+                    Label(store.t("Add with QR code"), systemImage: "qrcode").foregroundStyle(theme.controlStrongStyle)
                 }
                 .listRowBackground(Color.clear)
             }
@@ -634,7 +645,7 @@ struct TGModernContactsScreen: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(theme.background.ignoresSafeArea())
+        .background(theme.backdrop.ignoresSafeArea())
         .font(theme.font(.body))
         .tint(theme.controlStrong)
         .searchable(text: $contacts.query, placement: .navigationBarDrawer(displayMode: .always), prompt: store.t("Search contacts"))
@@ -706,9 +717,9 @@ struct TGModernContactsScreen: View {
                 TGModernChatAvatar(store: store, chat: chats.chat(contact.id) ?? contact.chat, size: 42)
                     .tgHeroSource(hero, contact.id)
                 VStack(alignment: .leading, spacing: 2) {
-                    TGInlineLabel(store: store, text: contact.name, emoji: contact.nameEmoji, status: contact.emojiStatus).font(theme.font(.body, bold: true)).foregroundStyle(store.peerPalette.apply(contact.peerStyle).nameColor(dark: theme.dark, enabled: theme.presentation.peerColors) ?? theme.title).lineLimit(1)
+                    TGInlineLabel(store: store, text: contact.name, emoji: contact.nameEmoji, status: contact.emojiStatus).font(theme.font(.body, bold: true)).foregroundStyle(theme.titleStyle(overriding: store.peerPalette.apply(contact.peerStyle).nameColor(dark: theme.dark, enabled: theme.presentation.peerColors))).lineLimit(1)
                     if !contact.detail.isEmpty {
-                        Text(contact.detail).font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(1)
+                        Text(contact.detail).font(theme.font(.subheadline)).foregroundStyle(theme.secondaryStyle).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
@@ -742,18 +753,29 @@ struct TGModernContactsScreen: View {
     private func selectionBar(_ chosen: Set<Int64>) -> some View {
         VStack(spacing: 10) {
             HStack {
-                Text(store.t("Selected") + ": \(chosen.count)").font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.text)
+                Text(store.t("Selected") + ": \(chosen.count)").font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.textStyle)
                 Spacer()
-                Button(store.t("Select all")) { contacts.selectAll() }
+                if theme.menuOrder(.contactSelection).visible.first == "select_all" {
+                    Button(store.t("Select all")) { contacts.selectAll() }
+                }
                 Button(store.t("Cancelar")) { contacts.clearSelection() }
             }
             .font(theme.font(.subheadline))
-            Button(store.t("Nuevo grupo con seleccionados")) { contacts.newGroup() }
-                .buttonStyle(TGModernPrimaryButtonStyle())
-                .disabled(chosen.isEmpty)
-            Button(store.t("Share contact")) { shareSelection(chosen) }
-                .font(theme.font(.subheadline))
-                .disabled(chosen.isEmpty)
+            let ids = theme.menuOrder(.contactSelection).visible
+            ForEach(ids.dropFirst(ids.first == "select_all" ? 1 : 0), id: \.self) { id in
+                switch id {
+                case "select_all": Button(store.t("Select all")) { contacts.selectAll() }
+                case "new_group":
+                    Button(store.t("Nuevo grupo con seleccionados")) { contacts.newGroup() }
+                        .buttonStyle(TGModernPrimaryButtonStyle())
+                        .disabled(chosen.isEmpty)
+                case "share":
+                    Button(store.t("Share contact")) { shareSelection(chosen) }
+                        .font(theme.font(.subheadline))
+                        .disabled(chosen.isEmpty)
+                default: EmptyView()
+                }
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -901,7 +923,7 @@ struct TGContactFormSheet: View {
                 if forumOption {
                     HStack(spacing: theme.emLength(0.5)) {
                         TGToggle(isOn: $forum, label: store.t("Organizar el grupo por temas"))
-                        Text(store.t("Organizar el grupo por temas")).font(theme.ems(0.9)).foregroundStyle(theme.text)
+                        Text(store.t("Organizar el grupo por temas")).font(theme.ems(0.9)).foregroundStyle(theme.textStyle)
                             .onTapGesture { forum.toggle() }
                     }
                 }
@@ -920,13 +942,14 @@ struct TGContactFormSheet: View {
     private var modernBody: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(heading).font(theme.font(.title3, bold: true)).foregroundStyle(theme.strong)
-                Spacer()
-                Button(store.t("Cancelar")) { contacts.form = nil }.foregroundStyle(theme.controlStrong)
+                Text(heading).font(theme.font(.title3, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
+                    .tgTextAlignment(theme, .sheet)
+                if theme.presentation.placement(.sheet) == .auto { Spacer() }
+                Button(store.t("Cancelar")) { contacts.form = nil }.foregroundStyle(theme.controlStrongStyle)
             }
             ForEach(fields, id: \.0) { index, label, text, keyboard in
-                TextField("", text: text, prompt: Text(label).foregroundStyle(theme.secondary))
-                    .font(theme.font(.body)).foregroundStyle(theme.text)
+                TextField("", text: text, prompt: Text(label).foregroundStyle(theme.secondaryStyle))
+                    .font(theme.font(.body)).foregroundStyle(theme.textStyle)
                     .keyboardType(keyboard)
                     .textInputAutocapitalization(keyboard == .URL ? .never : .words)
                     .autocorrectionDisabled()
@@ -940,7 +963,7 @@ struct TGContactFormSheet: View {
             }
             if forumOption {
                 Toggle(store.t("Organizar el grupo por temas"), isOn: $forum).tint(theme.controlStrong)
-                    .font(theme.font(.body)).foregroundStyle(theme.text)
+                    .font(theme.font(.body)).foregroundStyle(theme.textStyle)
             }
             problemNote
             Button(action: submit) {

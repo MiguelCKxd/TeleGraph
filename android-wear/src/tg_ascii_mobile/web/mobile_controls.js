@@ -54,6 +54,175 @@ function performChatSwipe(chat, action) {
   }
 }
 
+// The list and the row arbitrate once at touch-down. Crossing an edge during
+// the swipe must never change a page turn into an archive or a read receipt.
+const folderStarts = new WeakSet();
+const pagingSurfaces = new WeakSet();
+
+// Use the controls the bar actually mounted (including feature gates, order
+// and hidden tabs). Search is a separate button, never a page. A cancelled
+// gesture must not start a feed, fetch contacts or open a story.
+function sectionStrip(surface) {
+  const bar = surface.parentElement?.querySelector(':scope > .app-navigation > .tab-strip');
+  const beside = state.open && surface.parentElement?.matches('.pane.side') && WIDE() && !listCoversAll();
+  const mode = listMode();
+  if (!bar?.clientWidth || !surface.clientWidth || (state.view !== mode && !(beside && state.view === 'chat')) ||
+      state.appearance?.presentation?.navigation !== 'tabs' || (state.open && !beside) || state.welcome ||
+      state.openingChat || state.pendingPane || state.editing || state.open?.sending ||
+      state.selection?.size || state.stage !== 'ready' || surface.closest('.pane.main, .collapsed') ||
+      (mode === 'contacts' && (state.search || state.contactSelection)) ||
+      surface.querySelector('.row[aria-pressed], .news-search:not(:placeholder-shown)')) return null;
+  const items = [...bar.children].filter(b => b.dataset.uiIcon && !b.disabled && b.clientWidth > 0);
+  const active = items.findIndex(b => b.getAttribute('aria-current') === 'page' && b.dataset.uiIcon === mode);
+  return active >= 0 && items.length > 1 ? {bar, items, active} : null;
+}
+
+function childOwnsSwipe(node, surface) {
+  if (node.closest('input, textarea, select, [contenteditable=true], a, video, audio, canvas, [role=slider], ' +
+      '.btn, .grip, .tabs, .news-rail, .photo-album, .stage, .swatches, .gallery-strip, .chat-story-strip, .story-avatar')) return true;
+  for (; node && node !== surface; node = node.parentElement) {
+    if (node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(node).overflowX)) return true;
+  }
+  return false;
+}
+
+// News reuses its scroll node across renders. Never stack listeners on it.
+function installFolderPaging(list, tabs, scroll) {
+  if (!list || pagingSurfaces.has(list)) return;
+  pagingSurfaces.add(list);
+  let drag = null, blockUntil = 0;
+  function clean() {
+    const active = drag;
+    drag = null;
+    if (!active) return;
+    clearTimeout(active.timer);
+    if (active.frame) cancelAnimationFrame(active.frame);
+    active.page?.remove();
+    active.highlight?.classList.remove('peeking');
+    list.style.removeProperty('transition');
+    list.style.removeProperty('transform');
+  }
+  const enabled = () => list.isConnected && !list.inert && !state.locked && !window.tgNativeAccessibility?.voiceOver &&
+    !document.hidden && !document.documentElement.hasAttribute('data-keyboard') &&
+    !document.activeElement?.matches('input, textarea, select, [contenteditable=true]') &&
+    (!tabs || (!tabs.reordering && listMode() === 'chats' && !state.chatSelection && !state.search && !globalFilters().kind)) &&
+    document.getElementById('sheet-layer').hidden && document.getElementById('call-layer').hidden &&
+    document.getElementById('group-call-layer').hidden && !document.querySelector('dialog[open]');
+  function valid(confirm = false) {
+    return drag && enabled() && drag.revision === state.accountRevision && drag.id === state.folder &&
+      drag.width === list.clientWidth && drag.view === state.view && drag.rtl === state.rtl &&
+      drag.mode === state.appearance?.presentation?.chat_swipe_mode &&
+      (!confirm || !tabs || drag.ids.join() === orderedTabs().map(f => f.id).join()) &&
+      (!drag.section || (drag.section.isConnected && drag.strip.bar.isConnected));
+  }
+  list.addEventListener('touchstart', event => {
+    clean();
+    const mode = state.appearance?.presentation?.chat_swipe_mode || 'actions';
+    const across = mode === 'folders' || mode === 'mixed';
+    if ((!tabs && !across) || mode === 'actions' || event.touches.length !== 1 || !enabled() ||
+        window.getSelection()?.isCollapsed === false || window.tgNativeDialogs?.sync() || childOwnsSwipe(event.target, list)) return;
+    const strip = across ? sectionStrip(scroll) : null;
+    if (!strip && (!tabs || (!state.folders.length && mode !== 'folders'))) return;
+    const {clientX:x,clientY:y} = event.touches[0], width = list.clientWidth;
+    const point = x - list.getBoundingClientRect().left;
+    const edge = Math.min(80, Math.max(22, width/6));
+    if (tabs && mode === 'mixed' && (point < edge || point > width - edge)) return;
+    if (tabs) folderStarts.add(event);
+    const reserved = gestureValue('edge_width', 28);
+    const back = PLATFORM !== 'Android' && state.view !== 'chats' &&
+      (state.rtl ? innerWidth - x : x) <= gestureValue('edge_width', Math.min(140, innerWidth * .36));
+    if (!width || back || (!strip && !state.folders.length) || x <= reserved || x >= innerWidth - reserved) return;
+    drag = {x, y, width, id:state.folder, ids:tabs ? orderedTabs().map(f => f.id) : [], revision:state.accountRevision,
+      view:state.view, rtl:state.rtl, mode, strip,
+      android:mode === 'telegram_android', time:event.timeStamp, last:x, speed:0};
+  }, {capture:true, passive:true});
+  function preview(target, step) {
+    drag.page?.remove();
+    drag.highlight?.classList.remove('peeking');
+    drag.target = target;
+    drag.page = null;
+    drag.section = null;
+    if (target === undefined) {
+      if (drag.strip) drag.section = drag.strip.items[drag.strip.active + step];
+      drag.highlight = drag.section;
+      drag.highlight?.classList.add('peeking');
+      return;
+    }
+    drag.highlight = tabs.buttons.get(target);
+    drag.highlight?.classList.add('peeking');
+    const page = h('div', {class:'folder-peek', inert:true, 'aria-hidden':'true'});
+    const folder = state.folders.find(f => f.id === target);
+    const source = sourceForFolder(state.chats, folder, state.unreadOnly);
+    const formats = {tags:tagsForChatList('chats'),stories:chatStories.snapshot('chats')};
+    for (const chat of source.slice(0, Math.ceil(scroll.clientHeight/40)+2))
+      page.append(chatRow(chat, 'chats', false, formats));
+    if (!source.length) page.append(h('div', {class:'empty'}, t('No hay chats.')));
+    const top = Math.max(list.offsetTop - scroll.scrollTop, tabs.offsetHeight);
+    page.style.top = scroll.scrollTop + top + 'px';
+    page.style.height = Math.max(0, scroll.clientHeight - top) + 'px';
+    scroll.append(page);
+    drag.page = page;
+  }
+  function position(x) {
+    list.style.transform = 'translate3d(' + x + 'px,0,0)';
+    if (drag.page) drag.page.style.transform = 'translate3d(' + (x - drag.sign * drag.width) + 'px,0,0)';
+  }
+  list.addEventListener('touchmove', event => {
+    if (!drag) return;
+    if (event.touches.length !== 1 || !valid()) return clean();
+    const {clientX:x,clientY:y} = event.touches[0];
+    const dx = x - drag.x, ax = Math.abs(dx), ay = Math.abs(y - drag.y);
+    if (!drag.claimed) {
+      const threshold = dragDistance(drag.android || !tabs ? 12 : 5);
+      if (ay >= threshold && ay > ax) return clean();
+      if (ax < threshold || (ax < ay * 2 && ax < 10)) return;
+      drag.claimed = true;
+    }
+    const sign = dx < 0 ? -1 : 1;
+    const step = -sign * (state.rtl ? -1 : 1);
+    if (drag.sign !== sign) preview(drag.ids[drag.ids.indexOf(drag.id) + step], step);
+    if (!tabs && event.cancelable) event.preventDefault();
+    drag.sign = sign;
+    drag.dx = dx;
+    drag.speed = 1000 * (x - drag.last) / Math.max(1, event.timeStamp - drag.time);
+    drag.time = event.timeStamp; drag.last = x;
+    if (!drag.frame) drag.frame = requestAnimationFrame(() => {
+      drag.frame = 0;
+      const distance = Math.min(Math.abs(drag.dx), drag.width);
+      position(drag.sign * (drag.page ? distance : distance * (drag.section ? 0.22 : 0.10)));
+    });
+  }, {passive:!!tabs});
+  list.addEventListener('touchcancel', clean);
+  list.addEventListener('touchend', event => {
+    if (!drag?.claimed || !valid()) return clean();
+    blockUntil = performance.now() + 400;
+    if (drag.frame) cancelAnimationFrame(drag.frame);
+    const {target, width, sign, dx, android, section} = drag;
+    const speed = event.timeStamp - drag.time > 90 ? 0 : drag.speed;
+    const fast = Math.abs(speed) > swipeDistance(android ? 3500 : 450);
+    const turn = (!!drag.page || !!section) && (fast ? Math.sign(speed) === sign && (android || Math.abs(dx) >= swipeDistance(24)) :
+      Math.abs(dx) >= swipeDistance(width / (android || section ? 3 : 2)));
+    const finish = () => {
+      const commit = turn && valid(true) && !window.tgNativeDialogs?.sync();
+      const current = commit && section && sectionStrip(scroll);
+      const step = -sign * (state.rtl ? -1 : 1);
+      clean();
+      if (section) {
+        if (current && current.items[current.active + step] === section) section.click();
+      } else if (commit) selectChatFolder(target);
+    };
+    if (section && turn || state.settings.reduce_animations || reducedMotion.matches) return finish();
+    const transition = 'transform 210ms cubic-bezier(.2,.82,.22,1)';
+    list.style.transition = transition;
+    if (drag.page) drag.page.style.transition = transition;
+    position(turn ? sign * width : 0);
+    drag.timer = setTimeout(finish, 215);
+  });
+  list.addEventListener('click', event => {
+    if (performance.now() < blockUntil && event.detail) { event.stopImmediatePropagation(); event.preventDefault(); }
+  }, true);
+}
+
 // A row yields to vertical scrolling, selection, and the system's edge gesture.
 function swipeChatRow(row, currentChat) {
   row.classList.add('swipe-chat');
@@ -66,27 +235,38 @@ function swipeChatRow(row, currentChat) {
   };
   row.addEventListener('touchstart', event => {
     reset();
+    if (folderStarts.has(event)) return;
     const point = event.touches[0];
-    if (event.touches.length === 1 && point.clientX > 28 && point.clientX < innerWidth - 28)
+    if (event.touches.length === 1 && point.clientX > gestureValue('edge_width', 28) && point.clientX < innerWidth - gestureValue('edge_width', 28))
       start = {x: point.clientX, y: point.clientY};
   }, {passive: true});
   row.addEventListener('touchmove', event => {
     if (!start || event.touches.length !== 1) { reset(); return; }
     const point = event.touches[0], dx = point.clientX - start.x, dy = point.clientY - start.y;
     if (Math.abs(dy) > 12 && Math.abs(dx) < Math.abs(dy) * 1.4) { reset(); return; }
-    if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (Math.abs(dx) < dragDistance(12) || Math.abs(dx) < Math.abs(dy) * 1.5) {
+      if (shift) {
+        shift = 0;
+        row.style.removeProperty('transform');
+        row.classList.remove('swiping');
+        row.removeAttribute('data-swipe');
+      }
+      return;
+    }
     const action = dx > 0 ? state.appearance.swipe_right : state.appearance.swipe_left;
     shift = dx;
-    if (action === 'none') return;
+    if (action === 'none') { reset(); return; }
     row.classList.add('swiping');
     row.dataset.swipe = t(swipeOptions.find(([key]) => key === action)?.[1] || 'Menú del chat');
     row.style.transform = 'translateX(' + Math.max(-68, Math.min(68, dx * .55)) + 'px)';
   }, {passive: true});
   row.addEventListener('touchcancel', reset);
-  row.addEventListener('touchend', () => {
-    const distance = shift;
+  row.addEventListener('touchend', event => {
+    const point = event.changedTouches?.[0];
+    const distance = start && shift && point ? point.clientX - start.x : shift;
+    if (!shift || Math.sign(distance) !== Math.sign(shift)) { reset(); return; }
     reset();
-    if (Math.abs(distance) < 56) return;
+    if (Math.abs(distance) < swipeDistance(56)) return;
     blockClickUntil = performance.now() + 500;
     performChatSwipe(currentChat(), distance > 0 ? state.appearance.swipe_right : state.appearance.swipe_left);
   });
@@ -115,7 +295,7 @@ function installEdgeBack() {
     // retain their own gestures. Right to left, back starts at the right edge and goes left, as in iOS
     // (a message swiped the other way still means Reply).
     const side = state.rtl ? -1 : 1, fromEdge = state.rtl ? innerWidth - point.clientX : point.clientX;
-    if (event.touches.length !== 1 || !available() || fromEdge > Math.min(140, innerWidth * .36) ||
+    if (event.touches.length !== 1 || !available() || fromEdge > gestureValue('edge_width', Math.min(140, innerWidth * .36)) ||
         target.closest(excluded) || state.selection?.size || !window.getSelection()?.isCollapsed) return;
     gesture = {id: point.identifier, x: point.clientX, y: point.clientY, side,
       at: performance.now(), context: context(), claimed: false};
@@ -130,7 +310,7 @@ function installEdgeBack() {
     if (!gesture.claimed && (dx < -8 || (dy > 10 && dy > Math.abs(dx) * .75))) {
       gesture = null; return;
     }
-    if (dx > 12 && dx > dy * 1.4) gesture.claimed = true;
+    if (dx > dragDistance(12) && dx > dy * 1.4) gesture.claimed = true;
     if (gesture.claimed && event.cancelable) event.preventDefault();
   }, {passive: false});
   document.addEventListener('touchcancel', () => { gesture = null; });
@@ -142,7 +322,7 @@ function installEdgeBack() {
     if (!point) return;
     const dx = (point.clientX - origin.x) * origin.side, dy = Math.abs(point.clientY - origin.y);
     const velocity = dx / Math.max(1, performance.now() - origin.at);
-    if (!origin.claimed || dx < 36 || dx <= dy * 1.4 || (dx < 64 && velocity < .35)) return;
+    if (!origin.claimed || dx < swipeDistance(36) || dx <= dy * 1.4 || (dx < swipeDistance(64) && velocity < .35)) return;
     blockClickUntil = performance.now() + 450;
     event.preventDefault();
     window.tgBack();
@@ -225,7 +405,43 @@ function bulkCheckRows(rows) {
   return bulkButtons(() => choose(true), () => choose(false));
 }
 
+// Telegram groups by author, direction and local day for strictly less than
+// ten minutes. A sticker participates in the run without painting a bubble.
+function bubbleTailsEnabled() {
+  return state.settings?.bubbles !== false && state.appearance?.presentation?.bubble_tails === true;
+}
+function joinedBubbles(a, b, saved = false) {
+  if (!a || !b || a.service || b.service || a.round || b.round || a.kind === 'round' || b.kind === 'round' ||
+      (Array.isArray(a.keyboard) ? a.keyboard.length : a.keyboard) ||
+      (saved && (a.forwarded !== b.forwarded || a.forward_from !== b.forward_from)) ||
+      !!a.out !== !!b.out || !!a.ephemeral !== !!b.ephemeral || (a.paid_stars && b.paid_stars) ||
+      a.kind === 'expired' || b.kind === 'expired' || a.story_mention || b.story_mention) return false;
+  if (a.sender_id != null && b.sender_id != null) {
+    if (a.sender_id !== b.sender_id) return false;
+  } else if (!a.out && (!a.sender || a.sender !== b.sender)) return false;
+  if (!a.date || !b.date || Math.abs(b.date - a.date) >= 600) return false;
+  return new Date(a.date * 1000).toDateString() === new Date(b.date * 1000).toDateString();
+}
+
+function shapeBubble(node, message, previous, next, saved = false) {
+  const active = bubbleTailsEnabled() && !message.service && !message.round && !message.story_mention &&
+    message.kind !== 'expired' && message.kind !== 'round' && message.kind !== 'sticker' && !node.classList.contains('bare-art');
+  if (!active && !node.hasAttribute('data-bubble-run')) return;
+  const before = active && joinedBubbles(previous, message, saved);
+  const after = active && joinedBubbles(message, next, saved);
+  if (active) {
+    const run = before ? (after ? 'middle' : 'last') : (after ? 'first' : 'single');
+    if (node.dataset.bubbleRun !== run) node.dataset.bubbleRun = run;
+  } else delete node.dataset.bubbleRun;
+  const show = !!(active && !after && !(Array.isArray(message.keyboard) ? message.keyboard.length : message.keyboard));
+  if (show === node.classList.contains('has-tail')) return;
+  node.classList.toggle('has-tail', show);
+  if (show) node.insertBefore(h('span', {class:'tail-edge','aria-hidden':'true'}),node.querySelector(':scope > .meta:last-child'));
+  else node.querySelector(':scope > .tail-edge')?.remove();
+}
+
 function joinedGroupMessages(left, right) {
+  if (bubbleTailsEnabled()) return joinedBubbles(left, right);
   if (!left || !right || left.service || right.service || left.sender_id == null ||
       left.sender_id !== right.sender_id || left.out !== right.out) return false;
   if (!left.date || !right.date) return true;
@@ -233,7 +449,8 @@ function joinedGroupMessages(left, right) {
     new Date(left.date * 1000).toDateString() === new Date(right.date * 1000).toDateString();
 }
 
-function groupSender(node, message, previous, next, group) {
+function groupSender(node, message, previous, next, group, saved = false) {
+  shapeBubble(node, message, previous, next, saved);
   if (!group || message.service || message.out) return;
   const name = node.querySelector('.head .who');
   if (name) name.hidden = joinedGroupMessages(previous, message);
@@ -267,7 +484,7 @@ function showMessageDates(message, peer, kind, self) {
   const formatted = seconds => new Date(seconds * 1000).toLocaleString(state.language || undefined,
     {dateStyle: 'medium', timeStyle: state.settings.show_seconds ? 'medium' : 'short'});
   if (message.edited_at) meta.append(h('div', {}, t('Editado el') + ' ' + formatted(message.edited_at)));
-  panel.insertBefore(meta, panel.querySelector('.item'));
+  panel.insertBefore(meta, panel.querySelector(':scope > .menu-featured, :scope > .item'));
   if (!message.out || message.service || self || !message.date || !['user','group'].includes(kind) ||
       Date.now() / 1000 - message.date > 7 * 86400 || (kind === 'user' && !message.read)) return;
   const revision = state.accountRevision;

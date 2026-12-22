@@ -96,3 +96,104 @@ class LocalGradientTests(IsolatedAsyncioTestCase):
             decoded = decode_appearance(json.dumps({'revision': 7, 'appearance': look}))
             self.assertEqual(decoded[1]['gradients'], settings['color_gradients'][theme])
         self.assertNotEqual(settings['color_gradients']['light'], settings['color_gradients']['dark'])
+
+    async def test_color_stops_are_independent_and_survive_restart(self):
+        core = self.core
+        ramp = ['#2277aa', '#bb1100', '#222288', '#074b08']
+        patch = {'p:title_color': ramp, 's:accent_color': ramp[:3], 's:bubble_out_color': ramp,
+                 'p:outgoing_text_color': ['#ffffff'], 'e:button_border_color': ramp[:2]}
+        look = await core.api_appearance({'color_stops': patch}, 'sample')
+        self.assertEqual(look['presentation']['outgoing_text_color'], '#ffffff')
+        self.assertEqual(look['effects']['button_border_color'], ramp[0])
+        self.assertNotIn('p:outgoing_text_color', look['color_stops'])
+        core.prefs = Preferences(core.root)
+        self.assertEqual(core.prefs.values['accent_end_color'], ramp[2])
+        native = await core.api_native_look()
+        self.assertEqual(native['color_stops']['p:title_color'], ramp)
+        self.assertEqual(native['color_stops'], look['color_stops'])
+        self.assertEqual(native['gradients'], core.settings_snapshot()['color_gradients']['dark'])
+        self.assertEqual(native['gradients']['bubble_out']['colors'], ramp)
+        watch = decode_appearance(json.dumps({'revision': 8, 'appearance': core.watch_appearance()}))[1]
+        self.assertEqual(watch['gradients'], native['gradients'])
+        self.assertNotIn('color_stops', watch)
+        await core.api_settings({'accent_color': '#010203'})
+        self.assertEqual(core.appearance()['color_stops']['s:accent_color'][0], '#010203')
+        self.assertEqual(core.appearance()['color_stops']['p:title_color'], ramp)
+        await core.api_appearance({'color_stops': {'p:title_color': []}}, 'sample')
+        self.assertEqual(core.appearance()['presentation']['title_color'], '')
+        self.assertNotIn('p:title_color', core.appearance()['color_stops'])
+        await core.api_appearance({'color_stops': {'s:accent_color': ['#0000ff']}}, 'sample')
+        self.assertEqual(core.prefs.values['accent_end_color'], '')
+        self.assertNotIn('accent', core.watch_appearance()['gradients'])
+        await core.api_reset_settings('appearance', 'sample')
+        self.assertEqual(core.appearance()['color_stops'], {'e:button_border_color': ramp[:2]})
+        await core.api_reset_settings('customization', 'sample')
+        self.assertEqual(core.appearance()['color_stops'], {})
+        self.client.assert_not_called()
+
+    async def test_switch_all_and_individual_exceptions_are_local_and_independent(self):
+        core = self.core
+        pair = ['#ffffff', '#112233']
+        keys = 'color_motion_exceptions'
+        master = 'animate_color_stops'
+        self.assertFalse(core.appearance()['presentation'][master])
+        initial = {'s:accent_color': pair, 'p:title_color': pair}
+        edit = {'presentation_changes': {keys: 'p:title_color,p:title_color,unsupported'}, 'color_stops': initial}
+        result = await core.api_appearance(edit, 'sample')
+        self.assertEqual(result['presentation'][keys], 'p:title_color')
+        result = await core.api_contact_card_appearance('sample',
+            {keys: 'c:contact_text', 'color_stops': {'c:contact_text': pair}})
+        self.assertEqual(result[keys], 'c:contact_text,p:title_color')
+        self.assertEqual(core.local_card()[keys], result[keys])
+        self.assertEqual(core.appearance()['presentation'][keys], result[keys])
+        for enabled in (True, False):
+            result = await core.api_appearance({'presentation_changes': {master: enabled}}, 'sample')
+            self.assertEqual(result['presentation'][keys], '')
+            self.assertIs(core.local_card()[master], enabled)
+            await core.api_appearance({'presentation_changes': {keys: 's:accent_color'}}, 'sample')
+            self.assertEqual(core.appearance()['presentation'][keys], 's:accent_color')
+        await core.api_appearance({'color_stops': {'s:accent_color': pair[:1]}}, 'sample')
+        self.assertEqual(core.appearance()['presentation'][keys], '')
+        self.assertEqual(core.appearance()['color_stops']['p:title_color'], pair)
+        await core.api_appearance({'presentation_changes': {
+            keys:'p:title_color,c:contact_text', 'title_color':''}}, 'sample')
+        self.assertNotIn('p:title_color', core.appearance()['color_stops'])
+        self.assertEqual(core.appearance()['presentation'][keys], 'c:contact_text')
+        self.client.assert_not_called()
+
+    async def test_tab_badge_has_its_own_fill_and_ink(self):
+        pair = ['#ffffff', '#112233']
+        for shape in ('capsule', 'rounded', 'square', 'number', 'auto', 'bogus'):
+            look = await self.core.api_appearance({
+                'presentation_changes': {'tab_badge_shape':shape},
+                'color_stops': {'p:tab_badge_text_color':pair, 'p:tab_badge_color':pair[::-1]}}, 'sample')
+            ui = look['presentation']
+            self.assertEqual(ui['tab_badge_shape'], shape if shape != 'bogus' else 'auto')
+            self.assertEqual(look['color_stops']['p:tab_badge_text_color'], pair)
+            self.assertEqual(look['color_stops']['p:tab_badge_color'], pair[::-1])
+            self.assertEqual(ui['badge_color'], '')
+        self.client.assert_not_called()
+
+    async def test_bad_gradient_does_not_change_a_valid_colour_or_profile(self):
+        core = self.core
+        pair = ['#ffffff', '#112233']
+        await core.api_appearance({'color_stops': {'p:title_color': pair}}, 'sample')
+        for bad in (None, 'red', ['#aabbcc', 9], pair * 3, ['#dddeee', '#01234g']):
+            with self.assertRaises(ValueError):
+                await core.api_appearance({'color_stops': {'p:title_color': bad}}, 'sample')
+        for key in ('s:name_color', 'c:contact_text', 'e:accent_color', 'p:profile_color'):
+            with self.assertRaises(ValueError):
+                await core.api_appearance({'color_stops': {key: pair}}, 'sample')
+        with self.assertRaises(ValueError):
+            await core.api_appearance({'color_stops': {'p:title_color': []}}, 'other')
+        self.assertEqual(core.appearance()['color_stops'], {'p:title_color': pair})
+        await core.api_appearance({'presentation_changes': {'title_color': ''}}, 'sample')
+        self.assertEqual(core.appearance()['color_stops'], {})
+        card = {'c:contact_text': pair}
+        result = await core.api_contact_card_appearance('sample', {'color_stops': card})
+        self.assertEqual(result['color_stops'], card)
+        self.assertEqual(core.local_card()['color_stops'], card)
+        self.assertEqual(result['values']['contact_text'], pair[0])
+        await core.api_contact_card_appearance('sample', {'contact_text': ''})
+        self.assertNotIn('color_stops', core.local_card())
+        self.client.assert_not_called()

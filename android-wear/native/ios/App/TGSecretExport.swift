@@ -216,12 +216,13 @@ public final class TGSecrets: ObservableObject {
 /// about a secret chat, whether it is on (phase 3l), and its work.
 @available(iOS 17.0, *)
 struct TGChatTool: Identifiable {
+    let menuID: String
     let label: String
     let symbol: String
     let secret: Bool
     var checked = false
     let work: () async -> Void
-    var id: String { label }
+    var id: String { menuID }
 
     /// In «Clásico» the secret chat's items start with the lock and one that is on with a tick (as app.js);
     /// «Moderno» draws its icon (and the tick, as the system's menus do).
@@ -237,44 +238,47 @@ extension TGStore {
         var tools: [TGChatTool] = []
         // Phase 3s: «Call», «Video call» and «Conference call» with a person, a group's or channel's «Group call».
         if calls.dials(chat) {
-            tools.append(TGChatTool(label: t("Call"), symbol: "phone", secret: false) { await self.calls.start(chat.id, video: false) })
-            tools.append(TGChatTool(label: t("Video call"), symbol: "video", secret: false) { await self.calls.start(chat.id, video: true) })
+            tools.append(TGChatTool(menuID: "call", label: t("Call"), symbol: "phone", secret: false) { await self.calls.start(chat.id, video: false) })
+            tools.append(TGChatTool(menuID: "video", label: t("Video call"), symbol: "video", secret: false) { await self.calls.start(chat.id, video: true) })
             if calls.groupAvailable {
-                tools.append(TGChatTool(label: t("Conference call"), symbol: "person.3", secret: false) {
+                tools.append(TGChatTool(menuID: "conference", label: t("Conference call"), symbol: "person.3", secret: false) {
                     await self.calls.groupAct("conference", peer: chat.id)
                 })
             }
         }
         if calls.gathers(chat) {
-            tools.append(TGChatTool(label: t("Group call"), symbol: "person.wave.2", secret: false) { await self.calls.openGroup(chat) })
+            tools.append(TGChatTool(menuID: "group_call", label: t("Group call"), symbol: "person.wave.2", secret: false) { await self.calls.openGroup(chat) })
         }
         // Phase 3n: Telegram's notification settings of this chat (app.js chatNotifications).
-        tools.append(TGChatTool(label: t("Notifications"), symbol: "bell", secret: false) {
+        tools.append(TGChatTool(menuID: "notifications", label: t("Notifications"), symbol: "bell", secret: false) {
             await self.notifications.chat(chat.id, name: chat.name)
         })
         if chat.kind == "user" && !chat.isSelf {
-            tools.append(TGChatTool(label: t("Iniciar chat secreto"), symbol: "lock", secret: true) {
+            tools.append(TGChatTool(menuID: "start_secret", label: t("Iniciar chat secreto"), symbol: "lock", secret: true) {
                 if let started = await self.secrets.start(chat) { open(started) }
             })
         }
         if chat.kind == "secret" {
-            tools.append(TGChatTool(label: t("Clave de cifrado y autodestrucción"), symbol: "lock", secret: true) {
+            tools.append(TGChatTool(menuID: "secret_key", label: t("Clave de cifrado y autodestrucción"), symbol: "lock", secret: true) {
                 await self.secrets.show(chat)
             })
         } else {
-            tools.append(TGChatTool(label: t("Exportar chat"), symbol: "square.and.arrow.up", secret: false) {
+            tools.append(TGChatTool(menuID: "export", label: t("Exportar chat"), symbol: "square.and.arrow.up", secret: false) {
                 await self.exports.open(chat)
             })
         }
-        tools.append(TGChatTool(label: t("Open chat in new window"), symbol: "macwindow.badge.plus", secret: false) {
+        tools.append(TGChatTool(menuID: "new_window", label: t("Open chat in new window"), symbol: "macwindow.badge.plus", secret: false) {
             await self.windows.open(chat)
         })
-        tools.append(TGChatTool(label: t("Chat background"), symbol: "photo", secret: false) { self.wallpapers.open(chat) })
+        tools.append(TGChatTool(menuID: "wallpaper", label: t("Chat background"), symbol: "photo", secret: false) { self.wallpapers.open(chat) })
         let open = conversation
         if inChat, chat.kind != "secret", open.peer == chat.id, open.offersTranslation {
-            tools.append(TGChatTool(label: t("Automatic translation (Premium)"), symbol: "translate", secret: false,
+            tools.append(TGChatTool(menuID: "translate", label: t("Automatic translation (Premium)"), symbol: "translate", secret: false,
                                     checked: open.translatingTo != nil) {
-                if open.translatingTo != nil { await open.translateChat(nil) } else { open.tool = .chatLanguages }
+                guard !self.locked, open.peer == chat.id, open.offersTranslation else { return }
+                if open.translatingTo != nil { await open.translateChat(nil) }
+                else if let language = open.preferredTranslation { await open.translateChat(language) }
+                else { open.tool = .chatLanguages }
             })
         }
         return tools
@@ -695,15 +699,15 @@ private struct TGSecretSheet: View {
                     Picker(selection: Binding(get: { ttl }, set: { setTimer($0) })) {
                         ForEach(info.timers, id: \.self) { seconds in Text(store.timerLabel(seconds)).tag(seconds) }
                     } label: {
-                        Label(store.t("Temporizador de autodestrucción (TTL)"), systemImage: "timer").foregroundStyle(theme.text)
+                        Label(store.t("Temporizador de autodestrucción (TTL)"), systemImage: "timer").foregroundStyle(theme.textStyle)
                     }
                     .pickerStyle(.menu)
                     .disabled(secrets.busy)
                     Button { act { await secrets.rekey() } } label: {
-                        Label(store.t("Rotar clave ahora (PFS)"), systemImage: "arrow.triangle.2.circlepath").foregroundStyle(theme.text)
+                        Label(store.t("Rotar clave ahora (PFS)"), systemImage: "arrow.triangle.2.circlepath").foregroundStyle(theme.textStyle)
                     }
                     Button { act { await secrets.screenshot() } } label: {
-                        Label(store.t("Enviar aviso de captura de pantalla"), systemImage: "camera").foregroundStyle(theme.text)
+                        Label(store.t("Enviar aviso de captura de pantalla"), systemImage: "camera").foregroundStyle(theme.textStyle)
                     }
                     Button(role: .destructive, action: close) {
                         Label(store.t("Cerrar chat secreto"), systemImage: "trash").foregroundStyle(theme.danger)
@@ -714,7 +718,7 @@ private struct TGSecretSheet: View {
             }
             .font(theme.font(.body))
             .scrollContentBackground(.hidden)
-            .background(theme.background)
+            .background(theme.backgroundStyle)
             .navigationTitle(tgLockedName(chat))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -808,7 +812,7 @@ private struct TGExportSheet: View {
         TGSheet(title: store.t("Exportar chat")) {
             VStack(alignment: .leading, spacing: theme.emLength(0.6)) {
                 Text([exports.source, exports.name].compactMap { $0 }.joined(separator: " · "))
-                    .font(theme.ems(1, bold: true)).foregroundStyle(theme.text)
+                    .font(theme.ems(1, bold: true)).foregroundStyle(theme.textStyle)
                 if let job = exports.job {
                     HStack(spacing: theme.emLength(0.5)) {
                         if job.working { TGSpinner(color: theme.strong) }
@@ -869,7 +873,7 @@ private struct TGExportSheet: View {
             Form {
                 if let job {
                     Section {
-                        Text(exports.name).font(theme.font(.headline, bold: true)).foregroundStyle(theme.strong)
+                        Text(exports.name).font(theme.font(.headline, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
                         if job.working { ProgressView().progressViewStyle(.linear).tint(theme.strong) }
                         Text(job.status(store.t)).font(theme.font(.body)).foregroundStyle(job.state == "error" ? theme.danger : theme.text)
                         problemNote
@@ -883,7 +887,7 @@ private struct TGExportSheet: View {
                         } else {
                             if job.ready {
                                 Button { Task { await exports.share() } } label: {
-                                    Label(store.t("Compartir"), systemImage: "square.and.arrow.up").foregroundStyle(theme.text)
+                                    Label(store.t("Compartir"), systemImage: "square.and.arrow.up").foregroundStyle(theme.textStyle)
                                 }
                             }
                             Button(role: .destructive, action: discard) {
@@ -896,7 +900,7 @@ private struct TGExportSheet: View {
                 } else {
                     // The chat's name heads it; the companion that asked for it goes under (the web joins both).
                     if let source = exports.source {
-                        Text(source).font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.strong)
+                        Text(source).font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
                             .listRowBackground(Color.clear)
                     }
                     Section {
@@ -906,9 +910,9 @@ private struct TGExportSheet: View {
                         .pickerStyle(.segmented)
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                     } header: {
-                        Text(store.t("Formato")).foregroundStyle(theme.secondary)
+                        Text(store.t("Formato")).foregroundStyle(theme.secondaryStyle)
                     } footer: {
-                        Text(store.t("En los chats públicos solo se exportan tus mensajes.")).foregroundStyle(theme.secondary)
+                        Text(store.t("En los chats públicos solo se exportan tus mensajes.")).foregroundStyle(theme.secondaryStyle)
                     }
                     .listRowBackground(theme.text.opacity(0.06))
                     Section {
@@ -927,13 +931,13 @@ private struct TGExportSheet: View {
             }
             .font(theme.font(.body))
             .scrollContentBackground(.hidden)
-            .background(theme.background)
+            .background(theme.backgroundStyle)
             // Before it starts, the chat's name heads it (the button says «Exportar chat»); then, what it is doing.
             .navigationTitle(job == nil ? exports.name : store.t("Exportar chat"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(store.t(job == nil ? "Cancelar" : "Cerrar")) { exports.close() }.foregroundStyle(theme.controlStrong)
+                    Button(store.t(job == nil ? "Cancelar" : "Cerrar")) { exports.close() }.foregroundStyle(theme.controlStrongStyle)
                 }
                 if job == nil {
                     ToolbarItem(placement: .confirmationAction) {

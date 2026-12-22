@@ -5,6 +5,87 @@
 import SwiftUI
 import UIKit
 
+/// Only gestures implemented by TeleGraph. The system owns back navigation, table
+/// swipe actions and the timing of UIContextMenuInteraction, even in our own bars.
+enum TGGestureSetting: String, CaseIterable, Sendable {
+    case doubleTap = "double_tap_ms", longPress = "long_press_ms"
+    case drag = "drag_threshold", swipe = "swipe_threshold"
+
+    var control: (label: String, unit: String, range: ClosedRange<Int>, initial: Int) {
+        switch self {
+        case .doubleTap: ("Double tap interval", "ms", 150...700, 300)
+        case .longPress: ("Long press duration", "ms", 200...1500, 450)
+        case .drag: ("Drag detection distance", "pt", 2...48, 12)
+        case .swipe: ("Swipe action distance", "%", 30...180, 100)
+        }
+    }
+
+    /// The app already uses the system's double tap. Only holds have both a
+    /// separate platform default and per-control durations in TeleGraph.
+    var hasSystemDefault: Bool { self == .longPress }
+
+    func read(_ presentation: JSONValue?) -> Int {
+        guard let raw = presentation?[rawValue]?.int, raw > 0 else {
+            return hasSystemDefault && presentation?[rawValue]?.int == -1 ? -1 : 0
+        }
+        let bounds = control.range
+        return min(bounds.upperBound, max(bounds.lowerBound, Int(raw)))
+    }
+
+    static var reset: JSONValue {
+        let changes = Dictionary(uniqueKeysWithValues: allCases.map { ($0.rawValue, JSONValue.number(0)) })
+        return .object(["presentation_changes": .object(changes)])
+    }
+}
+
+struct TGGesturePreferences: Equatable, Sendable {
+    let doubleTapMS: Int
+    private let longPressMS: Int
+    private let dragDistance: Int
+    private let swipePercent: Int
+
+    init(_ value: JSONValue? = nil) {
+        doubleTapMS = TGGestureSetting.doubleTap.read(value)
+        longPressMS = TGGestureSetting.longPress.read(value)
+        dragDistance = TGGestureSetting.drag.read(value)
+        swipePercent = TGGestureSetting.swipe.read(value)
+    }
+
+    func hold(_ usual: Double) -> Double {
+        if longPressMS == -1 { return Self.systemHold }
+        return longPressMS == 0 ? usual : Double(longPressMS) / 1000
+    }
+
+    func drag(_ usual: CGFloat) -> CGFloat { dragDistance == 0 ? usual : CGFloat(dragDistance) }
+    func swipe(_ usual: CGFloat) -> CGFloat { swipePercent == 0 ? usual : usual * CGFloat(swipePercent) / 100 }
+
+    /// The floating tab bar first lifts, then opens its menu after the remainder of the hold.
+    var tabHold: (lift: Double, menu: Double) {
+        guard longPressMS != 0 else { return (0.25, 0.3) }
+        let total = hold(0.55)
+        let lift = min(total / 2, 0.25)
+        return (lift, total - lift)
+    }
+
+    private static let systemHold = LongPressGesture().minimumDuration
+}
+
+/// Independent per view. A second tap too far away begins another pair. A third
+/// tap never fires the reaction twice, even if it is inside the time window.
+struct TGDoubleTapPair {
+    private var first: (time: TimeInterval, point: CGPoint)?
+
+    mutating func receive(_ point: CGPoint, at now: TimeInterval, intervalMS: Int) -> Bool {
+        if let first, now >= first.time, now - first.time <= Double(intervalMS) / 1000,
+           hypot(first.point.x - point.x, first.point.y - point.y) <= 32 {
+            self.first = nil
+            return true
+        }
+        first = (now, point)
+        return false
+    }
+}
+
 /// «Composición de la interfaz» (presentation.py / web/presentation.js): what the web interface lets
 /// each device change in its bars, lists and controls. Zero sizes and absent colours keep the default.
 public struct TGPresentation: Equatable, Sendable {
@@ -36,9 +117,25 @@ public struct TGPresentation: Equatable, Sendable {
     public var archiveRow = true
     public var accountMenuStatus = "badge"
     public var headerStories = false
+    public var storyAlignment = "center"
+    public var chatSwipeMode = "actions"
+    public var animateColorStops = false
+    var alignments: [String: String] = [:]
+    public var storyOpenProfile = false
+    var translation = TGTranslationTarget()
+    var gestures = TGGesturePreferences()
+    var menuCSV: [String: String] = [:]
+    public var bubbleTails = false
+    public var splitSections = ""
+    public var swapPanels = false
     public var chatTopGradient = false
-    public var telegramBlur = false, peerColors = true
+    public var telegramBlur = false, peerColors = true, newsPeerColors = true
     public var tabStyle = "current", tabOrder = ""
+    enum TabBadgeShape: String, CaseIterable, Sendable {
+        case auto, capsule, rounded, square, number
+    }
+    var tabBadgeShape: TabBadgeShape = .auto
+    var tabBadgeColor: Color?, tabBadgeTextColor: Color?
     /// The preview lines of a row, chosen in «Líneas de previsualización» whatever the size (two, as in Telegram, by
     /// default): the text grows or shrinks to fit them (TGTheme.listRowTheme).
     public var listPreviewLines: Int { previewLines }
@@ -54,7 +151,10 @@ public struct TGPresentation: Equatable, Sendable {
     public var largeEmoji = true, suggestAnimatedEmoji = true
     public var stickerSuggestions = "all"
     public var titleColor: Color?, secondaryColor: Color?, panelColor: Color?
+    public var missedCallColor: Color?
     public var separatorColor: Color?, badgeColor: Color?, controlColor: Color?
+    public var incomingText: Color?, outgoingText: Color?
+    public var incomingMetadata: Color?, outgoingMetadata: Color?
     public var messageFontSize: CGFloat = 0
     public var headerFontSize: CGFloat = 0, nameFontSize: CGFloat = 0
     public var previewFontSize: CGFloat = 0, metadataFontSize: CGFloat = 0
@@ -96,11 +196,30 @@ public struct TGPresentation: Equatable, Sendable {
         archiveRow = flag("archive_row")
         accountMenuStatus = string("account_menu_status", "badge")
         headerStories = value["header_stories"]?.bool == true
+        storyAlignment = string("story_alignment", "center")
+        chatSwipeMode = string("chat_swipe_mode", "actions")
+        animateColorStops = value["animate_color_stops"]?.bool ?? false
+        for (key, entry) in value.object ?? [:] where key.hasPrefix("align_") {
+            if let raw = entry.string, raw != "auto" { alignments[key] = raw }
+        }
+        storyOpenProfile = value["story_open_profile"]?.bool == true
+        translation = TGTranslationTarget(value)
+        gestures = TGGesturePreferences(value)
+        for (key, entry) in value.object ?? [:] where key.hasPrefix("menu_") {
+            if let csv = entry.string, !csv.isEmpty { menuCSV[key] = csv }
+        }
+        bubbleTails = value["bubble_tails"]?.bool == true
+        splitSections = value["split_sections"]?.string ?? ""
+        swapPanels = value["swap_panels"]?.bool == true
         chatTopGradient = value["chat_top_gradient"]?.bool == true
         telegramBlur = value["telegram_blur"]?.bool == true
         peerColors = flag("peer_colors")
+        newsPeerColors = flag("news_peer_colors")
         tabStyle = string("tab_style", "current")
         tabOrder = string("tab_order", "")
+        tabBadgeShape = TabBadgeShape(rawValue: string("tab_badge_shape", "auto")) ?? .auto
+        tabBadgeColor = color("tab_badge_color")
+        tabBadgeTextColor = color("tab_badge_text_color")
         let bands = value["margin_bands"]?.string ?? "none"
         bandTop = bands == "top" || bands == "both"
         bandBottom = bands == "bottom" || bands == "both"
@@ -112,11 +231,16 @@ public struct TGPresentation: Equatable, Sendable {
         suggestAnimatedEmoji = flag("suggest_animated_emoji")
         stickerSuggestions = string("sticker_suggestions", stickerSuggestions)
         titleColor = color("title_color")
+        missedCallColor = color("missed_call_color")
         secondaryColor = color("secondary_color")
         panelColor = color("panel_color")
         separatorColor = color("separator_color")
         badgeColor = color("badge_color")
         controlColor = color("control_color")
+        incomingText = color("incoming_text_color")
+        outgoingText = color("outgoing_text_color")
+        incomingMetadata = color("incoming_metadata_color")
+        outgoingMetadata = color("outgoing_metadata_color")
         messageFontSize = number("message_font_size")
         headerFontSize = number("header_font_size")
         nameFontSize = number("name_font_size")
@@ -127,11 +251,75 @@ public struct TGPresentation: Equatable, Sendable {
     }
 }
 
+// A single clock per foreground scene. Only styles that explicitly read
+// this environment key depend on it. No ticks are published to TGStore or
+// TGTheme, and inactive windows never start their own display link.
+@available(iOS 17.0, *)
+private enum TGGradientTime: EnvironmentKey {
+    static let defaultValue: Double = 0
+}
+
+@available(iOS 17.0, *)
+private enum TGHasGradientClock: EnvironmentKey {
+    static let defaultValue = false
+}
+
+@available(iOS 17.0, *)
+private extension EnvironmentValues {
+    var tgHasGradientClock: Bool {
+        get { self[TGHasGradientClock.self] }
+        set { self[TGHasGradientClock.self] = newValue }
+    }
+    var tgGradientTime: Double {
+        get { self[TGGradientTime.self] }
+        set { self[TGGradientTime.self] = newValue }
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGColorStopClock: ViewModifier {
+    let enabled: Bool
+    @Environment(\.tgHasGradientClock) private var inherited
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    func body(content: Content) -> some View {
+        let moving = enabled && !inherited && !reduced && phase == .active
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: !moving)) { context in
+            content
+                .transformEnvironment(\.tgGradientTime) { time in
+                    if !inherited { time = moving ? context.date.timeIntervalSinceReferenceDate : 0 }
+                }
+                .environment(\.tgHasGradientClock, inherited || moving)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGColorSweep: ShapeStyle {
+    let colors: [Color]
+
+    func resolve(in environment: EnvironmentValues) -> LinearGradient {
+        let phase = environment.tgGradientTime.truncatingRemainder(dividingBy: 16) * .pi / 8 + .pi / 4
+        let dx = cos(phase), dy = sin(phase)
+        let reach = (abs(dx) + abs(dy)) * 0.5
+        let start = UnitPoint(x: 0.5 - dx * reach, y: 0.5 - dy * reach)
+        let end = UnitPoint(x: 1 - start.x, y: 1 - start.y)
+        return LinearGradient(colors: colors, startPoint: start, endPoint: end)
+    }
+}
+
 /// Optional local overrides. Their contrast is calculated once in the shared core.
 @available(iOS 17.0, *)
 struct TGLocalGradient: Equatable, Sendable {
     let start: Color, end: Color, ink: Color
     let stops: [Color]
+    var moving = false
+
+    var fill: AnyShapeStyle {
+        if moving { return AnyShapeStyle(TGColorSweep(colors: stops)) }
+        return AnyShapeStyle(style)
+    }
 
     init?(colors: [String], ink: Color) {
         guard let first = colors.first, let last = colors.last else { return nil }
@@ -148,7 +336,7 @@ struct TGLocalGradient: Equatable, Sendable {
             return Color(hex: hex)
         }
         guard let start = color("start"), let end = color("end"), let ink = color("ink") else { return nil }
-        stops = [start, end]
+        stops = TGColourStops.gradient(value?["colors"])?.map(Color.init(hex:)) ?? [start, end]
         self.start = start
         self.end = end
         self.ink = ink
@@ -200,18 +388,90 @@ public struct TGTheme: Equatable, Sendable {
     var accentInk: Color { accentPaint?.ink ?? background }
 
     func accentFill(_ fallback: Color) -> AnyShapeStyle {
-        if let accentPaint { return AnyShapeStyle(accentPaint.style) }
+        if let accentPaint { return accentPaint.fill }
         return AnyShapeStyle(fallback)
     }
 
-    func swatch(_ key: String, _ fallback: Color) -> AnyShapeStyle {
-        switch key {
-        case "s:accent_end_color": return accentFill(fallback)
-        case "s:bubble_in_end_color": if let incomingPaint { return AnyShapeStyle(incomingPaint.style) }
-        case "s:bubble_out_end_color": if let outgoingPaint { return AnyShapeStyle(outgoingPaint.style) }
-        default: break
+    /// Resolve by setting key, never by comparing RGB values. A text colour
+    /// and a button can have the same first stop but different gradients.
+    private var colorStops: [String: [Color]] = [:]
+    private var gradientMotion = TGGradientMotion()
+    var animateColorStops: Bool {
+        !reduceMotion && (colorStops.keys.contains(where: gradientMotion.enabled) ||
+            accentPaint?.moving == true || incomingPaint?.moving == true || outgoingPaint?.moving == true)
+    }
+
+    static func paint(_ colors: [Color], animated: Bool = false) -> AnyShapeStyle {
+        if colors.count == 1 { return AnyShapeStyle(colors[0]) }
+        if animated { return AnyShapeStyle(TGColorSweep(colors: colors)) }
+        return AnyShapeStyle(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
+
+    private func style(_ key: String, _ fallback: Color) -> AnyShapeStyle {
+        if let stops = colorStops[key] {
+            return Self.paint(stops, animated: !reduceMotion && gradientMotion.enabled(key))
         }
         return AnyShapeStyle(fallback)
+    }
+
+    var textStyle: AnyShapeStyle { style("s:text_color", text) }
+    var hasBackgroundGradient: Bool { colorStops["s:background_color"] != nil }
+    var backgroundStyle: AnyShapeStyle { style("s:background_color", background) }
+    var backdrop: some View { Rectangle().fill(backgroundStyle) }
+    var titleStyle: AnyShapeStyle {
+        presentation.titleColor == nil ? accentFill(title) : style("p:title_color", title)
+    }
+    var missedCallStyle: AnyShapeStyle { style("p:missed_call_color", presentation.missedCallColor ?? .red) }
+    func titleStyle(overriding color: Color?) -> AnyShapeStyle {
+        if let color { return AnyShapeStyle(color) }
+        return titleStyle
+    }
+    var secondaryStyle: AnyShapeStyle { style("p:secondary_color", secondary) }
+    var barStyle: AnyShapeStyle { style("p:panel_color", bar) }
+    var barFill: AnyShapeStyle { translucent ? AnyShapeStyle(.ultraThinMaterial) : barStyle }
+    var separatorStyle: AnyShapeStyle { style("p:separator_color", chatSeparatorColor) }
+    var badgeStyle: AnyShapeStyle {
+        presentation.badgeColor == nil ? textStyle : style("p:badge_color", badge)
+    }
+    var modernBadgeStyle: AnyShapeStyle {
+        presentation.badgeColor == nil ? accentFill(strong) : style("p:badge_color", modernBadge)
+    }
+    /// Keep each bar's previous colours until the Chats counter has its own override.
+    func tabBadgeFill(modern: Bool) -> AnyShapeStyle {
+        if let color = presentation.tabBadgeColor { return style("p:tab_badge_color", color) }
+        return modern ? modernBadgeStyle : AnyShapeStyle(strong)
+    }
+    var tabBadgeInk: AnyShapeStyle {
+        let fallback = presentation.tabBadgeShape == .number ? strong : background
+        return style("p:tab_badge_text_color", presentation.tabBadgeTextColor ?? fallback)
+    }
+    var controlStyle: AnyShapeStyle {
+        presentation.controlColor == nil ? textStyle : style("p:control_color", control)
+    }
+    var controlStrongStyle: AnyShapeStyle {
+        presentation.controlColor == nil ? accentFill(strong) : style("p:control_color", controlStrong)
+    }
+    var buttonBorderStyle: AnyShapeStyle { style("e:button_border_color", effects.buttonBorderColor ?? line) }
+    var menuBorderStyle: AnyShapeStyle { style("e:menu_border_color", effects.menuBorderColor ?? line) }
+
+    func messageStyle(out: Bool, ink: Color) -> AnyShapeStyle {
+        if !bubbles && (out ? presentation.outgoingText : presentation.incomingText) == nil { return textStyle }
+        return style(out ? "p:outgoing_text_color" : "p:incoming_text_color", ink)
+    }
+
+    func metadataStyle(out: Bool, ink: Color) -> AnyShapeStyle {
+        style(out ? "p:outgoing_metadata_color" : "p:incoming_metadata_color", ink)
+    }
+
+    func swatch(_ key: String, _ fallback: Color) -> AnyShapeStyle {
+        let canonical = TGColourStops.canonical(key)
+        switch canonical {
+        case "s:accent_color": return accentFill(fallback)
+        case "s:bubble_in_color": if let incomingPaint { return incomingPaint.fill }
+        case "s:bubble_out_color": if let outgoingPaint { return outgoingPaint.fill }
+        default: break
+        }
+        return style(canonical, fallback)
     }
 
     /// Phase 4b: how much the text size where the theme is read enlarges the body's 17 pt (nil: the system's), so
@@ -315,8 +575,15 @@ public struct TGTheme: Equatable, Sendable {
     public var design = "classic"
     public var modern: Bool { design == "modern" }
 
-    /// The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink.
-    public func bubbleInk(out: Bool) -> Color? {
+    public func messageMetadata(out: Bool) -> Color? {
+        out ? presentation.outgoingMetadata : presentation.incomingMetadata
+    }
+
+    /// The explicit appearance setting survives theme changes. Resetting it
+    /// restores automatic contrast for solid colours and gradients.
+    public func bubbleInk(out: Bool, boxed: Bool = true) -> Color? {
+        if let manual = out ? presentation.outgoingText : presentation.incomingText { return manual }
+        guard boxed else { return nil }
         if let paint = out ? outgoingPaint : incomingPaint { return paint.ink }
         if out, let outgoingInk { return outgoingInk }
         let hex = out ? bubbleOutHex : bubbleInHex
@@ -355,6 +622,9 @@ public struct TGTheme: Equatable, Sendable {
         for key in ["variant", "color", "theme"] {
             if let value = look["brand_logo"]?[key]?.string { brandLogo[key] = value }
         }
+        for (key, value) in look["color_stops"]?.object ?? [:] where TGColourStops.supported(key) {
+            if let stops = TGColourStops.gradient(value) { colorStops[key] = stops.map(Color.init(hex:)) }
+        }
         presentation = TGPresentation(look["presentation"])
         design = look["design"]?.string ?? "classic"
         effects = TGEffects(look["effects"])
@@ -364,6 +634,13 @@ public struct TGTheme: Equatable, Sendable {
         accentPaint = TGLocalGradient(look["gradients"]?["accent"])
         incomingPaint = TGLocalGradient(look["gradients"]?["bubble_in"])
         outgoingPaint = TGLocalGradient(look["gradients"]?["bubble_out"])
+        let stopMotion = TGGradientMotion(global: presentation.animateColorStops,
+                                      csv: look["presentation"]?["color_motion_exceptions"]?.string ?? "")
+        gradientMotion = stopMotion
+        let animate = !reduceMotion
+        accentPaint?.moving = animate && stopMotion.enabled("s:accent_color")
+        incomingPaint?.moving = animate && stopMotion.enabled("s:bubble_in_color")
+        outgoingPaint?.moving = animate && stopMotion.enabled("s:bubble_out_color")
         bubbleIn = incomingPaint?.start ?? (bubbleInHex.count == 7 ? Color(hex: bubbleInHex) : nil)
         bubbleOut = outgoingPaint?.start ?? (bubbleOutHex.count == 7 ? Color(hex: bubbleOutHex) : nil)
         translucent = look["native"]?["material"]?.string == "translucent"
@@ -539,7 +816,7 @@ extension View {
     func tgButtonEffects<S: InsettableShape>(_ theme: TGTheme, _ shape: S) -> some View {
         let effects = theme.effects
         return self
-            .overlay(shape.strokeBorder(effects.buttonBorderColor ?? theme.line, lineWidth: effects.buttonBorder)
+            .overlay(shape.strokeBorder(theme.buttonBorderStyle, lineWidth: effects.buttonBorder)
                 .opacity(effects.buttonBorder > 0 ? 1 : 0))
             .shadow(color: effects.buttonShadow > 0 ? (effects.buttonShadowColor ?? theme.line) : .clear,
                     radius: effects.buttonShadow / 2)
@@ -550,7 +827,7 @@ extension View {
     func tgPanelEffects<S: InsettableShape>(_ theme: TGTheme, _ shape: S) -> some View {
         let effects = theme.effects
         return self
-            .overlay(shape.strokeBorder(effects.menuBorderColor ?? theme.line, lineWidth: effects.menuBorder)
+            .overlay(shape.strokeBorder(theme.menuBorderStyle, lineWidth: effects.menuBorder)
                 .opacity(effects.menuBorder > 0 ? 1 : 0))
             .shadow(color: effects.menuShadow > 0 ? (effects.menuShadowColor ?? theme.line) : .clear,
                     radius: effects.menuShadow / 2)
@@ -695,5 +972,137 @@ extension TGTheme {
         row.scale = (listBaseScale ?? scale) * factor
         row.listText = factor
         return row
+    }
+}
+
+/// The native double tap stays installed unless the user asks for an explicit
+/// interval. Only the photo viewer has a pending single tap (show or hide chrome).
+@available(iOS 17.0, *)
+private struct TGTimedTaps: ViewModifier {
+    let intervalMS: Int
+    let single: (() -> Void)?
+    let double: (CGPoint) -> Void
+    @State private var pair = TGDoubleTapPair()
+    @State private var pending: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            .gesture(SpatialTapGesture().onEnded { value in
+                let matched = pair.receive(value.location, at: ProcessInfo.processInfo.systemUptime, intervalMS: intervalMS)
+                pending?.cancel()
+                pending = nil
+                if matched { double(value.location) }
+                else if let single {
+                    pending = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(intervalMS))
+                        guard !Task.isCancelled else { return }
+                        pending = nil
+                        pair = TGDoubleTapPair()
+                        single()
+                    }
+                }
+            })
+            .onDisappear {
+                pending?.cancel()
+                pending = nil
+                pair = TGDoubleTapPair()
+            }
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    @ViewBuilder func tgDoubleTap(_ gestures: TGGesturePreferences, perform: @escaping () -> Void) -> some View {
+        if gestures.doubleTapMS == 0 { onTapGesture(count: 2, perform: perform) }
+        else { modifier(TGTimedTaps(intervalMS: gestures.doubleTapMS, single: nil) { _ in perform() }) }
+    }
+
+    @ViewBuilder func tgViewerTaps(_ gestures: TGGesturePreferences, single: @escaping () -> Void,
+                                   double: @escaping (CGPoint) -> Void) -> some View {
+        if gestures.doubleTapMS == 0 {
+            onTapGesture(count: 2, coordinateSpace: .local, perform: double)
+                .onTapGesture(perform: single)
+        } else { modifier(TGTimedTaps(intervalMS: gestures.doubleTapMS, single: single, double: double)) }
+    }
+}
+
+/// Align the contents of a control, never its hit target or its containing bubble.
+enum TGAlignedElement: String, CaseIterable, Sendable {
+    case name = "align_list_name", preview = "align_list_preview", message = "align_message"
+    case composer = "align_composer", header = "align_chat_header", news = "align_news"
+    case menu = "align_menu", sheet = "align_sheet"
+
+    var label: String {
+        switch self {
+        case .name: "Chat names"
+        case .preview: "Chat previews"
+        case .message: "Message text"
+        case .composer: "Message field"
+        case .header: "Conversation title"
+        case .news: "News text"
+        case .menu: "Menu items"
+        case .sheet: "Panel titles"
+        }
+    }
+}
+
+enum TGPlacement: String, Sendable {
+    case auto, left, center, right
+
+    // A user-selected side is physical, including in an RTL interface.
+    func anchor(rtl: Bool) -> TextAlignment {
+        switch self {
+        case .auto: .leading
+        case .center: .center
+        case .left: rtl ? .trailing : .leading
+        case .right: rtl ? .leading : .trailing
+        }
+    }
+
+    func horizontal(rtl: Bool) -> HorizontalAlignment {
+        switch anchor(rtl: rtl) {
+        case .center: .center
+        case .trailing: .trailing
+        default: .leading
+        }
+    }
+
+    var paragraph: NSTextAlignment {
+        switch self {
+        case .auto: .natural
+        case .center: .center
+        case .left: .left
+        case .right: .right
+        }
+    }
+}
+
+extension TGPresentation {
+    func placement(_ element: TGAlignedElement) -> TGPlacement {
+        alignments[element.rawValue].flatMap(TGPlacement.init(rawValue:)) ?? .auto
+    }
+}
+
+@available(iOS 17.0, *)
+struct TGAlignedText: ViewModifier {
+    let placement: TGPlacement
+    let width: CGFloat?
+    @Environment(\.layoutDirection) private var direction
+
+    func body(content: Content) -> some View {
+        if placement == .auto {
+            content
+        } else {
+            let position = placement.anchor(rtl: direction == .rightToLeft)
+            let anchor: Alignment = position == .center ? .center : position == .leading ? .leading : .trailing
+            content.multilineTextAlignment(position).frame(maxWidth: width, alignment: anchor)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    func tgTextAlignment(_ theme: TGTheme, _ element: TGAlignedElement, width: CGFloat? = .infinity) -> some View {
+        modifier(TGAlignedText(placement: theme.presentation.placement(element), width: width))
     }
 }

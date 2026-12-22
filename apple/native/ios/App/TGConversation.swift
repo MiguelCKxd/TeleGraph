@@ -5,6 +5,7 @@
 // Phase 3d: the files attached to the next message (`/upload`, `send_files`, kept in the draft).
 // Phase 3e: the conversation of a forum's topic (`forum_open`, `forum_older`, `thread_root`, `topic_id`).
 import Foundation
+import Combine
 import SwiftUI
 import UIKit
 
@@ -684,25 +685,71 @@ struct TGChatRows: RandomAccessCollection {
 
     /// 5.1: whether a message's row begins and ends a run of messages by the same author, a few minutes apart and on
     /// the same day (an album counts as one). Moderno names the author once per run and joins its bubbles.
-    func run(_ id: Int64) -> (top: Bool, bottom: Bool) {
+    func run(_ id: Int64, tails: Bool = false, saved: Bool = false, unread: Int64? = nil) -> (top: Bool, bottom: Bool) {
         var start = Self.lowerBound(messages, id)
         guard start < messages.count, messages[start].id == id else { return (true, true) }
         let album = messages[start].album
         while start > 0, let album, messages[start - 1].album == album { start -= 1 }
         var end = start
         while end + 1 < messages.count, let album, messages[end + 1].album == album { end += 1 }
-        let top = start == 0 || !Self.joined(messages[start - 1], messages[start])
+        let divider = tails ? unread.map { rowID($0) } : nil
+        let top = start == 0 || divider == .message(messages[start].id)
+            || !Self.joined(messages[start - 1], messages[start], tails: tails, saved: saved)
         // One's own message on its way joins the last one sent.
-        let bottom = end + 1 < messages.count ? !Self.joined(messages[end], messages[end + 1])
-            : !(messages[end].out && !messages[end].service && !pending.isEmpty)
+        let bottom: Bool
+        if end + 1 < messages.count {
+            bottom = divider == .message(messages[end + 1].id)
+                || !Self.joined(messages[end], messages[end + 1], tails: tails, saved: saved)
+        } else if tails, let next = pending.first {
+            bottom = !Self.joinsPending(messages[end], next, saved: saved)
+        } else {
+            bottom = !(messages[end].out && !messages[end].service && !pending.isEmpty)
+        }
         return (top, bottom)
     }
 
-    static func joined(_ before: TGMessage, _ after: TGMessage) -> Bool {
+    /// The existing grouping remains unchanged until tails are requested.
+    /// Telegram joins stickers semantically, but round video and service rows
+    /// break the run. Inline controls under the previous bubble also end it.
+    static func joined(_ before: TGMessage, _ after: TGMessage, tails: Bool = false, saved: Bool = false) -> Bool {
         guard !before.service, !after.service, before.out == after.out, before.senderID == after.senderID else { return false }
+        if tails {
+            guard groupable(before), groupable(after), before.keyboard.isEmpty,
+                  !saved || (before.forwardFrom == after.forwardFrom && before.forwarded == after.forwarded),
+                  before.postAuthor == after.postAuthor,
+                  before.senderID != nil || before.sender == after.sender else { return false }
+            return adjacent(before.date, after.date)
+        }
         guard let first = before.date, let second = after.date else { return true }
         return second - first < 300
             && Calendar.current.isDate(Date(timeIntervalSince1970: first), inSameDayAs: Date(timeIntervalSince1970: second))
+    }
+
+    private static func groupable(_ item: TGMessage) -> Bool {
+        !item.service && !item.round && item.kind != "round" && item.kind != "expired"
+    }
+
+    private static func adjacent(_ a: Double?, _ b: Double?) -> Bool {
+        guard let a, let b, a > 0, b > 0 else { return false }
+        return abs(b - a) < 600
+            && Calendar.current.isDate(Date(timeIntervalSince1970: a), inSameDayAs: Date(timeIntervalSince1970: b))
+    }
+
+    private static func joinsPending(_ sent: TGMessage, _ next: TGPending, saved: Bool) -> Bool {
+        guard sent.out, groupable(sent), sent.keyboard.isEmpty, !saved || sent.forwarded == nil,
+              next.senderID == nil || next.senderID == sent.senderID,
+              !next.media.contains(where: { $0.kind == "round" }) else { return false }
+        return adjacent(sent.date, next.created)
+    }
+
+    func pendingRun(_ item: TGPending, saved: Bool = false) -> (top: Bool, bottom: Bool) {
+        guard let index = pending.firstIndex(where: { $0.key == item.key }) else { return (true, true) }
+        func connected(_ other: TGPending) -> Bool {
+            item.senderID == other.senderID && !item.media.contains(where: { $0.kind == "round" })
+                && !other.media.contains(where: { $0.kind == "round" }) && Self.adjacent(item.created, other.created)
+        }
+        let top = index > 0 ? !connected(pending[index - 1]) : !(messages.last.map { Self.joinsPending($0, item, saved: saved) } ?? false)
+        return (top, index + 1 == pending.count || !connected(pending[index + 1]))
     }
 
     /// The row a message is drawn in: a photo of an album is in its album's row.
@@ -768,8 +815,12 @@ public final class TGConversation: ObservableObject {
     @Published public private(set) var discussion: TGDiscussion?
     /// Oldest first, as the core keeps them.
     @Published public private(set) var messages: [TGMessage] = [] { didSet { cachedRows = nil } }
-    /// True until the first page arrives.
+    /// Only a live page (including an explicitly empty page) confirms an empty chat.
     @Published private(set) var historyReady = false
+    enum FirstPage { case ready, waiting, retry }
+    @Published private(set) var firstPageFailed = false
+    @Published private(set) var firstPage: FirstPage = .ready
+    private var openingRevision = 0
     @Published public private(set) var loading = false
     /// 4.3: «Vista previa» from the chat list: the chat is open without marking anything as read
     /// (the core's `open` with `read: false`) until «Mark as read» or the next normal opening.
@@ -825,6 +876,37 @@ public final class TGConversation: ObservableObject {
     }
     var readingPoint: ReadingPoint?
     var readingSession: UUID { composeSession }
+
+    // SwiftUI can replace the composer while the first page is being drawn.
+    // Share only the read for this opening, never the action that saves an author.
+    private var authorRead: (id: UUID, revision: Int, topic: Int64?, started: TimeInterval, task: Task<JSONValue, Error>)?
+
+    func invalidateAuthors() {
+        authorRead?.task.cancel()
+        authorRead = nil
+    }
+
+    func availableAuthors() async throws -> JSONValue {
+        guard let peer, let account, current(peer, account), canReply, !preview, !store.locked,
+              discussion == nil, editing == nil else { throw CancellationError() }
+        let now = ProcessInfo.processInfo.systemUptime
+        let topic = self.topic?.id
+        if let prior = authorRead, prior.revision == store.revision, prior.topic == topic,
+           now - prior.started < 2 { return try await prior.task.value }
+        let client = api.bound(to: account), id = UUID()
+        let read = Task {
+            try Task.checkCancellation()
+            return try await client.telegramPanel(account: .string(account), page: .string("identity"),
+                peer: .number(Double(peer)), topicId: topic.map { .number(Double($0)) }, args: .object(["picker": true]))
+        }
+        authorRead = (id, store.revision, topic, now, read)
+        do { return try await read.value }
+        catch {
+            if authorRead?.id == id { authorRead = nil }
+            throw error
+        }
+    }
+
     @Published public private(set) var newerFailures = 0
     /// No earlier messages to ask for.
     @Published public private(set) var reachedStart = false
@@ -1093,8 +1175,11 @@ public final class TGConversation: ObservableObject {
     @Published public private(set) var originals: Set<Int64> = []
     /// The batch of messages being translated (one at a time), started a moment after what asked for it.
     private var translating: Task<Void, Never>?
+    private var translationScope = TGTranslationTarget.Scope.all
+    private var scopeChanges: AnyCancellable?
 
     private var loadTask: Task<Void, Never>?
+    private var cacheRecovery: Task<Void, Never>?
     /// The newest messages of the chats closed lately (by account and peer, the most recent last): a chat opened
     /// again shows them at once instead of «Cargando…» during the whole push, until its first page replaces them.
     /// Only in memory, only plain chats (never a topic or a post's comments).
@@ -1237,6 +1322,9 @@ public final class TGConversation: ObservableObject {
         self.store = store
         finder = TGChatFinder()
         finder.conversation = self
+        scopeChanges = store.$theme.map(\.presentation.translation.scope).removeDuplicates().sink { [weak self] scope in
+            self?.changeTranslationScope(scope)
+        }
     }
 
     /// 5.1.1: opens the search in the chat with `query` (a #hashtag's words), or with none and the keyboard.
@@ -1330,14 +1418,21 @@ public final class TGConversation: ObservableObject {
 
     let savedBook = TGSavedTagBook()
     private var composeSession = UUID()
+    /// A cancelled, still queued appearance has no backend session to close.
+    private var openingSession: UUID?
 
     private func reset() {
+        cacheRecovery?.cancel()
+        cacheRecovery = nil
         composeSession = UUID()
+        openingSession = nil
         endFinding()
+        invalidateAuthors()
         readingPoint = nil
         captionAbove = false
         savedBook.reset()
         historyReady = false
+        firstPage = .ready
         preview = false
         botKeysShown = true
         revealedSpoilers = []
@@ -1489,12 +1584,61 @@ public final class TGConversation: ObservableObject {
         if topic == nil, discussion == nil, let account, let said = snapshotStatus[Self.snapshotKey(account, peer)] {
             status = said
         }
-        let openedAt = composerRevision
+        openingRevision = composerRevision
+        loadOpening(peer, account: account, topic: topic, previewing: previewing)
+    }
+
+    /// The cache is returned by open, but the live page travels over the event
+    /// stream. Reuse this session and its draft revision on a manual retry.
+    func retryFirstPage() {
+        guard firstPage == .retry, !loading, messages.isEmpty, let peer, let account,
+              current(peer, account), discussion == nil, !store.locked, store.stage == .ready else { return }
+        cacheRecovery?.cancel()
+        cacheRecovery = nil
+        loadTask?.cancel()
+        loading = true
+        firstPage = .ready
+        loadOpening(peer, account: account, topic: topic, previewing: preview)
+    }
+
+    func allowFirstPageRetry(session: UUID) {
+        guard session == composeSession, firstPage == .waiting, !historyReady, messages.isEmpty else { return }
+        firstPage = .retry
+    }
+
+    // A disconnected stream can miss the first page after open returned an
+    // empty cache. Consult the current chat in memory only. Never reopen it or
+    // touch its read state, drafts, topics, discussions or a more recent page.
+    func recoverFirstPage(after delay: UInt64 = 0) {
+        guard cacheRecovery == nil, let peer, let account, canRecover(peer, account) else { return }
+        let session = composeSession
+        cacheRecovery = Task { [weak self] in
+            defer { if !Task.isCancelled, self?.composeSession == session { self?.cacheRecovery = nil } }
+            if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+            guard let self, !Task.isCancelled, session == composeSession, canRecover(peer, account),
+                  let data = try? await api.historyCached(account: .string(account), peer: Self.number(peer)),
+                  !Task.isCancelled, session == composeSession, canRecover(peer, account),
+                  data["peer"]?.int == peer, data["messages"]?.array != nil else { return }
+            receive(TGEvent(type: "history", data: data, account: account))
+        }
+    }
+
+    private func canRecover(_ peer: Int64, _ account: String) -> Bool {
+        current(peer, account, place: nil) && !store.locked && store.stage == .ready &&
+            !awaitingThread && !detached && !loading && !historyReady && messages.isEmpty &&
+            (firstPage == .waiting || firstPage == .retry)
+    }
+
+    private func loadOpening(_ peer: Int64, account: String?, topic: TGForumTopic?, previewing: Bool) {
+        firstPageFailed = false
+        let openedAt = openingRevision
         let previous = closing[peer]?.task
         let spot = topic.map { Place.topic($0.id) }, root = thread, session = composeSession
         loadTask = Task { [weak self] in
             await previous?.value
             guard let self, !Task.isCancelled else { return }
+            guard current(peer, account, place: spot), !store.locked else { return }
+            openingSession = session
             // The pinned messages are asked for with the page, not after it: the bar comes with the messages.
             let pins = Task { [weak self] in
                 guard let list = try? await self?.api.pinned(peer: Self.number(peer), threadRoot: root), list.array != nil,
@@ -1515,7 +1659,7 @@ public final class TGConversation: ObservableObject {
                     return
                 }
             } else {
-                answer = try? await api.open(peer: Self.number(peer), read: previewing ? .bool(false) : nil)
+                answer = try? await api.open(peer: Self.number(peer), read: previewing ? .bool(false) : nil, account: account.map(JSONValue.string))
             }
             guard current(peer, account, place: spot), !Task.isCancelled else { pins.cancel(); return }
             guard let answer, answer.object != nil else {
@@ -1538,15 +1682,22 @@ public final class TGConversation: ObservableObject {
                 if let fresh = TGForumTopic(answer["topic"]) { self.topic = fresh }
                 cursor = answer["next"]
                 reachedStart = answer["more"]?.bool != true
-            } else {
-                // Phase 3l: the chat's own translation (a topic's is not asked for here).
-                adoptTranslation(answer, fresh: true)
             }
             // A live edit or a history event may have beaten the cached page. What only the snapshot brought
             // gives way to it; around a message gone to meanwhile, those messages stay (as after `history`).
             if loading {
                 if !detached { messages = Self.merge(page, withoutSnapshot(messages, before: page.first?.id)) }
                 finishLoading()
+            }
+            // An empty cached answer is not a server response. Keep the
+            // loading affordance until history arrives, even after open ends.
+            if topic == nil && !historyReady {
+                if !messages.isEmpty { firstPage = .ready }
+                else if firstPage != .retry {
+                    firstPage = .waiting
+                    recoverFirstPage(after: 3_000_000_000)
+                }
+                adoptTranslation(answer, fresh: true)
             }
             translatePending()
             adoptSending(answer)
@@ -1579,6 +1730,7 @@ public final class TGConversation: ObservableObject {
     /// No page came: the chat shows what it would have without the snapshot (only what live events brought).
     private func failedLoading() {
         earlyPinned = nil
+        if !historyReady { firstPageFailed = true; firstPage = .retry }
         if !snapshotOnly.isEmpty { messages = withoutSnapshot(messages) }
         snapshotOnly = []
         snapshotShown = []
@@ -1648,6 +1800,8 @@ public final class TGConversation: ObservableObject {
         loadTask = Task { [weak self] in
             await previous?.value
             guard let self, !Task.isCancelled else { return }
+            guard current(source, account, place: spot), !store.locked else { return }
+            openingSession = composeSession
             let answer: JSONValue
             do {
                 answer = try await api.comments(peer: Self.number(source), id: Self.number(post))
@@ -1666,8 +1820,8 @@ public final class TGConversation: ObservableObject {
             discussion?.root = root
             cursor = answer["next"]
             reachedStart = answer["more"]?.bool != true
-            adoptTranslation(answer, fresh: true)
             messages = Self.merge(TGMessage(answer["root"]).map { [$0] } ?? [], TGMessage.list(answer["messages"]))
+            adoptTranslation(answer, fresh: true)
             loading = false
             translatePending()
             adoptOpening(answer, thread: root, revision: openedAt)
@@ -1719,11 +1873,13 @@ public final class TGConversation: ObservableObject {
     /// Leaves the chat: the composer's text stays as its draft.
     /// Ends the preview: the core marks the chat as read now (and from here on, as a normal opening).
     public func endPreview() async {
-        guard preview, let peer else { return }
-        let account = self.account
+        guard preview, let peer, let account, current(peer, account), !store.locked else { return }
+        let session = composeSession
         do {
-            _ = try await api.read(peer: Self.number(peer))
-            if current(peer, account) { preview = false }
+            let result = try await api.bound(to: account).read(peer: Self.number(peer))
+            if current(peer, account), session == composeSession, result.bool == true || result.object != nil {
+                preview = false
+            }
         } catch {
             if current(peer, account) { store.toast = store.failureText(error) ?? store.toast }
         }
@@ -1757,14 +1913,21 @@ public final class TGConversation: ObservableObject {
             finalDraft = nil
         }
         let peers = Set([peer, discussion?.source ?? peer]), session = composeSession
+        let owner = account.map(JSONValue.string)
+        let registered = openingSession == session
         reset()
+        // Stop the core's reading session immediately, even when a pending draft is slow.
+        // Reopening this peer still waits for both operations, and only its owner can close it.
+        let stop = Task {
+            if registered { _ = try? await api.close(peer: Self.number(peer), account: owner) }
+        }
         let task = Task { [weak self] in
             await previous?.value
             if let item = finalDraft {
                 let retry = await item.needsRetry(using: api)
                 if !retry, self?.interruptedDrafts[item.key]?.id == item.id { self?.interruptedDrafts[item.key] = nil }
             }
-            _ = try? await api.close(peer: Self.number(peer))
+            await stop.value
             for key in peers where self?.closing[key]?.session == session {
                 self?.closing[key] = nil
             }
@@ -1821,8 +1984,8 @@ public final class TGConversation: ObservableObject {
         } else {
             reachedStart = earliest.map { $0 >= first } ?? true
         }
-        if topic == nil { adoptTranslation(answer) }
         if !page.isEmpty { messages = Self.merge(page, messages) }
+        if topic == nil { adoptTranslation(answer) }
         if topic == nil { translatePending() }
     }
 
@@ -1846,8 +2009,8 @@ public final class TGConversation: ObservableObject {
         let page = await Self.readPage(answer["messages"])
         guard current(peer, account, place: location), session == composeSession, revision == focusRevision, detached else { return }
         if newerFailures != 0 { newerFailures = 0 }
-        adoptTranslation(answer)
         if !page.isEmpty { messages = Self.merge(messages, page) }
+        adoptTranslation(answer)
         translatePending()
         if answer["more"]?.bool != true { detached = false }
     }
@@ -1999,7 +2162,11 @@ public final class TGConversation: ObservableObject {
         supersedeDraft()
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, Date().timeIntervalSince(typingSent) > 5 {
             typingSent = Date()
-            Task { _ = try? await api.typing(peer: Self.number(peer)) }
+            let session = composeSession
+            Task { [weak self] in
+                guard let self, session == composeSession, self.peer == peer, !store.locked, store.account == account else { return }
+                _ = try? await api.typing(peer: Self.number(peer))
+            }
         }
         draftTask?.cancel()
         draftTask = Task { [weak self] in
@@ -2781,17 +2948,20 @@ public final class TGConversation: ObservableObject {
     /// The app's language as Telegram takes it (app.js interfaceLanguage): its base, Occitan as Catalan,
     /// Aragonese as Spanish.
     var interfaceLanguage: String {
-        let base = String((store.language.isEmpty ? "en" : store.language).split(separator: "-").first ?? "en")
-        return base == "oc" ? "ca" : base == "an" ? "es" : base
+        TGTranslationTarget.code(store.language) ?? "en"
+    }
+
+    var preferredTranslation: String? {
+        store.theme.presentation.translation.resolve(appLanguage: store.language)
     }
 
     /// «Translation» of one message (app.js translateMessage): shown in a sheet, or «Sin resultados.».
     public func translate(_ message: TGMessage, to language: String) async {
         guard let peer else { return }
-        let account = self.account
+        let account = self.account, place = place
         guard let result = await answer(peer, account, {
             try await self.api.translate(peer: Self.number(peer), ids: .array([Self.number(message.id)]), language: .string(language))
-        }), current(peer, account) else { return }
+        }), !store.locked, current(peer, account, place: place) else { return }
         if let value = result[String(message.id)] {
             tool = .result(title: store.t("Translation"), text: value["text"]?.string ?? "")
         } else {
@@ -2809,9 +2979,26 @@ public final class TGConversation: ObservableObject {
 
     /// The translation `message` shows while the chat is translated; nil when it has none (yet).
     public func translation(_ message: TGMessage) -> TGTranslation? {
-        guard translatingTo != nil, !message.service, let found = translated[message.id],
+        guard translatingTo != nil, !message.service, translationScope.includes(outgoing: message.out),
+              let found = translated[message.id],
               !found.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return found
+    }
+
+    private func changeTranslationScope(_ scope: TGTranslationTarget.Scope) {
+        guard translationScope != scope else { return }
+        translationScope = scope
+        translating?.cancel()
+        translating = nil
+        let visible = translationIDs()
+        translated = translated.filter { visible.contains($0.key) }
+        originals.formIntersection(visible)
+        translatePending()
+    }
+
+    /// History pages and the shared chat_translation event can also carry cached translations.
+    private func translationIDs() -> Set<Int64> {
+        Set(messages.lazy.filter { !$0.service && self.translationScope.includes(outgoing: $0.out) }.map(\.id))
     }
 
     /// What an answer or an event says of the translation (`translate`, `translated`): another language (or the
@@ -2819,8 +3006,14 @@ public final class TGConversation: ObservableObject {
     private func adoptTranslation(_ data: JSONValue?, fresh: Bool = false) {
         guard let data, data.object?.keys.contains("translate") == true else { return }
         let language = data["translate"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-        let found = TGTranslation.map(data["translated"])
+        var found = language == nil ? [:] : TGTranslation.map(data["translated"])
+        if !found.isEmpty {
+            let visible = translationIDs()
+            found = found.filter { visible.contains($0.key) }
+        }
         if fresh || language != translatingTo {
+            translating?.cancel()
+            translating = nil
             translatingTo = language
             translated = found
             originals = []
@@ -2832,7 +3025,10 @@ public final class TGConversation: ObservableObject {
     /// The translations of `fresh` messages that no longer say the same go (they are asked for again).
     private func retranslate(_ fresh: [TGMessage]) {
         guard translatingTo != nil else { return }
-        for new in fresh where message(new.id).map({ $0.body != new.body }) == true { translated[new.id] = nil }
+        for new in fresh where message(new.id).map({ $0.body != new.body || $0.out != new.out }) == true {
+            translated[new.id] = nil
+            originals.remove(new.id)
+        }
     }
 
     /// Asks for the translations still missing: the newest 60 messages with words and none yet, a moment after
@@ -2841,15 +3037,17 @@ public final class TGConversation: ObservableObject {
     public func translatePending() {
         guard let language = translatingTo, let peer, topic == nil, !awaitingThread, translating == nil else { return }
         let account = self.account, place = place, root = discussion?.root
+        let scope = translationScope
         translating = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard let self, !Task.isCancelled else { return }
-            guard current(peer, account, place: place), translatingTo == language else {
+            guard current(peer, account, place: place), translatingTo == language, translationScope == scope else {
                 translating = nil
                 return
             }
             let wanted = Array(messages.filter {
-                !$0.service && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && self.translated[$0.id] == nil
+                !$0.service && scope.includes(outgoing: $0.out) &&
+                    !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && self.translated[$0.id] == nil
             }.suffix(60))
             guard !wanted.isEmpty else {
                 translating = nil
@@ -2866,9 +3064,12 @@ public final class TGConversation: ObservableObject {
                 }
                 return
             }
-            guard !Task.isCancelled, current(peer, account, place: place), translatingTo == language else { return }
+            guard !Task.isCancelled, current(peer, account, place: place), translatingTo == language,
+                  translationScope == scope else { return }
             // Only what still says the same as when it was asked for (the rest is asked for again).
-            for asked in wanted where message(asked.id)?.body == asked.body {
+            for asked in wanted {
+                guard let row = message(asked.id), row.body == asked.body, !row.service,
+                      scope.includes(outgoing: row.out) else { continue }
                 translated[asked.id] = TGTranslation(result[String(asked.id)]) ?? TGTranslation.empty
             }
             translating = nil
@@ -2885,15 +3086,13 @@ public final class TGConversation: ObservableObject {
             try await self.api.setChatTranslation(peer: Self.number(peer), language: language.map(JSONValue.string),
                                                   threadRoot: root.map(Self.number))
         }), current(peer, account, place: place) else { return }
-        translating?.cancel()
-        translating = nil
         adoptTranslation(result, fresh: true)
         translatePending()
     }
 
     /// «Mostrar original» under a translated message, and «Traducción» to see the translation again.
     public func toggleOriginal(_ id: Int64) {
-        guard translatingTo != nil else { return }
+        guard let message = message(id), translation(message) != nil else { return }
         if originals.contains(id) { originals.remove(id) } else { originals.insert(id) }
     }
 
@@ -3547,7 +3746,7 @@ public final class TGConversation: ObservableObject {
         // The core answers with what it keeps (the messages around) and reads the newest again: its
         // `history` then replaces everything. It sends none when those messages already end at the newest.
         wantsLatest = true
-        guard (try? await api.open(peer: Self.number(peer))) != nil else {
+        guard (try? await api.open(peer: Self.number(peer), read: preview ? .bool(false) : nil, account: account.map(JSONValue.string))) != nil else {
             if current(peer, account) { wantsLatest = false }
             return
         }
@@ -3627,21 +3826,32 @@ public final class TGConversation: ObservableObject {
     /// The conversation's events. True when the event was one of them (even for another chat).
     @discardableResult
     func receive(_ event: TGEvent) -> Bool {
-        guard ["history", "message", "edit", "delete", "read", "outbox", "draft", "header", "chat_translation", "reply_styles", "transcript"].contains(event.type)
+        guard ["history", "history_error", "message", "edit", "delete", "read", "outbox", "draft", "header", "chat_translation", "reply_styles", "transcript"].contains(event.type)
         else { return false }
         // Comments asked for: the channel's own events are not theirs (app.js: open.thread).
         guard let peer, !awaitingThread, event.account == nil || event.account == account, event.data["peer"]?.int == peer else { return true }
         let data = event.data
         switch event.type {
+        case "history_error":
+            if threadRoot == nil, !historyReady { firstPageFailed = true; firstPage = .retry }
         case "history":
             // A topic's messages, or a post's comments, never come this way: `history` is the chat's own.
             guard threadRoot == nil else { return true }
-            historyReady = data["messages"]?.array != nil
+            guard data["messages"]?.array != nil else {
+                if !historyReady { firstPageFailed = true; firstPage = .retry }
+                return true
+            }
+            cacheRecovery?.cancel()
+            cacheRecovery = nil
+            historyReady = true
+            firstPage = .ready
             let fresh = Self.ordered(TGMessage.list(data["messages"]))
             adoptUnread(data)
             retranslate(fresh)
-            adoptTranslation(data)
-            defer { translatePending() }
+            defer {
+                adoptTranslation(data)
+                translatePending()
+            }
             if wantsLatest {
                 // The newest messages, asked for after going to an old one: nothing of before stays.
                 messages = fresh

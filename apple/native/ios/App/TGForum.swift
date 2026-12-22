@@ -415,7 +415,7 @@ struct TGForumScreen: View {
 
     var body: some View {
         ZStack {
-            theme.background.ignoresSafeArea()
+            theme.backdrop.ignoresSafeArea()
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
@@ -482,7 +482,7 @@ struct TGForumScreen: View {
         }
         .padding(.horizontal, theme.emLength(0.6))
         .padding(.vertical, theme.emLength(0.5))
-        .background(theme.bar)
+        .background(theme.barStyle)
         .tgSeparator(theme, style: "solid", color: theme.line)
     }
 
@@ -510,10 +510,10 @@ struct TGForumScreen: View {
                 HStack(spacing: theme.emLength(0.6)) {
                     TGTopicIcon(store: store, topic: topic, size: theme.emLength(1.9), square: true)
                     VStack(alignment: .leading, spacing: theme.emLength(0.1)) {
-                        Text(topic.title).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(theme.title).lineLimit(1)
+                        Text(topic.title).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(theme.titleStyle).lineLimit(1)
                         if topic.hasDraft {
                             TGInlineLabel(store: store, text: topic.draft, emoji: [], prefix: Text(store.t("Draft") + (topic.draft.isEmpty ? "" : ": ")).foregroundStyle(theme.danger))
-                                .font(theme.ems(0.82)).foregroundStyle(theme.secondary).lineLimit(1)
+                                .font(theme.ems(0.82)).foregroundStyle(theme.secondaryStyle).lineLimit(1)
                         } else if !status.isEmpty { Text(status).font(theme.ems(0.82)).foregroundStyle(theme.muted).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
@@ -569,14 +569,14 @@ struct TGModernForumScreen: View {
         List {
             if let rows {
                 if rows.isEmpty {
-                    Text(forums.failed ?? store.t("Sin resultados.")).foregroundStyle(theme.secondary)
+                    Text(forums.failed ?? store.t("Sin resultados.")).foregroundStyle(theme.secondaryStyle)
                         .frame(maxWidth: .infinity, minHeight: 120)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
                 ForEach(rows) { topic in row(topic) }
                 if forums.more {
                     Button(store.t("Cargar más")) { Task { await forums.loadMore() } }
-                        .foregroundStyle(theme.controlStrong).disabled(forums.busy)
+                        .foregroundStyle(theme.controlStrongStyle).disabled(forums.busy)
                         .listRowBackground(Color.clear)
                 }
             } else {
@@ -586,7 +586,7 @@ struct TGModernForumScreen: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(theme.background.ignoresSafeArea())
+        .background(theme.backdrop.ignoresSafeArea())
         .font(theme.font(.body))
         .tint(theme.controlStrong)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: store.t("Buscar temas"))
@@ -598,7 +598,7 @@ struct TGModernForumScreen: View {
                     HStack(spacing: 10) {
                         TGModernChatAvatar(store: store, chat: chat, size: 34)
                         Text(chat.name).font(theme.font(.subheadline)).fontWeight(TGTheme.weight(theme.presentation.titleWeight))
-                            .foregroundStyle(theme.title).lineLimit(1)
+                            .foregroundStyle(theme.titleStyle).lineLimit(1)
                     }
                 }
                 .buttonStyle(.plain)
@@ -636,14 +636,14 @@ struct TGModernForumScreen: View {
             HStack(spacing: 12) {
                 TGTopicIcon(store: store, topic: topic, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(topic.title).font(theme.font(.body, bold: true)).foregroundStyle(theme.title).lineLimit(1)
+                    Text(topic.title).font(theme.font(.body, bold: true)).foregroundStyle(theme.titleStyle).lineLimit(1)
                     if topic.hasDraft {
                         TGInlineLabel(store: store, text: topic.draft, emoji: [], prefix: Text(store.t("Draft") + (topic.draft.isEmpty ? "" : ": ")).foregroundStyle(theme.danger))
-                            .font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(1)
-                    } else if !status.isEmpty { Text(status).font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(1) }
+                            .font(theme.font(.subheadline)).foregroundStyle(theme.secondaryStyle).lineLimit(1)
+                    } else if !status.isEmpty { Text(status).font(theme.font(.subheadline)).foregroundStyle(theme.secondaryStyle).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
-                if topic.pinned { Image(systemName: "pin.fill").font(.footnote).foregroundStyle(theme.secondary) }
+                if topic.pinned { Image(systemName: "pin.fill").font(.footnote).foregroundStyle(theme.secondaryStyle) }
                 if topic.mentions > 0 { TGPollBadge(store: store, count: topic.mentions, mention: true) }
                 if topic.pollVotes > 0 { TGPollBadge(store: store, count: topic.pollVotes) }
                 if topic.unread > 0 {
@@ -791,13 +791,14 @@ struct TGTopicPromptSheet: View {
     private var modernBody: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(heading).accessibilityAddTraits(.isHeader).font(theme.font(.title3, bold: true)).foregroundStyle(theme.strong).lineLimit(2)
-                Spacer()
-                Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                Text(heading).accessibilityAddTraits(.isHeader).font(theme.font(.title3, bold: true)).foregroundStyle(theme.accentFill(theme.strong)).lineLimit(2)
+                    .tgTextAlignment(theme, .sheet)
+                if theme.presentation.placement(.sheet) == .auto { Spacer() }
+                Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrongStyle)
             }
             if !deleting {
-                TextField("", text: $title, prompt: Text(store.t("Nombre del tema")).foregroundStyle(theme.secondary))
-                    .font(theme.font(.body)).foregroundStyle(theme.text)
+                TextField("", text: $title, prompt: Text(store.t("Nombre del tema")).foregroundStyle(theme.secondaryStyle))
+                    .font(theme.font(.body)).foregroundStyle(theme.textStyle)
                     .padding(12)
                     .tgModernField(theme)
                     .focused($focused)

@@ -67,9 +67,10 @@ object TGWindowsHost {
                 }
                 CompositionLocalProvider(
                     LocalTGTheme provides theme,
+                    androidx.compose.ui.platform.LocalViewConfiguration provides theme.presentation.gestureConfiguration(),
                     LocalLayoutDirection provides if (state.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
                 ) {
-                    Box(Modifier.fillMaxSize().background(theme.background)) {
+                    Box(Modifier.fillMaxSize().tgBackground(theme)) {
                         TGSystemChatWindow(store, peer, account, theme.design == "modern", activity::finishAndRemoveTask)
                     }
                 }

@@ -759,7 +759,13 @@ class ForumPane:
         title_label = getattr(app, 'chat_title_label', None)
         font = title_label.cget('font') if title_label is not None and title_label.winfo_exists() else ('TkDefaultFont', 15, 'bold')
         self.heading_label = ttk.Label(header, textvariable=self.heading, font=font)
-        self.heading_label.pack(side='left', padx=(0, 8))
+        from .desktop_alignment import explicit, physical_anchor
+        alignment = explicit(app.preferences.values, 'align_chat_header')
+        if alignment:
+            self.heading_label.configure(anchor=physical_anchor(self.heading_label, alignment), justify=alignment)
+            self.heading_label.pack(side='left', padx=(0, 8), fill='x', expand=True)
+        else:
+            self.heading_label.pack(side='left', padx=(0, 8))
         self.header = header
         self.list_frame = ttk.Frame(self.frame)
         self.topic_frame = ttk.Frame(self.frame)

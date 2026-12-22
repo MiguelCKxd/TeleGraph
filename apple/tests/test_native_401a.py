@@ -58,7 +58,7 @@ class Typing(unittest.TestCase):
         kotlin = read(ANDROID / 'TGConversation.kt')
         self.assertIn('private var typed: String? = null', kotlin)
         # Whatever reads the text takes it into the state first.
-        for function in ('fun close()', 'fun composeInput(', 'fun applyComposeAI(', 'suspend fun saveDraft()',
+        for function in ('private fun close(releaseSection: Boolean)', 'fun composeInput(', 'fun applyComposeAI(', 'suspend fun saveDraft()',
                          'fun startEditing(', 'suspend fun submit(', 'fun insertEmoji(', 'fun format('):
             body = kotlin[kotlin.index(function):]
             body = body[:body.index('\n    }\n')]

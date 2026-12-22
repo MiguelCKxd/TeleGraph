@@ -94,11 +94,13 @@ class ArchiveRow(unittest.TestCase):
             source = read(path)
             self.assertIn('chats.archiveSummary.shown && theme.presentation.archiveRow', source, path)
             for trigger in ('.swipeActions(edge: .trailing, allowsFullSwipe: true)', '.contextMenu'):
-                self.assertIn(trigger + ' { Button { store.showArchiveRow(false) }', ' '.join(source.split()), path)
+                condition = ' if folderMode != .folders && !chats.reorderingFolders {' if trigger.startswith('.swipe') else ''
+                self.assertIn(trigger + ' {' + condition + ' Button { store.showArchiveRow(false) }', ' '.join(source.split()), path)
             self.assertIn('if !theme.presentation.archiveRow {', source, path)
             self.assertIn('store.showArchiveRow(true)', source, path)
         self.assertIn('archiveRow = flag("archive_row")', read(IOS / 'TGTheme.swift'))
-        self.assertIn('"presentation_changes": .object(["archive_row": .bool(shown)])', read(IOS / 'TGStore.swift'))
+        self.assertIn('saveListFlag("archive_row", shown)', read(IOS / 'TGStore.swift'))
+        self.assertIn('"presentation_changes": .object([key: .bool(shown)])', read(IOS / 'TGStore.swift'))
         for path in (ANDROID / 'TGChatList.kt', ANDROID / 'TGModernChatList.kt'):
             source = read(path)
             self.assertIn('chats.archiveSummary.shown && theme.presentation.archiveRow', source, path)
@@ -112,7 +114,7 @@ class ArchiveRow(unittest.TestCase):
         self.assertIn("archived_unread(summary) { state.archiveSummary = summary; queueChatList(); }", app)
         self.assertIn("state.appearance?.presentation?.archive_row === false) return null;", app)
         self.assertIn("[t('Hide archived chats'), () => showArchiveRow(false)]", app)
-        self.assertIn("[[t('Show archived chats'), () => showArchiveRow(true)]]", app)
+        self.assertIn("[['show_archive', t('Show archived chats'), () => showArchiveRow(true)]]", app)
         self.assertIn("return saveLook({presentation_changes: {archive_row: shown}});", app)
         self.assertIn('reconcile(list, [...(archive ? [archive] : []), ...rows, ...(global ? [global] : [])]);', app)
 

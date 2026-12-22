@@ -152,7 +152,7 @@ internal fun TGAttachmentsBar(store: TGStore, conversation: TGConversationState)
             Row(Modifier.border(1.dp, theme.line).padding(start = theme.emDp(0.4f)), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
                 if (file.isPhoto) TGAttachmentThumbnail(store, file, theme.emDp(1.8f), RoundedCornerShape(0.dp))
-                Text(file.name + " · " + TGDownload.size(file.size), style = theme.small(0.85f, theme.text), maxLines = 1,
+                Text(file.name + " · " + TGDownload.size(file.size), style = theme.small(0.85f, theme.text, brush = theme.textBrush), maxLines = 1,
                     overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.widthIn(max = 220.dp))
                 TGSymbolButton("x", store.t("Quitar") + ": " + file.name, { store.conversation.removeAttachment(file.key) })
             }
@@ -166,7 +166,7 @@ internal fun TGAttachmentsBar(store: TGStore, conversation: TGConversationState)
         }
         if (conversation.attachments.any { it.isPhoto }) {
             val current = TGAttachment.QUALITIES.firstOrNull { it.first == conversation.photoQuality }?.second.orEmpty()
-            Text(store.t("Photo quality") + ": " + store.t(current), style = theme.small(0.85f, theme.control),
+            Text(store.t("Photo quality") + ": " + store.t(current), style = theme.small(0.85f, theme.control, brush = theme.controlBrush),
                 modifier = Modifier.align(Alignment.CenterVertically).clickable(role = Role.Button) { qualities = true }
                     .padding(vertical = theme.emDp(0.5f)))
         }
@@ -195,7 +195,7 @@ internal fun TGModernAttachmentsBar(store: TGStore, conversation: TGConversation
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.widthIn(max = 150.dp)) {
                         Text(file.name, style = theme.style(TGTextStyle.FOOTNOTE, bold = true), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                        Text(TGDownload.size(file.size), style = theme.style(TGTextStyle.CAPTION2, color = theme.secondary), maxLines = 1)
+                        Text(TGDownload.size(file.size), style = theme.style(TGTextStyle.CAPTION2, color = theme.secondary, brush = theme.secondaryBrush), maxLines = 1)
                     }
                     IconButton({ store.conversation.removeAttachment(file.key) }, Modifier.size(36.dp)) {
                         Icon(Icons.Filled.Close, store.t("Quitar") + ": " + file.name, tint = theme.secondary, modifier = Modifier.size(18.dp))
@@ -207,7 +207,7 @@ internal fun TGModernAttachmentsBar(store: TGStore, conversation: TGConversation
                     verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(store.t("Enviando..."), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                    Text(store.t("Enviando..."), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
                 }
             }
         }
@@ -215,7 +215,7 @@ internal fun TGModernAttachmentsBar(store: TGStore, conversation: TGConversation
             Box {
                 val current = TGAttachment.QUALITIES.firstOrNull { it.first == conversation.photoQuality }?.second.orEmpty()
                 TextButton({ qualities = true }) {
-                    Text(store.t("Photo quality") + ": " + store.t(current), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong))
+                    Text(store.t("Photo quality") + ": " + store.t(current), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong, brush = theme.controlStrongBrush))
                 }
                 TGModernMaterial {
                     DropdownMenu(qualities, { qualities = false }, containerColor = theme.fill(theme.panel)) {
@@ -311,7 +311,7 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                     style = theme.small(1.6f, theme.strong, bold = true))
                 // The web's meter: twenty cells, as many full as the level says.
                 val bars = Math.round(level * 20).coerceIn(0, 20)
-                Text("█".repeat(bars) + "░".repeat(20 - bars), style = theme.small(0.9f, theme.text), maxLines = 1,
+                Text("█".repeat(bars) + "░".repeat(20 - bars), style = theme.small(0.9f, theme.text, brush = theme.textBrush), maxLines = 1,
                     modifier = Modifier.clearAndSetSemantics {})
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.35f))) {
                     when (voice.phase) {
@@ -340,7 +340,7 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(store.t("Voice message"), style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.strong),
+                        Text(store.t("Voice message"), style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.title, brush = theme.titleBrush),
                             modifier = Modifier.tgHeading().weight(1f))
                         TextButton(leave, enabled = voice.phase != TGVoicePhase.SAVING && voice.phase != TGVoicePhase.SENDING) {
                             Text(store.t(if (voice.phase == TGVoicePhase.RECORDED) "Delete" else "Cancelar"), style = theme.style(TGTextStyle.BODY,
@@ -362,8 +362,8 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                     }
                     if (voice.phase == TGVoicePhase.RECORDED) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TextButton(::listen) { Text(playback, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
-                            TextButton(resume) { Text(store.t("Continue recording"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                            TextButton(::listen) { Text(playback, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
+                            TextButton(resume) { Text(store.t("Continue recording"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                         }
                     }
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
@@ -371,7 +371,7 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                         when (voice.phase) {
                             TGVoicePhase.RECORDING -> {
                                 TextButton({ scope.launch { recorder.stop(send = false) } }) {
-                                    Text(store.t("Stop"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                                    Text(store.t("Stop"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                                 }
                                 TGModernPrimaryButton(sendNow, Modifier.weight(1f)) {
                                     Text(store.t("Enviar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
@@ -379,7 +379,7 @@ internal fun TGVoiceSheet(store: TGStore, conversation: TGConversationState, mod
                             }
                             TGVoicePhase.RECORDED -> {
                                 TextButton(again) {
-                                    Text(store.t("Record again"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                                    Text(store.t("Record again"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                                 }
                                 TGModernPrimaryButton(sendNow, Modifier.weight(1f)) {
                                     Text(store.t("Enviar"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))

@@ -278,11 +278,11 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
     LaunchedEffect(model) { model.load() }
     Dialog(onDismissRequest = { if (!model.edited) onGone() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
-        Column(Modifier.fillMaxSize().background(theme.background).imePadding()) {
+        Column(Modifier.fillMaxSize().tgBackground(theme).imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onGone) { Icon(Icons.Filled.Close, t("Cancelar"), tint = theme.controlStrong) }
-                Text(t("Edit profile"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
-                    textAlign = TextAlign.Center, modifier = Modifier.weight(1f).tgHeading())
+                Text(t("Edit profile"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
+                    textAlign = theme.presentation.sheetAlign.orCentered, modifier = Modifier.weight(1f).tgHeading())
                 if (model.busy) {
                     CircularProgressIndicator(color = theme.strong, strokeWidth = 2.dp, modifier = Modifier.padding(14.dp).size(20.dp))
                 } else {
@@ -301,7 +301,7 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
                 Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     TGAccountPortrait(store, model.accountKey, model.photoVersion, 96)
                     Box {
-                        TextButton({ photoMenu = true }) { Text(t("Change photo"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                        TextButton({ photoMenu = true }) { Text(t("Change photo"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                         TGPlainDropdown(photoMenu, { photoMenu = false }) {
                             item(t("Choose photo")) { scope.launch { model.pickPhoto("gallery") } }
                             item(t("Take photo")) { scope.launch { model.pickPhoto("camera") } }
@@ -370,7 +370,7 @@ internal fun TGAccountEditScreen(store: TGStore, modern: Boolean, addAccount: ()
                 }
                 TGEditSection(modern, null) {
                     TextButton({ onGone(); addAccount() }, Modifier.fillMaxWidth()) {
-                        Text(t("Add another account"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                        Text(t("Add another account"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                 }
             }
@@ -596,9 +596,10 @@ internal fun TGAccountPortrait(store: TGStore, account: String, version: Int, si
             }.getOrNull()
         }
     }
-    Box(Modifier.size(side.dp).clip(CircleShape).background(Brush.verticalGradient(listOf(Color(0xFFB0B0B5), Color(0xFF8E8E93))))
+    val image = photo
+    Box(Modifier.size(side.dp).clip(CircleShape)
+        .then(if (image == null) Modifier.background(Brush.verticalGradient(listOf(Color(0xFFB0B0B5), Color(0xFF8E8E93)))) else Modifier)
         .semantics { hideFromAccessibility() }, contentAlignment = Alignment.Center) {
-        val image = photo
         if (image != null) Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         else Icon(Icons.Filled.Person, null, tint = Color.White, modifier = Modifier.size((side * 0.55f).dp))
     }
@@ -646,11 +647,11 @@ private fun TGEmojiPhotoBuilder(store: TGStore, model: TGAccountEditModel, moder
         Brush.linearGradient(colours.ifEmpty { listOf("#5a7fff", "#2ca0f2") }.let { if (it.size == 1) it + it else it }.map { TGTheme.hex(it) })
     }
     Dialog(onGone, DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
+        Column(Modifier.fillMaxSize().tgBackground(theme)) {
             Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onGone) { Text(store.t("Cancelar"), color = theme.controlStrong) }
-                Text(store.t("Use an emoji"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
-                    textAlign = TextAlign.Center, modifier = Modifier.weight(1f).tgHeading())
+                Text(store.t("Use an emoji"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
+                    textAlign = theme.presentation.sheetAlign.orCentered, modifier = Modifier.weight(1f).tgHeading())
                 // 5.1: without the backgrounds (their load failed) «Set» looked ready and did nothing.
                 TextButton({
                     val id = chosen ?: return@TextButton
@@ -695,7 +696,7 @@ private fun TGEmojiPhotoBuilder(store: TGStore, model: TGAccountEditModel, moder
                                     .background(if (on) theme.background else Color.Transparent)
                                     .clickable(role = Role.Tab) { stickersTab = tab }.semantics { selected = on }
                                     .padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                                    Text(store.t(label), style = theme.style(TGTextStyle.FOOTNOTE, bold = on, color = theme.text))
+                                    Text(store.t(label), style = theme.style(TGTextStyle.FOOTNOTE, bold = on, color = theme.text, brush = theme.textBrush))
                                 }
                             }
                         }

@@ -39,6 +39,55 @@ class Panels(unittest.TestCase):
 }
 ''')
 
+    def test_identity_read_is_shared_but_invalidated_before_switch(self):
+        client = (APP.parent / 'TGClient.swift').read_text()
+        chat = (APP / 'TGConversation.swift').read_text()
+        start = chat.index('    private var authorRead:')
+        methods = chat[start:chat.index('    @Published public private(set) var newerFailures', start)]
+        self.execute(client[:client.index('public enum TGClientError:')] + r'''
+@MainActor final class Chat {
+    var peer: Int64? = 27, account: String? = "A"
+    var canReply = true, preview = false, locked = false, revision = 0, requests = 0
+    var discussion: Int?, editing: Int?
+    struct Topic { let id: Int64 }
+    var topic: Topic?
+    var store: Chat { self }
+    var api: Chat { self }
+    func current(_ id: Int64, _ owner: String) -> Bool { owner == account && id == peer }
+    func bound(to owner: String) -> Chat { precondition(owner == account); return self }
+    func telegramPanel(account: JSONValue, page: JSONValue, peer: JSONValue,
+                       topicId: JSONValue?, args: JSONValue) async throws -> JSONValue {
+        precondition(page == "identity" && args == ["picker":true])
+        requests += 1
+        try await Task.sleep(for: .milliseconds(5))
+        return ["choices":2]
+    }
+''' + methods + r'''
+}
+@main struct Run {
+    @MainActor static func main() async throws {
+        let c = Chat()
+        async let first = c.availableAuthors()
+        async let second = c.availableAuthors()
+        let (one, two) = try await (first, second)
+        precondition(one == two && c.requests == 1)
+        _ = try await c.availableAuthors()
+        precondition(c.requests == 1)
+        c.invalidateAuthors()
+        _ = try await c.availableAuthors()
+        c.topic = Chat.Topic(id: 7)
+        _ = try await c.availableAuthors()
+        c.revision += 1
+        _ = try await c.availableAuthors()
+        precondition(c.requests == 4)
+        c.preview = true
+        do { _ = try await c.availableAuthors(); preconditionFailure() }
+        catch is CancellationError {}
+        precondition(c.requests == 4)
+    }
+}
+''')
+
     def test_calendar_confirmation_form_scope_and_account_changes(self):
         client = (APP.parent / 'TGClient.swift').read_text()
         panel = (APP / 'TGCloudPanel.swift').read_text()

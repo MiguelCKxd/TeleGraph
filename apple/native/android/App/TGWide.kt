@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.widthIn
@@ -52,28 +53,69 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 /** What opens beside the list (render(): chat, profile, shared); the lists stay on its side. */
+internal val TGRoute.section: TGTab?
+    get() = when (this) {
+        TGRoute.Contacts -> TGTab.Contacts
+        TGRoute.News -> TGTab.News
+        TGRoute.Calls -> TGTab.Calls
+        TGRoute.Stories -> TGTab.Stories
+        is TGRoute.Settings, TGRoute.Devices -> TGTab.Settings
+        TGRoute.Archive -> TGTab.Chats
+        else -> null
+    }
+
+internal val TGRoute.splitTarget: TGSplitTarget?
+    get() = when (this) {
+        is TGRoute.Chat -> TGSplitTarget(chat)
+        is TGRoute.Topic -> TGSplitTarget(chat, topic = topic)
+        is TGRoute.Comments -> TGSplitTarget(chat, post = post)
+        else -> null
+    }
+
 internal val TGRoute.beside: Boolean
     get() = when (this) {
         is TGRoute.Chat, is TGRoute.Topic, is TGRoute.Comments, is TGRoute.Profile, is TGRoute.Shared,
-        is TGRoute.Members, TGRoute.News -> true
-        TGRoute.Archive, TGRoute.Contacts, is TGRoute.Settings, TGRoute.Devices, TGRoute.Stories, TGRoute.Calls -> false
+        is TGRoute.Members -> true
+        TGRoute.Archive, TGRoute.Contacts, is TGRoute.Settings, TGRoute.Devices, TGRoute.Stories, TGRoute.Calls, TGRoute.News -> false
+    }
+
+internal val TGModernRoute.section: TGTab?
+    get() = when (this) {
+        TGModernRoute.Contacts -> TGTab.Contacts
+        TGModernRoute.News -> TGTab.News
+        TGModernRoute.Calls -> TGTab.Calls
+        TGModernRoute.Stories -> TGTab.Stories
+        is TGModernRoute.Settings, TGModernRoute.Devices -> TGTab.Settings
+        TGModernRoute.Archive -> TGTab.Chats
+        else -> null
+    }
+
+internal val TGModernRoute.splitTarget: TGSplitTarget?
+    get() = when (this) {
+        is TGModernRoute.Chat -> TGSplitTarget(chat)
+        is TGModernRoute.Topic -> TGSplitTarget(chat, topic = topic)
+        is TGModernRoute.Comments -> TGSplitTarget(chat, post = post)
+        else -> null
     }
 
 internal val TGModernRoute.beside: Boolean
     get() = when (this) {
         is TGModernRoute.Chat, is TGModernRoute.Topic, is TGModernRoute.Comments, is TGModernRoute.Profile,
-        is TGModernRoute.Shared, is TGModernRoute.Members, TGModernRoute.News -> true
+        is TGModernRoute.Shared, is TGModernRoute.Members -> true
         TGModernRoute.Archive, TGModernRoute.Contacts, is TGModernRoute.Settings, TGModernRoute.Devices,
-        TGModernRoute.Stories, TGModernRoute.Calls -> false
+        TGModernRoute.Stories, TGModernRoute.Calls, TGModernRoute.News -> false
     }
 
 /** How much the text grows («Font size» of the system). The web's px grow with the browser's zoom, which
@@ -92,6 +134,26 @@ internal fun tgSideWidth(saved: Double, viewport: Int, total: Float, grip: Float
     else -> minOf(maxOf(300f * text, viewport * 0.34f), 430f * text, total - grip)
 }
 
+/** Row uses absolute offsets. Keep both composition slots, scroll state and
+ * the ambient text direction in place; only move the measured panels. */
+internal fun tgPanelPositions(total: Int, sizes: IntArray, fromRight: Boolean, out: IntArray) {
+    var cursor = if (fromRight) total else 0
+    sizes.forEachIndexed { index, size ->
+        if (fromRight) cursor -= size
+        out[index] = cursor
+        if (!fromRight) cursor += size
+    }
+}
+
+internal fun tgPanelDelta(delta: Float, rtl: Boolean, swap: Boolean): Float =
+    if (rtl xor swap) -delta else delta
+
+private object TGSwappedPanels : Arrangement.Horizontal {
+    override fun Density.arrange(totalSize: Int, sizes: IntArray, layoutDirection: LayoutDirection, outPositions: IntArray) {
+        tgPanelPositions(totalSize, sizes, layoutDirection == LayoutDirection.Ltr, outPositions)
+    }
+}
+
 /** The list's side, the divider and the conversation's side (`#app.wide`). */
 @Composable
 internal fun TGWideSplit(
@@ -108,21 +170,25 @@ internal fun TGWideSplit(
     val haptics = LocalHapticFeedback.current
     // The web's 7 px bar in Clásico; a hairline with room for a finger in Moderno.
     val grip = if (modern) 16f else 7f
-    var dragging by remember { mutableStateOf<Float?>(null) }
+    val swap = theme.presentation.swapPanels
+    val owner = store.state.value.account
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val total = maxWidth.value
+        var dragging by remember(total, rtl, swap, owner) { mutableStateOf<Float?>(null) }
+        var anchor by remember(total, rtl, swap, owner) { mutableStateOf<Int?>(null) }
         val base = tgSideWidth(windows.sideWidth, viewport, total, grip, tgTextScale())
         val width = dragging ?: base
         val shown by animateFloatAsState(width, if (dragging != null) snap() else theme.spring(), label = "side")
         val current by rememberUpdatedState(width)
         val label = store.t("Reset panel sizes")
+        val swapLabel = store.t("Swap panels")
         // 5.1: the hidden list was disposed (`if (shown >= 1f)`), so showing it again rebuilt every screen
         // of its side and lost their scroll. It stays composed now, laid out at its last open width and
         // clipped to nothing, out of reach of touch and accessibility.
         val open = remember { floatArrayOf(maxOf(base, 300f)) }
         if (shown >= 1f) open[0] = shown
         val hidden = shown < 1f
-        Row(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = if (swap) TGSwappedPanels else Arrangement.Start) {
             Box(
                 Modifier
                     .clipToBounds()
@@ -143,7 +209,7 @@ internal fun TGWideSplit(
                     // With the list hidden the divider is at the window's edge: the system's back gesture
                     // does not take it there.
                     .systemGestureExclusion()
-                    .pointerInput(total, rtl) {
+                    .pointerInput(total, rtl, swap, owner) {
                         var start = 0f
                         val tracker = VelocityTracker()
                         detectHorizontalDragGestures(
@@ -152,7 +218,7 @@ internal fun TGWideSplit(
                                 val final = dragging ?: return@detectHorizontalDragGestures
                                 // 5.1: only the distance decided; a quick flick towards the edge left the list
                                 // half open. A fast flick now hides it (or opens a hidden one at its default width).
-                                val speed = with(density) { tracker.calculateVelocity().x.toDp().value }.let { if (rtl) -it else it }
+                                val speed = with(density) { tgPanelDelta(tracker.calculateVelocity().x, rtl, swap).toDp().value }
                                 // 1 = the list is hidden; a width close to the window hides the chat instead.
                                 store.windows.saveSide(when {
                                     final < 80f && speed > 1000f -> 0.0
@@ -166,16 +232,27 @@ internal fun TGWideSplit(
                         ) { change, amount ->
                             change.consume()
                             tracker.addPointerInputChange(change)
-                            start += with(density) { (if (rtl) -amount else amount).toDp().value }
+                            start += with(density) { tgPanelDelta(amount, rtl, swap).toDp().value }
                             val next = start.coerceIn(0f, total - grip)
                             dragging = if (next < 80f) 0f else next
                         }
                     }
-                    .pointerInput(Unit) { detectTapGestures(onDoubleTap = { store.windows.saveSide(0.0) }) }
+                    .pointerInput(total, rtl, swap, owner) {
+                        detectTapGestures(
+                            onDoubleTap = { store.windows.saveSide(0.0) },
+                            onLongPress = {
+                                if (dragging == null) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    anchor = it.y.roundToInt().coerceIn(0, size.height)
+                                }
+                            },
+                        )
+                    }
                     .semantics {
                         contentDescription = label
                         role = Role.Button
                         onClick(label) { store.windows.saveSide(0.0); true }
+                        onLongClick(swapLabel) { anchor = 0; true }
                         progressBarRangeInfo = ProgressBarRangeInfo(width, 0f..(total - grip).coerceAtLeast(1f))
                         setProgress { target ->
                             val next = target.coerceIn(0f, total - grip)
@@ -185,6 +262,19 @@ internal fun TGWideSplit(
                     },
                 contentAlignment = Alignment.Center,
             ) {
+                anchor?.let { y ->
+                    Box(Modifier.align(Alignment.TopCenter).offset { IntOffset(0, y) }) {
+                        TGPlainDropdown(true, { anchor = null }) {
+                            item(label) { store.windows.saveSide(0.0) }
+                            item(swapLabel, checked = swap) {
+                                if (owner != null && store.state.value.let { it.account == owner && !it.locked }) {
+                                    val settings = store.tabModel("settings") { TGSettings(store) }
+                                    store.launch { if (settings.current()) settings.set("p:swap_panels", !swap) }
+                                }
+                            }
+                        }
+                    }
+                }
                 val active = dragging != null
                 if (modern) {
                     Box(Modifier.width(if (active) 2.dp else 1.dp).fillMaxHeight().background(theme.separator))
@@ -204,7 +294,7 @@ internal fun TGWideSplit(
 internal fun TGWidePlaceholder(store: TGStore, modern: Boolean) {
     val theme = LocalTGTheme.current
     Column(
-        Modifier.fillMaxSize().background(theme.background).padding(32.dp),
+        Modifier.fillMaxSize().tgBackground(theme).padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

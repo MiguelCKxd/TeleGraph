@@ -11,6 +11,8 @@ public struct TGNewsPost: Hashable, Sendable {
     let peer: Int64
     let id: Int64
     let channel: String
+    let color: Int?
+    let peerStyle: TGPeerStyle
     let text: String
     /// "photo", a MIME type, "attachment" or "" (nothing attached).
     let media: String
@@ -35,6 +37,8 @@ public struct TGNewsPost: Hashable, Sendable {
         self.peer = peer
         self.id = id
         channel = value["channel"]?.string ?? ""
+        color = value["color"]?.double.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }
+        peerStyle = TGPeerStyle(value["peer_style"])
         text = value["text"]?.string ?? ""
         media = value["media"]?.string ?? ""
         protected = value["protected"]?.bool ?? (value["can_share"]?.bool != true)
@@ -294,21 +298,25 @@ final class TGNews: ObservableObject {
     /// News' requests until then.
     /// 5.1: the background start runs once per account and session. The tab bar that asks for it is rebuilt on
     /// every return to a tab, and each time it fetched News's settings again.
-    private static var warmed: Set<String> = []
+    private var warmed = false
+    private var starting: Int?
+    private var activeRevision: Int?
 
     static func warm(_ store: TGStore) async {
-        guard let account = store.account, !store.locked, store.stage == .ready,
-              warmed.insert(account).inserted else { return }
-        await feed(store).start()
+        guard store.account != nil, !store.locked, store.stage == .ready else { return }
+        let model = feed(store)
+        guard !model.warmed else { return }
+        await model.start()
     }
 
     /// 4.1: the posts the core kept from this section's last first page go on screen at once; Telegram's first
     /// answer replaces them.
-    private func seed(_ key: String) async {
-        guard let account, current(), (pages[key] ?? TGNewsPage()).items.isEmpty,
-              let value = try? await api.newsKept(account: .string(account), section: .string(key)), current() else { return }
+    private func seed(_ key: String, request: Int) async {
+        guard let account, current(), asking[key] == request, !Task.isCancelled,
+              let value = try? await api.newsKept(account: .string(account), section: .string(key)),
+              current(), asking[key] == request, !Task.isCancelled else { return }
         var page = pages[key] ?? TGNewsPage()
-        guard page.items.isEmpty, page.first else { return }
+        guard page.items.isEmpty, page.first, page.loading else { return }
         for post in value["rows"]?.array?.compactMap(TGNewsPost.init) ?? [] where !page.seen.contains(post.key) {
             page.seen.insert(post.key)
             page.items.append(.post(post))
@@ -360,19 +368,29 @@ final class TGNews: ObservableObject {
     /// arrive, instead of after them. A section or language the settings change is asked for again at the end:
     /// the answers for the old one are dropped by `invalidate`.
     func start() async {
+        guard current(), account != nil, store.stage == .ready else { return }
+        let revision = store.revision
+        warmed = true
+        // The tab, its warm-up and a reconnection can arrive in the same frame.
+        guard starting != revision else { return await appear() }
+        starting = revision
+        defer { if starting == revision { starting = nil } }
         async let first: Void = appear()
         await settings()
+        // Settings can select another section. Start it now even if the old
+        // request is still in flight; never repeat a failed first request here.
+        if current(), revision == store.revision, !page.tried { await appear() }
         await first
-        await appear()
     }
 
     func settings(details: Bool = false) async {
         guard let account, current(), details || !saving else { return }
         let token = settingsSerial
+        let revision = store.revision
         let selection = selectionSerial
         do {
             let value = try await api.newsSettings(account: .string(account), details: .bool(details))
-            guard current(), !Task.isCancelled else { return }
+            guard current(), revision == store.revision, !Task.isCancelled else { return }
             guard token == settingsSerial, !saving else {
                 // A concurrent settings change supersedes the preferences, not the lists of choices.
                 if details {
@@ -495,13 +513,18 @@ final class TGNews: ObservableObject {
     }
 
     private func show() async {
+        guard current(), store.stage == .ready else { return }
+        if activeRevision != store.revision {
+            // An old request still pending over a lock or account transition
+            // must not suppress the new visit or overwrite its result.
+            invalidate(Array(asking.keys))
+            activeRevision = store.revision
+        }
         let key = section
         if let stored = pages[pageKey(key)], stored.failedFirst || stored.stale {
             return await refreshNow()
         }
         guard !page.tried else { return }
-        if query.isEmpty { await seed(key) }
-        guard current(), section == key, !page.tried else { return }
         await load(key)
     }
 
@@ -556,6 +579,7 @@ final class TGNews: ObservableObject {
         guard again || !page.loading, page.more else { return }
         serial += 1
         let asked = serial
+        let revision = store.revision
         asking[key] = asked
         page.tried = true
         page.loading = true
@@ -563,20 +587,29 @@ final class TGNews: ObservableObject {
         page.detail = nil
         page.action = nil
         pages[key] = page
+        // The cache request shares the snapshot queue. Mark loading immediately
+        // and start the independent feed request without waiting behind avatars,
+        // settings or a slow local read. A late cache hit never replaces live data.
+        let cached: Task<Void, Never>? = page.first && page.items.isEmpty && !again && !refresh && key != "search"
+            ? Task { @MainActor in await self.seed(key, request: asked) } : nil
         defer {
-            // A locked/suspended account may return to this model later. Let its page be retried.
-            if asking[key] == asked, pages[key]?.loading == true {
-                pages[key]?.loading = false
-                pages[key]?.tried = false
-                // 5.0.1: not «Cargando...» with nothing loading and no button.
-                pages[key]?.status = ""
+            cached?.cancel()
+            if asking[key] == asked {
+                asking[key] = nil
+                if var pending = pages[key], pending.loading {
+                    pending.loading = false
+                    pending.tried = false
+                    pending.status = t("No se pudieron cargar las noticias.")
+                    pending.action = "Reintentar"
+                    pages[key] = pending
+                }
             }
         }
         do {
             let value = try await api.newsPage(account: .string(account), section: .string(source), cursor: page.cursor,
                                                limit: .number(20), first: .bool(page.first), refresh: .bool(refresh),
                                                query: .string(key == "search" ? query : ""))
-            guard current(), asking[key] == asked, var page = pages[key] else { return }
+            guard current(), revision == store.revision, asking[key] == asked, var page = pages[key] else { return }
             page.loading = false
             guard value["status"]?.string == "ok" else {
                 page.more = false
@@ -622,12 +655,13 @@ final class TGNews: ObservableObject {
             page.action = page.more ? "Cargar más" : nil
             pages[key] = page
         } catch {
-            guard current(), asking[key] == asked else { return }
-            if error is CancellationError || Task.isCancelled { return }
+            // The local transport can cancel a read independently from the
+            // owning Swift task. Only a genuinely cancelled owner should stop.
+            guard current(), revision == store.revision, asking[key] == asked, !Task.isCancelled else { return }
             if !again {
                 // Cancelled meanwhile (the screen closed or opened again): no retry; the defer lets it ask again.
                 do { try await Task.sleep(nanoseconds: 1_200_000_000) } catch { return }
-                guard current(), asking[key] == asked, !Task.isCancelled else { return }
+                guard current(), revision == store.revision, asking[key] == asked, !Task.isCancelled else { return }
                 return await load(source, again: true, refresh: refresh)
             }
             guard var page = pages[key] else { return }
@@ -759,6 +793,8 @@ final class TGNews: ObservableObject {
         if let known = store.chats.chat(post.peer) { return known }
         var chat = TGChat(id: post.peer, name: post.channel.isEmpty ? t("Channel") : post.channel)
         chat.kind = "channel"
+        chat.color = post.color
+        chat.peerStyle = post.peerStyle
         return chat
     }
 

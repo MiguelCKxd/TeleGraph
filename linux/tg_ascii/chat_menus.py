@@ -8,6 +8,7 @@ Chat tools that act on the open chat (search, shared media, calls, …) can be
 started from the list for another chat: that chat is opened first, then the
 tool runs once it is the active one.
 """
+from .action_menus import action_text
 from .i18n import tr
 
 OPEN_TIMEOUT_MS = 4000
@@ -44,56 +45,56 @@ def in_chat_entries(app, peer, *, include_pin=True):
     caps = chat_capabilities(app, peer)
     active = peer == app.active
     wrap = lambda callback: (lambda: run_in_chat(app, peer, callback))
-    entries = [(tr('Informacion'), wrap(app.contact_info)), (tr('Search in chat'), wrap(app.search_chat)),
-               (tr('Shared media'), wrap(app.shared_media))]
+    entries = [(action_text('info'), wrap(app.contact_info)), (action_text('search'), wrap(app.search_chat)),
+               (action_text('shared'), wrap(app.shared_media))]
     if caps.kind != 'secret':
-        entries.append((tr('Pinned messages'), wrap(app.pinned_dialog)))
+        entries.append((action_text('pinned'), wrap(app.pinned_dialog)))
     if include_pin:
-        entries.append((tr('Fijar / Desfijar'), wrap(app.toggle_pin)))
+        entries.append((action_text('pin'), wrap(app.toggle_pin)))
     if caps.kind == 'secret':
         entries.extend([
-            (tr('Clave de cifrado y autodestrucción'), wrap(lambda: app.secret_chat_dialog(peer))),
-            (tr('Rotar clave ahora (PFS)'), wrap(lambda: app.rekey_secret_chat_action(peer))),
-            (tr('Cerrar chat secreto'), wrap(lambda: app.close_secret_chat_action(peer))),
+            (action_text('secret_key'), wrap(lambda: app.secret_chat_dialog(peer))),
+            (action_text('rekey'), wrap(lambda: app.rekey_secret_chat_action(peer))),
+            (action_text('close_secret'), wrap(lambda: app.close_secret_chat_action(peer))),
         ])
     elif caps.kind == 'user':
-        entries.append((tr('Iniciar chat secreto'), lambda: app.start_secret_chat(peer)))
+        entries.append((action_text('start_secret'), lambda: app.start_secret_chat(peer)))
     if caps.allows('schedule'):
-        entries.append((tr('Reminders' if caps.kind == 'self' else 'Scheduled messages'), wrap(app.scheduled_messages)))
+        entries.append((action_text('scheduled', tr('Reminders' if caps.kind == 'self' else 'Scheduled messages')), wrap(app.scheduled_messages)))
     for label, video in (('Call', False), ('Video call', True)):
         if call_allowed(app, peer, video=video):
-            entries.append((tr(label), wrap(lambda v=video: app.start_call(video=v))))
+            entries.append((action_text('video' if video else 'call'), wrap(lambda v=video: app.start_call(video=v))))
     if call_allowed(app, peer):
-        entries.append((tr('Conference call'), wrap(lambda: app.start_group_call(conference=True))))
+        entries.append((action_text('conference'), wrap(lambda: app.start_group_call(conference=True))))
     elif not app.demo:
         full = getattr(app.service.backend, '_capability_full', {}).get(peer)
         if feature_enabled(app, 'calls') and getattr(full, 'call', None) is not None:
-            entries.append((tr('Group call'), wrap(app.channel_call_settings)))
+            entries.append((action_text('group_call'), wrap(app.channel_call_settings)))
         elif feature_enabled(app, 'calls') and caps.kind in ('group', 'channel'):
             entity = getattr(app.service.backend, '_capability_entities', {}).get(peer)
             if getattr(entity, 'creator', False) or getattr(getattr(entity, 'admin_rights', None), 'manage_call', False):
-                entries.append((tr('Group call'), wrap(lambda: app.start_group_call(create=True))))
+                entries.append((action_text('group_call'), wrap(lambda: app.start_group_call(create=True))))
     if not app.demo and caps.kind in ('group', 'channel') and feature_enabled(app, 'calls'):
-        entries.append((tr('Calls and video'), wrap(app.channel_call_settings)))
+        entries.append((action_text('calls'), wrap(app.channel_call_settings)))
     if caps.allows('wallpaper'):
-        entries.append((tr('Chat background'), wrap(app.choose_wallpaper)))
+        entries.append((action_text('wallpaper'), wrap(app.choose_wallpaper)))
     # 3.3: the owner can turn a group's topics on or off.
     from .desktop_forums import topics_toggle_entry
     toggle = topics_toggle_entry(app, peer) if caps.kind == 'group' else None
     if toggle:
-        entries.append(toggle)
+        entries.append((action_text('topics', toggle[0]), *toggle[1:]))
     if active:
         # Bot shortcuts depend on the open chat's header state.
         for label, callback in [('Bot commands', app.commands_menu), ('Open Mini App', app.open_bot_app)]:
             if not getattr(app.bot_buttons.get(label), 'flow_hidden', True):
-                entries.append((tr(label), callback))
+                entries.append((action_text('bot' if label == 'Bot commands' else 'mini_app'), callback))
     if app.preferences.values['local_pins']:
-        entries.append((tr('Pin locally / Unpin locally'), wrap(app.toggle_local_pin)))
+        entries.append((action_text('local_pin'), wrap(app.toggle_local_pin)))
     # 3.5: export the whole chat, as Telegram Desktop does. It does not need the chat open.
     from .desktop_export import menu_entry
     export = menu_entry(app, peer)
     if export:
-        entries.append(export)
+        entries.append((action_text('export', export[0]), *export[1:]))
     return entries
 
 
@@ -129,10 +130,10 @@ def list_entries(app, peer, chat, *, include_pin=True):
 
     folder = app.selected_folder()
     pinned = any(utils.get_peer_id(p) == peer for p in folder.pinned_peers) if folder else chat.pinned
-    entries = [(tr('Unmute' if chat.muted else 'Mute'),
+    entries = [(action_text('mute', tr('Unmute' if chat.muted else 'Mute')),
                 lambda: perform(lambda: backend.mute_chat(peer, False)) if chat.muted else app.mute_menu(peer))]
     if include_pin:
-        entries.append((tr('Fijar / Desfijar'), lambda: perform(lambda: backend.pin_in_folder(folder, peer, not pinned)
+        entries.append((action_text('pin'), lambda: perform(lambda: backend.pin_in_folder(folder, peer, not pinned)
                                                                 if folder else backend.pin(peer, not chat.pinned))))
     local = app.preferences.values['local_pins'] and peer in app.local_pin_ids()
     if local or (pinned and not folder):
@@ -151,15 +152,15 @@ def list_entries(app, peer, chat, *, include_pin=True):
             else:
                 perform(lambda: backend.move_pinned(peer, direction, chat.archived))
         if local or not is_secret_peer(peer):
-            entries.extend([(tr('Move up'), lambda: move(-1)), (tr('Move down'), lambda: move(1))])
-    entries += [(tr('Unarchive' if chat.archived else 'Archive'), lambda: perform(lambda: backend.archive_chat(peer, not chat.archived))),
-                (tr('Add to folder'), folders)]
+            entries.extend([(action_text('move_up'), lambda: move(-1)), (action_text('move_down'), lambda: move(1))])
+    entries += [(action_text('archive', tr('Unarchive' if chat.archived else 'Archive')), lambda: perform(lambda: backend.archive_chat(peer, not chat.archived))),
+                (action_text('folder'), folders)]
     if caps.can_join or caps.can_leave:
-        entries.append((tr('Unirse' if caps.can_join else 'Salir del grupo o canal'),
+        entries.append((action_text('membership', tr('Unirse' if caps.can_join else 'Salir del grupo o canal')),
                         lambda: app.membership_action(peer, leave=caps.can_leave)))
     if caps.allows('clear_history'):
-        entries.append((tr('Clear history'), lambda: app.chat_history_action(peer, True)))
-    entries.append((tr('Delete chat'), lambda: app.chat_history_action(peer, False)))
+        entries.append((action_text('clear'), lambda: app.chat_history_action(peer, True)))
+    entries.append((action_text('delete_chat'), lambda: app.chat_history_action(peer, False)))
     return entries
 
 

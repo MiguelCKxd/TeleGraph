@@ -68,6 +68,10 @@ def draw_line(canvas, app, text, entities, x, y, width, text_font, color, tags=(
                 else: bind_text(canvas,item,'<Button-1>',lambda e:callback())
             x += text_font.measure(clipped)
             if truncated: break
+    alignment = getattr(canvas, 'alignment', None)
+    if tags == ('rich-line',) and alignment in ('center', 'right') and items:
+        free = max(0, right - x)
+        canvas.move('rich-line', free if alignment == 'right' else free // 2, 0)
     return items
 
 
@@ -86,4 +90,4 @@ class RichPreview(tk.Canvas):
     def render(self):
         self.generation+=1;self.delete('all');self.photos=[]
         if getattr(self,'accent',None):self.create_rectangle(0,0,3,self.winfo_height(),fill=self.accent,outline='')
-        draw_line(self,self.app,self.text,self.entities,4,3,max(20,self.winfo_width()-8),self.text_font,self.colors['text'],prefix=self.prefix)
+        draw_line(self,self.app,self.text,self.entities,4,3,max(20,self.winfo_width()-8),self.text_font,self.colors['text'],prefix=self.prefix,tags=('rich-line',))

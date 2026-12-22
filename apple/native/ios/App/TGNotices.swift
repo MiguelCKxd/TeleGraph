@@ -174,7 +174,7 @@ struct TGNoticeBanner: View {
             Group {
                 if notices.editing {
                     VStack(alignment: .leading, spacing: theme.emLength(0.5)) {
-                        Text(notice.title).font(theme.ems(1, bold: true)).foregroundStyle(theme.strong).tgReadableLines()
+                        Text(notice.title).font(theme.ems(1, bold: true)).foregroundStyle(theme.accentFill(theme.strong)).tgReadableLines()
                         TextField("", text: $notices.text, prompt: TGPrompt(store.t("Reply"), theme), axis: .vertical)
                             .lineLimit(2...4)
                             .focused($focused)
@@ -200,11 +200,11 @@ struct TGNoticeBanner: View {
                             HStack(spacing: theme.emLength(0.65)) {
                                 if let sender = notices.avatar { TGChatAvatar(store: store, chat: sender, size: theme.emLength(2.4)) }
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(notice.title).font(theme.ems(1, bold: true)).foregroundStyle(theme.strong)
+                                    Text(notice.title).font(theme.ems(1, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
                                     if !notice.conversation.isEmpty {
                                         Text(notice.conversation).font(theme.ems(0.85)).foregroundStyle(theme.muted)
                                     }
-                                    TGInlineLabel(store: store, text: notice.body, emoji: notice.emoji, account: notice.account).font(theme.ems(1)).foregroundStyle(theme.text)
+                                    TGInlineLabel(store: store, text: notice.body, emoji: notice.emoji, account: notice.account).font(theme.ems(1)).foregroundStyle(theme.textStyle)
                                 }
                                 .tgReadableLines()
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -250,7 +250,7 @@ struct TGModernNoticeBanner: View {
             Group {
                 if notices.editing {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(notice.title).font(theme.font(.headline)).foregroundStyle(theme.text).tgReadableLines()
+                        Text(notice.title).font(theme.font(.headline)).foregroundStyle(theme.textStyle).tgReadableLines()
                         TextField(store.t("Reply"), text: $notices.text, axis: .vertical)
                             .lineLimit(2...4)
                             .focused($focused)
@@ -280,15 +280,15 @@ struct TGModernNoticeBanner: View {
                                 if let sender = notices.avatar {
                                     TGModernChatAvatar(store: store, chat: sender, size: 40)
                                 } else {
-                                    Image(systemName: "bubble.left.fill").font(.system(size: 20)).foregroundStyle(theme.strong)
+                                    Image(systemName: "bubble.left.fill").font(.system(size: 20)).foregroundStyle(theme.accentFill(theme.strong))
                                         .frame(width: 40, height: 40)
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(notice.title).font(theme.font(.headline)).foregroundStyle(theme.text).tgReadableLines()
+                                    Text(notice.title).font(theme.font(.headline)).foregroundStyle(theme.textStyle).tgReadableLines()
                                     if !notice.conversation.isEmpty {
                                         Text(notice.conversation).font(theme.font(.caption)).foregroundStyle(theme.muted).tgReadableLines()
                                     }
-                                    TGInlineLabel(store: store, text: notice.body, emoji: notice.emoji, account: notice.account).font(theme.font(.subheadline)).foregroundStyle(theme.text).tgReadableLines(2)
+                                    TGInlineLabel(store: store, text: notice.body, emoji: notice.emoji, account: notice.account).font(theme.font(.subheadline)).foregroundStyle(theme.textStyle).tgReadableLines(2)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -305,7 +305,7 @@ struct TGModernNoticeBanner: View {
                                     .background(theme.fill(theme.panel), in: Circle())
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(theme.strong)
+                            .foregroundStyle(theme.accentFill(theme.strong))
                             .accessibilityLabel(store.t("Reply"))
                         }
                     }
@@ -342,8 +342,8 @@ struct TGNoticeSwipe {
     let theme: TGTheme
 
     var gesture: some Gesture {
-        DragGesture(minimumDistance: 12).onEnded { drag in
-            if !notices.editing, drag.translation.height < -20 { withAnimation(theme.spring) { notices.dismiss() } }
+        DragGesture(minimumDistance: theme.presentation.gestures.drag(12)).onEnded { drag in
+            if !notices.editing, drag.translation.height < -theme.presentation.gestures.swipe(20) { withAnimation(theme.spring) { notices.dismiss() } }
         }
     }
 

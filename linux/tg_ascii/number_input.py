@@ -66,10 +66,15 @@ class NumberField(ttk.Spinbox):
 
     def destroy(self):
         try:
-            self.variable.trace_remove('write', self._trace)
+            # The image editor can release its variables just before destroying the window.
+            if self.variable._tk is not None:
+                self.variable.trace_remove('write', self._trace)
         except (tk.TclError, ValueError):
             pass
         super().destroy()
+        # This StringVar is owned by the spinbox. Drop it on Tk's thread, before
+        # a later worker collection of a row/command cycle can invoke its finalizer.
+        self.text = None
 
 
 def slider(parent, variable, low, high, command=None, *, typed_low=None, typed_high=None,

@@ -67,7 +67,10 @@ extension TGSettings {
                                                                    ("menu_radius", "Menu corners")].map { key, label in
             .number(key: "s:" + key, label: t(label), value: values[key]?.int.map { Int($0) } ?? 0, min: 0, max: most, nonzeroMin: 0)
         })
-        return [designs, TGSettingSection(title: t("Opciones de los diseños Clásico y Moderno"), rows: options), main, corners,
+        let menus = TGSettingSection(title: t("Action menus"), rows: TGMenuSurface.allCases.map { surface in
+            .link(key: "a:" + surface.rawValue, label: surface.title(store), value: "")
+        })
+        return [designs, TGSettingSection(title: t("Opciones de los diseños Clásico y Moderno"), rows: options), main, menus, corners,
                 TGSettingSection(title: t("Backgrounds"), rows: backgrounds())]
             + effectSections()
             + [TGSettingSection(title: "", rows: [.button(key: "a:reset:customization", label: t("Restablecer ajustes de personalización"))])]
@@ -125,8 +128,11 @@ extension TGSettings {
     }
 
     func logoSections() -> [TGSettingSection] {
+        let icons = TGSettingSection(title: "", rows: [
+            .link(key: "a:home_icons", label: t("Custom app icon"), value: "")
+        ])
         guard let logos else {
-            return [TGSettingSection(title: "", rows: [logosFailed
+            return [icons, TGSettingSection(title: "", rows: [logosFailed
                 ? .button(key: "a:logo_retry", label: t("Reintentar"))
                 : .note(key: "o:loading", text: t("Cargando..."))])]
         }
@@ -150,7 +156,7 @@ extension TGSettings {
             .button(key: "a:logo_image", label: t("Image")),
         ]
         if !lookText("brand_photo").isEmpty { rows.append(.button(key: "a:logo_remove", label: t("Remove"), danger: true)) }
-        return [TGSettingSection(title: "", rows: rows)]
+        return [icons, TGSettingSection(title: "", rows: rows)]
     }
 
     /// The catalogue, once.
@@ -221,6 +227,7 @@ extension TGSettings {
                 logoDraft = nil
                 TGHaptics.success()
             }
+        case "a:home_icons": show(.homeIcons)
         case "a:logo_image": pick("logo")
         case "a:logo_remove": await saveLook(.object(["brand_photo": .string("")]))
         default: return false

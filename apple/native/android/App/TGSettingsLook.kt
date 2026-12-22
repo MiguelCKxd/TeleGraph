@@ -83,7 +83,10 @@ internal fun TGSettings.customizationSections(): List<TGSettingSection> {
         "menu_radius" to "Menu corners").map { (key, label) ->
         TGSettingRow.Number("s:$key", t(label), (value(key) as? kotlin.Number)?.toInt() ?: 0, 0, most, nonzeroMin = 0)
     })
-    return listOf(designs, TGSettingSection(t("Opciones de los diseños Clásico y Moderno"), options), main, corners,
+    return listOf(designs, TGSettingSection(t("Opciones de los diseños Clásico y Moderno"), options), main,
+        TGSettingSection(t("Action menus"), TGActionMenu.entries.map { menu ->
+            TGSettingRow.Button("a:" + menu.field, t(menu.title))
+        }), corners,
         TGSettingSection(t("Backgrounds"), backgrounds())) + effectSections() +
         TGSettingSection("", listOf(TGSettingRow.Button("a:reset:customization", t("Restablecer ajustes de personalización"))))
 }
@@ -135,7 +138,9 @@ private val TGSettings.savedLogo: Map<String, String>
 
 internal fun TGSettings.logoSections(): List<TGSettingSection> {
     val now = state.value
-    val logos = now.logos ?: return listOf(TGSettingSection("", listOf(
+    // Local Home icons stay accessible even when the network catalogue is unavailable.
+    val personal = TGSettingSection("", listOf(TGSettingRow.Link("a:home_icons", t("Custom app icon"), "")))
+    val logos = now.logos ?: return listOf(personal, TGSettingSection("", listOf(
         if (now.logosFailed) TGSettingRow.Button("a:logo_retry", t("Reintentar")) else TGSettingRow.Note("o:loading", t("Cargando...")),
     )))
     val draft = now.logoDraft ?: savedLogo
@@ -156,7 +161,7 @@ internal fun TGSettings.logoSections(): List<TGSettingSection> {
         TGSettingRow.Button("a:logo_image", t("Image")),
     )
     if (photo) rows += TGSettingRow.Button("a:logo_remove", t("Remove"), danger = true)
-    return listOf(TGSettingSection("", rows))
+    return listOf(personal, TGSettingSection("", rows))
 }
 
 /** The catalogue, once. */

@@ -121,6 +121,11 @@ class RowPreview(tk.Text):
         self.mark_set('base', 'end-1c')
         self.mark_gravity('base', 'left')
         self.insert('end', detail.text)
+        from .desktop_alignment import explicit
+        from .rtl_ui import align_text
+        self._tg_alignment = explicit(overlay.app.preferences.values, 'align_list_preview')
+        if self._tg_alignment:
+            align_text(self)
         self.tag_configure('underline', underline=True)
         self.tag_configure('link', underline=True)
         self.tag_configure('strike', overstrike=True)
@@ -199,7 +204,12 @@ class ChatPeek:
 
     def build_menu(self, parent, command, enabled=False):
         frame = ttk.Frame(parent, padding=6)
-        ttk.Label(frame, text=self.title, style='Title.TLabel', wraplength=250).pack(anchor='w')
+        from .desktop_alignment import local_setting, physical_anchor
+        alignment = local_setting(parent, 'align_menu')
+        title = ttk.Label(frame, text=self.title, style='Title.TLabel', wraplength=250, justify=alignment or 'left')
+        title.pack(anchor=physical_anchor(title, alignment))
         for text in self.lines:
-            ttk.Label(frame, text=text[:106] + ('…' if len(text) > 106 else ''), wraplength=250).pack(anchor='w', pady=2)
+            label = ttk.Label(frame, text=text[:106] + ('…' if len(text) > 106 else ''), wraplength=250,
+                              justify=alignment or 'left')
+            label.pack(anchor=physical_anchor(label, alignment), pady=2)
         return frame

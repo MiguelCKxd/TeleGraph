@@ -348,7 +348,7 @@ fun TGChooserView(store: TGStore, state: TGState) {
     Column(Modifier.fillMaxSize().padding(horizontal = theme.emDp(1.5f)), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(theme.emDp(1f))) {
         if (!compact) TGLogo(store, Modifier.padding(top = 40.dp))
-        Text(store.t("Choose account"), style = theme.small(1.17f, theme.strong, bold = true))
+        Text(store.t("Choose account"), style = theme.small(1.17f, theme.title, bold = true, brush = theme.titleBrush))
         // `.accounts-list`: one bordered box, the accounts as rows over dashed lines.
         LazyColumn(
             Modifier
@@ -369,8 +369,8 @@ fun TGChooserView(store: TGStore, state: TGState) {
                 ) {
                     TGAccountAvatar(store, account)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(account.title, style = theme.style(TGTextStyle.BODY, color = theme.title).copy(fontWeight = theme.titleWeight))
-                        if (account.alias.isNotEmpty()) Text(account.label, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                        Text(account.title, style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush).copy(fontWeight = theme.titleWeight))
+                        if (account.alias.isNotEmpty()) Text(account.label, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                     }
                 }
             }

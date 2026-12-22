@@ -36,6 +36,19 @@ class WatchRequestContextTests(IsolatedAsyncioTestCase):
                          {'ok': True})
         self.core.api_move_pin.assert_awaited_once_with(42, 1, 'b')
 
+    async def test_watch_page_is_a_one_off_premium_translation(self):
+        backend = self.core.backend
+        backend.translate_messages = AsyncMock(return_value={7: NS(text='Hello'),8:NS(text='Bye')})
+        action = dict(op='translate', account='b', peer=42, ids=[7,8], chat=True, language='en')
+        self.assertEqual(await self.core.watch_request(action), {'7':'Hello','8':'Bye'})
+        backend.translate_messages.assert_awaited_once_with(42, [7,8], 'en', premium=True)
+        async def changed(*args, **kwargs):
+            self.core.accounts.current = 'c'
+            return {7:NS(text='Previous account')}
+        backend.translate_messages.side_effect = changed
+        with self.assertRaisesRegex(ValueError,'account changed'):
+            await self.core.watch_request(action)
+
     async def test_pending_translation_never_returns_old_account_text(self):
         async def changed(*args, **kwargs):
             self.core.accounts.current = 'c'

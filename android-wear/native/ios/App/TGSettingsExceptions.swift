@@ -269,7 +269,7 @@ struct TGPrivacyForm: View {
             .padding(.top, 8)
         ForEach(list) { person in
             HStack {
-                Text(person.name).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
+                Text(person.name).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, alignment: .leading)
                 if modern {
                     Button(t("Remove"), role: .destructive) { remove(person, allow: allow) }.foregroundStyle(theme.danger)
                 } else {
@@ -279,7 +279,7 @@ struct TGPrivacyForm: View {
             .font(modern ? theme.font(.body) : theme.ems(0.95))
         }
         if modern {
-            Button(t("Add exception")) { settings.pickPerson(rule, allow: allow) }.foregroundStyle(theme.controlStrong)
+            Button(t("Add exception")) { settings.pickPerson(rule, allow: allow) }.foregroundStyle(theme.controlStrongStyle)
         } else {
             TGButton(t("Add exception")) { settings.pickPerson(rule, allow: allow) }
         }

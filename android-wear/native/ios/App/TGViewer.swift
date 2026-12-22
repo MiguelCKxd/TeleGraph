@@ -338,14 +338,14 @@ struct TGViewer: View {
     /// Drag down (or up) to close: past a third of the way, or flicked, it goes; otherwise it springs back.
     private var dismissal: some Gesture {
         // In the screen's space: the pages move with the finger, so their own space would halve it.
-        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+        DragGesture(minimumDistance: theme.presentation.gestures.drag(14), coordinateSpace: .global)
             .onChanged { value in
                 guard abs(value.translation.height) > abs(value.translation.width) || drag != 0 else { return }
                 drag = value.translation.height
             }
             .onEnded { value in
                 guard drag != 0 else { return }
-                if abs(drag) > 140 || abs(value.predictedEndTranslation.height) > 420 {
+                if abs(drag) > theme.presentation.gestures.swipe(140) || abs(value.predictedEndTranslation.height) > theme.presentation.gestures.swipe(420) {
                     leave()
                 } else {
                     withAnimation(theme.reduceMotion ? nil : theme.spring) { drag = 0 }
@@ -743,8 +743,7 @@ struct TGViewerPhoto: View {
             .contentShape(Rectangle())
             .gesture(magnify(box.size))
             .highPriorityGesture(pan(box.size), including: scale > 1 ? .all : .subviews)
-            .onTapGesture(count: 2, coordinateSpace: .local) { point in zoom(at: point, in: box.size) }
-            .onTapGesture(perform: toggle)
+            .tgViewerTaps(theme.presentation.gestures, single: toggle) { point in zoom(at: point, in: box.size) }
         }
         // 5.1: a page that stops being the one shown goes back to fit. It kept its zoom while the viewer believed it
         // was not zoomed, so coming back to it a drag both moved the picture and pulled the viewer down to close.

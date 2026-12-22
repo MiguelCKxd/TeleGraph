@@ -250,7 +250,7 @@ private fun TGStickerCell(store: TGStore, doc: TGStickerDoc, side: Dp, use: () -
                 Text(doc.emoji, style = theme.style(TGTextStyle.BODY).copy(fontSize = font, lineHeight = font * 1.25f),
                     modifier = Modifier.padding(vertical = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (hold != null) Text("↑ " + store.t("View pack"), style = theme.small(0.9f, theme.controlStrong))
+            if (hold != null) Text("↑ " + store.t("View pack"), style = theme.small(0.9f, theme.controlStrong, brush = theme.controlStrongBrush))
         }
     }
     val id = doc.docId
@@ -658,7 +658,7 @@ private fun TGStickerGrid(
             Row(Modifier.weight(1f).clip(CircleShape).background(theme.text.copy(alpha = .09f)).padding(3.dp)) {
                 listOf("GIF", store.t("Stickers"), store.t("Emojis")).forEachIndexed { index, label ->
                     val on = tab == index
-                    Text(label, style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = theme.text), maxLines = 1,
+                    Text(label, style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = theme.text, brush = theme.textBrush), maxLines = 1,
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f).clip(CircleShape)
                             .background(if (on) theme.text.copy(alpha = .14f) else Color.Transparent)
@@ -816,7 +816,7 @@ internal fun TGPackSheet(
                 if (failed && info == null) TGButton(store.t("Reintentar"), { attempt++ })
                 TGStickerGrid(store, info?.documents.orEmpty(), side, 0.4f, use, null)
                 if (info != null) TGButton(label, save, primary = true, enabled = !installed && !saving)
-                notice?.let { Text(it, style = theme.small(0.85f, theme.text)) }
+                notice?.let { Text(it, style = theme.small(0.85f, theme.text, brush = theme.textBrush)) }
             }
             Box(Modifier.padding(top = theme.emDp(0.3f))) { TGSheetItem(store.t("Cancelar"), onClick = close) }
         }
@@ -826,11 +826,11 @@ internal fun TGPackSheet(
                 packHeader()
                 if (failed && info == null) {
                     TextButton({ attempt++ }, Modifier.fillMaxWidth()) {
-                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                 }
                 TGStickerGrid(store, info?.documents.orEmpty(), side, 0.5f, use, null)
-                notice?.let { Text(it, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.text)) }
+                notice?.let { Text(it, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.text, brush = theme.textBrush)) }
                 if (info != null) {
                     Text(label, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.background),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,

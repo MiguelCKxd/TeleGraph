@@ -318,7 +318,11 @@ class DesktopPlus(DesktopModern):
         from .animation import AnimationPlayer
         account,backend,widget=self.ui_account,self.service.backend,self.chat_list
         visible=visible_tree_rows(widget)
-        if not visible:return
+        # Reuse the existing account cache, retry backoff and network budget
+        # for the visible call rows, even when the Chats tab is not mapped.
+        calls = getattr(self, 'call_history_tab', None)
+        call_rows = calls.visible_avatars() if calls is not None and not visible else {}
+        if not visible and not call_rows:return
         px=self.chat_avatar_px()
         peer_colors = self.preferences.values.get('peer_colors', True)
         chats=getattr(self,'_chat_by_id',None)
@@ -326,12 +330,13 @@ class DesktopPlus(DesktopModern):
         if not hasattr(self,'animation_player'):self.animation_player=AnimationPlayer(self.root)
         player=self.animation_player
         enabled=animated_emoji_enabled(self.preferences.values)
-        for ident in visible:
-            chat=chats.get(int(ident))
+        for ident in visible or call_rows:
+            chat=chats.get(int(ident)) or call_rows.get(int(ident))
             if chat is None:continue
             key=(account,chat.id,'avatar')
             if key in self.avatar_images:
                 self.avatar_images.move_to_end(key)
+                if call_rows: continue
                 composite=self.avatar_images.get((account,chat.id,'status-composite'))
                 current_status=self._avatar_status.get((account,chat.id))
                 photo=composite if composite and current_status==(chat.emoji_status_id,id(self.avatar_images[key])) else self.avatar_images[key]
@@ -339,7 +344,7 @@ class DesktopPlus(DesktopModern):
                 self.decorate_chat_status(chat.id,chat)
                 continue
             if failed_recently(self,key):
-                self.decorate_chat_status(chat.id,chat)
+                if not call_rows:self.decorate_chat_status(chat.id,chat)
                 continue
             if key in self._avatar_pending or len(self._avatar_pending)>=network_slots(AVATAR_CONCURRENCY):continue
             self._avatar_pending.add(key);self.preview_pending.add(key)
@@ -374,7 +379,7 @@ class DesktopPlus(DesktopModern):
                 photo=self.load_photo(path,(px,px))
                 if not photo:return
                 self.remember_avatar(key,photo)
-                if str(peer) in visible_tree_rows(widget):
+                if not call_rows and str(peer) in visible_tree_rows(widget):
                     self.show_avatar(widget,peer,photo)
                     self.decorate_chat_status(peer,chat)
             def failed(_,key=key,completed=completed):
@@ -979,8 +984,19 @@ class DesktopPlus(DesktopModern):
                 from .recovery import record_failure
                 record_failure(self.service.root, 'read_resend', RuntimeError('stale unread count with the chat end on screen'))
         self._read_pending.add(key)
-        def done(_):
+        token = getattr(self, '_history_request_token', None)
+        stale = object()
+        def current():
+            return (account == self.ui_account and peer == self.active
+                    and backend is self.service.backend and not getattr(self, '_app_locked', False)
+                    and getattr(self, '_history_request_token', None) is token)
+        def done(result):
             self._read_pending.discard(key)
+            if result is stale or not current():
+                if account == self.ui_account and peer == self.active and not getattr(self, 'closed', False):
+                    from .read_visibility import schedule
+                    schedule(self, 120)
+                return
             self._read_ack[key] = message_id
             if account != self.ui_account: return
             for chat in self.chats:
@@ -998,8 +1014,10 @@ class DesktopPlus(DesktopModern):
         async def mark():
             # Bounded: a request hanging on a dead socket used to keep this chat
             # "pending" forever, so nothing in it was ever marked read again.
+            if not current():
+                return stale
             result = await asyncio.wait_for(backend.mark_read(peer, message_id), 20)
-            if clear_mark:
+            if clear_mark and current():
                 await asyncio.wait_for(backend.set_chat_unread(peer, False), 20)
             return result
         def failed(_):
@@ -1018,7 +1036,8 @@ class DesktopPlus(DesktopModern):
         focus = self.root.focus_displayof()
         return (self.root.winfo_viewable() and focus is not None and focus.winfo_toplevel() == self.root
                 and hasattr(self, 'notebook') and self.notebook.winfo_exists()
-                and self.notebook.select() == str(self.chat_page))
+                and (self._split.visible() if getattr(self, '_split', None)
+                     else self.notebook.select() == str(self.chat_page)))
 
     def account_change(self, event):
         account, kind, payload = event

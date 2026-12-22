@@ -1,4 +1,5 @@
 """Desktop bindings for contextual Telegram composition. No network on keystrokes."""
+from .action_menus import action_text
 import re
 import tkinter as tk
 from tkinter import ttk
@@ -272,19 +273,19 @@ def message_entries(view, message, caps):
     saved = scope(view)
     items = []
     def action(page, **args):
-        return title(page), lambda: show(view, page, saved[1], saved[2], initial=args, scoped=True) if current(view, saved) else None
+        return action_text(page, title(page)), lambda: show(view, page, saved[1], saved[2], initial=args, scoped=True) if current(view, saved) else None
     if not blocked(view, message) and caps.allows_message('forward', message):
         if caps.allows_message('reply', message) and message_text(message):
             selected = history_fragment(view, message)
-            items.append((caption('Quote selection', 'Citar selección') if selected else
-                          caption('Quote fragment…', 'Citar fragmento…'),
+            items.append((action_text('quote', caption('Quote selection', 'Citar selección') if selected else
+                          caption('Quote fragment…', 'Citar fragmento…')),
                           lambda: quote(view, message, selected=selected) if current(view, saved) else None))
         if gif(message):
             items.append(action('gif', message_id=message.id))
     if getattr(message, 'effect_id', ''):
         items.append(action('effects', message_id=message.id))
     if (bot := getattr(message, 'via_username', '')) and caps.allows('send_text'):
-        items.append(('@' + bot.lstrip('@'), lambda: compose(view, 'bot', username=bot) if current(view, saved) else None))
+        items.append((action_text('via', '@' + bot.lstrip('@')), lambda: compose(view, 'bot', username=bot) if current(view, saved) else None))
     if caps.kind == 'group' and (user := getattr(message, 'sender_id', 0)) and user > 0:
         items.append(action('tags', user_id=user))
     return items

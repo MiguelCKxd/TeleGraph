@@ -187,6 +187,39 @@ def layout_text_run(text,x,y,left,right,line,measure):
     return chunks,x,y
 
 
+def tail_positions(messages, headers):
+    """Return (first, last, side) per message. A sticker joins but has no tail."""
+    def breaks(row):
+        if getattr(row, 'service', False) or row.media_kind in ('video_note', 'expired'):
+            return True
+        document = getattr(row.media, 'document', None)
+        return any(getattr(a, 'round_message', False) for a in (getattr(document, 'attributes', None) or ()))
+
+    def joins(previous, current):
+        if (previous.outgoing != current.outgoing or previous.sender_id != current.sender_id
+                or (current.sender_id is None and previous.sender != current.sender)
+                or previous.forward_from != current.forward_from
+                or type(previous.reply_markup).__name__ == 'ReplyInlineMarkup'):
+            return False
+        if previous.date is None or current.date is None:
+            return False
+        try:
+            return abs((current.date - previous.date).total_seconds()) < 600
+        except (TypeError, AttributeError):
+            return False
+
+    separate = [breaks(row) for row in messages]
+    joined = [bool(i and not headers[i] and not separate[i] and not separate[i-1]
+                   and joins(messages[i-1], row)) for i, row in enumerate(messages)]
+    result = []
+    for i, row in enumerate(messages):
+        last = i + 1 == len(messages) or not joined[i+1]
+        tail = (last and not separate[i] and row.media_kind != 'sticker'
+                and type(row.reply_markup).__name__ != 'ReplyInlineMarkup')
+        result.append((not joined[i], last, (1 if row.outgoing else -1) if tail else 0))
+    return result
+
+
 def bubble_left(width,bubble_width,outgoing):
     return max(12,width-bubble_width-16) if outgoing else 16
 
@@ -301,9 +334,11 @@ class BubbleView(tk.Canvas):
         def finish():self.delete('swipe_hint');self._swipe_photo=None
         if start:self._swipe_motion=ReturnMotion(self,start,update,finish,event,lambda:self.generation==epoch)
 
-    def rounded(self,x,y,w,h,color,tag):
-        from .appearance import rounded_points
+    def rounded(self,x,y,w,h,color,tag,tail=0):
+        from .appearance import rounded_points, tail_outline
         radius=self.app.preferences.values.get('bubble_radius',0)
+        if tail:
+            return self.create_polygon(tail_outline(x,y,w,h,radius,tail),fill=color,outline='',tags=tag)
         if not radius:return self.create_rectangle(x,y,x+w,y+h,fill=color,outline='',tags=tag)
         return self.create_polygon(rounded_points(x,y,w,h,radius),fill=color,outline='',tags=tag)
     def interactive(self,item,callback):
@@ -403,6 +438,8 @@ class BubbleView(tk.Canvas):
         from .line_breaking import mode as line_mode, layout as break_layout
         break_mode=line_mode(self.app.preferences.values);break_language=self.app.preferences.values.get('language','en')
         values = self.app.preferences.values
+        from .desktop_alignment import Lines, explicit
+        alignment = explicit(values, 'align_message')
         line=body.metrics('linespace')+3+values.get('message_line_spacing',0)
         width=max(120,self.winfo_width())
         max_width=min(width-32,values.get('bubble_width_limit',570),max(80,int(width*values.get('bubble_width_percent',76)/100))) if use_bubbles else max(80,width-32)
@@ -412,6 +449,8 @@ class BubbleView(tk.Canvas):
                  adaptive,layer,incoming_color,use_original)
         if force or context!=getattr(self,'_render_context',None):
             for ident in list(self._nodes):self.discard_node(ident)
+            from .gradient_motion import reset_canvas
+            reset_canvas(self)
             self.delete('all');self.photos=[];self.generation+=1
             self._render_context=context
             self._incoming = None
@@ -426,10 +465,17 @@ class BubbleView(tk.Canvas):
         headers=day_headers(messages)
         chat=getattr(self.app,'_chat_by_id',{}).get(getattr(self.app,'active',None))
         authors=bool(use_bubbles and shows_authors(getattr(chat,'kind','')))
-        runs=positions(messages,headers) if authors else [(True,True)]*len(messages)
+        tails = use_bubbles and values.get('bubble_tails', False)
+        if tails:
+            runs = tail_positions(messages, headers)
+        elif authors:
+            runs = [(first, last, 0) for first, last in positions(messages, headers)]
+        else:
+            runs = [(True, True, 0)] * len(messages)
         gutter=AUTHOR_AVATAR+8 if authors else 0
         base_palette = c
         from .appearance import local_gradients, gradient_surface
+        from .color_gradients import moving, paint_colors
         paints = local_gradients(values) if use_bubbles else {}
         if adaptive:
             from .appearance import blend
@@ -441,8 +487,8 @@ class BubbleView(tk.Canvas):
                 # shapes and avoid allocating any per-row images.
                 incoming_color = blend(incoming_color, c['bg'], .1)
                 if gradient := paints.get('bubble_in'):
-                    paints['bubble_in'] = {**gradient, **{
-                        stop: blend(gradient[stop], c['bg'], .1) for stop in ('start', 'end')}}
+                    tinted = tuple(blend(stop, c['bg'], .1) for stop in paint_colors(gradient))
+                    paints['bubble_in'] = dict(gradient, start=tinted[0], end=tinted[-1], stops=tinted)
         bubble_palettes = {}
         for outgoing, key in ((True, 'bubble_out_color'), (False, 'bubble_in_color')):
             color = self.app.preferences.values.get(key) if use_bubbles else None
@@ -463,7 +509,7 @@ class BubbleView(tk.Canvas):
                 ink = '#000000' if sum(a*b for a, b in zip(linear, (.2126,.7152,.0722))) > .179 else '#ffffff'
                 bubble_palettes[outgoing] = dict(c, text=ink, muted=ink, strong=ink, selected=color, panel=color)
         from .desktop_saved import tag_titles
-        for m,day_header,(first,last) in zip(messages,headers,runs):
+        for m,day_header,(first,last,tail) in zip(messages,headers,runs):
             author_gutter=0 if m.outgoing else gutter
             c = base_palette
             content,translation_key,translation_label=presentation(self.app,m)
@@ -478,7 +524,7 @@ class BubbleView(tk.Canvas):
             labels = tag_titles(self.app, m)
             signature=(message_signature(m, self.app),message_signature(content, self.app),translation_key,translation_label,
                        message_signature(original, self.app),tuple(accent),tuple(quote_accent),selected,quote_controls,day_header,
-                       authors,first,last,labels)
+                       authors,first,last,labels,tail,alignment)
             node=self._nodes.get(m.id)
             if node is not None and node['signature']==signature:
                 delta=y-node['start']
@@ -490,6 +536,8 @@ class BubbleView(tk.Canvas):
             plain=content.raw_text if content.raw_text is not None else content.text
             large=large_emoji(content) if values.get('large_emoji', True) and not values.get('ascii_text') else None
             bare=bool(large or m.media_kind=='sticker' and not plain)
+            if bare:
+                tail = 0
             m_time = message_time(m, getattr(self.app, 'preferences', None) and self.app.preferences.values)
             measured=max([measure_body(part) for part in plain.splitlines()]+[measure_small(author(m)),measure_small(m_time+' ✓✓'),90])+28
             if use_bubbles and plain.strip():
@@ -525,7 +573,7 @@ class BubbleView(tk.Canvas):
                 accent = quote_accent = [c['text']]
             marker=('☑ ' if selected else '☐ ') if getattr(self.app,'selection_kind',None)=='messages' else ''
             name=self.app.text_display(author(m),True)
-            if first or m.outgoing or marker or getattr(m,'via_username','') or getattr(m,'effect_id',''):
+            if not authors or first or m.outgoing or marker or getattr(m,'via_username','') or getattr(m,'effect_id',''):
                 sender_item=canvas_text(self,x+14,y+10,text=marker+name,anchor='nw',font=small,width=max(30,bw-28),fill=accent[0],tags=(tag,'sender_profile'))
                 y=max(y+31,self.bbox(sender_item)[3]+10)
             else:
@@ -556,6 +604,7 @@ class BubbleView(tk.Canvas):
             if first_media:
                 y = _draw_media(self, m, x, y, bw, epoch, body, c, tag)
             px=x+14; left=px; right=x+bw-14
+            aligned = Lines(tag, right, alignment) if alignment in ('center', 'right') else None
             body_size=large[0] if large else line
             message_font=(family,-body_size) if large else body
             measure_large=(lambda part:sum(body_size if not glyph.isspace() else body_size//3
@@ -564,7 +613,8 @@ class BubbleView(tk.Canvas):
             for text,url,doc in rich_runs(content,feature_enabled(self.app,'links')):
                 if doc:
                     if px+body_size>right and px>left: px=left; y+=body_size
-                    item=self.create_text(px,y,text='◇',anchor='nw',fill=c['text'],font=body,tags=tag)
+                    item_tags = aligned.tags(y, px + body_size) if aligned else tag
+                    item=self.create_text(px,y,text='◇',anchor='nw',fill=c['text'],font=body,tags=item_tags)
                     play=effect_trigger(self.app,self,item,m,large[2],canvas=True) if large and large[2] else None
                     self.interactive(item,play or (lambda d=doc:self.app.show_document_pack(d)))
                     self.app.canvas_emoji(self,item,doc,epoch,body_size); px+=body_size; continue
@@ -580,7 +630,8 @@ class BubbleView(tk.Canvas):
                     if not m.protected: title += ' [' + tr('Copy') + ']'
                     header,px,y=layout_text_run(title,left,y,left,right,line,measure_small)
                     for tx,ty,part in header:
-                        item=canvas_text(self,tx,ty,text=part,anchor='nw',fill=c['muted'],font=small,tags=tag)
+                        item_tags = aligned.tags(ty, tx + measure_small(part)) if aligned else tag
+                        item=canvas_text(self,tx,ty,text=part,anchor='nw',fill=c['muted'],font=small,tags=item_tags)
                         if not m.protected: self.interactive(item,lambda row=m,part=text:code_copy(self.app,row,part))
                     px=left; y+=line
                 if mono:
@@ -591,7 +642,8 @@ class BubbleView(tk.Canvas):
                 elif large or break_mode=='auto':chunks,px,y=layout_text_run(text,px,y,left,right,body_size,measure_large)
                 else:chunks,px,y=break_layout(text,px,y,left,right,line,measure_body,break_mode,break_language)
                 for tx,ty,chunk in chunks:
-                    item=canvas_text(self,tx,ty,text=chunk,anchor='nw',fill=c['text'],font=code_font if mono else message_font,tags=tag)
+                    item_tags = aligned.tags(ty, tx + (measure_code if mono else measure_large)(chunk)) if aligned else tag
+                    item=canvas_text(self,tx,ty,text=chunk,anchor='nw',fill=c['text'],font=code_font if mono else message_font,tags=item_tags)
                     if large and large[2]:
                         play=effect_trigger(self.app,self,item,m,large[2],canvas=True)
                         if play:self.interactive(item,play)
@@ -602,7 +654,7 @@ class BubbleView(tk.Canvas):
                             self.interactive(item,lambda row=m,value=action[1]:date_actions(self.app,row,value))
                         else: self.interactive(item,lambda u=url:self.app.open_link(u))
                 if block: px=left; y+=line
-            text_line_y,text_end_x=y,px
+            text_line_y,text_end_x=y,aligned.place(self, y, px) if aligned else px
             if plain or not m.media:y+=body_size+5
             after_text_y=y
             for offset,expanded in quote_controls:
@@ -653,16 +705,17 @@ class BubbleView(tk.Canvas):
                     # or still loading wallpaper leaves the regular bubble intact.
                     item = self.create_image(x, bubble_top, anchor='nw', tags=tag)
                     self.tag_lower(item)
-                    colors = (paint['start'], paint['end']) if paint else (incoming_color, None)
+                    colors = paint_colors(paint) if paint else (incoming_color, None)
                     incoming = item, bubble_top-start, x, bw, y-bubble_top, colors, selected
                 if selected or not paint:
                     fill = '' if paint else c['selected'] if m.outgoing else c['panel']
                     if adaptive and not layer and not paint and not m.outgoing and not bare:
                         fill = incoming_color
-                    bg=self.rounded(x,bubble_top,bw,y-bubble_top,fill,tag); self.tag_lower(bg)
+                    bg=self.rounded(x,bubble_top,bw,y-bubble_top,fill,tag,tail); self.tag_lower(bg)
                     if selected:self.itemconfigure(bg,outline=c['text'],width=2)
                 if paint:
-                    gradient_surface(self,x,bubble_top,bw,y-bubble_top,paint,values.get('bubble_radius',0),tag)
+                    gradient_surface(self,x,bubble_top,bw,y-bubble_top,paint,values.get('bubble_radius',0),tag,tail,
+                                     animate=moving(values, 'bubble_out' if m.outgoing else 'bubble_in'))
             if authors and last and not m.outgoing and m.sender_id is not None:
                 picture=self.create_image(x-author_gutter+4,y-AUTHOR_AVATAR,anchor='nw',tags=(tag,'sender_profile'))
                 self.sender_avatar(picture,m,epoch)
@@ -672,6 +725,8 @@ class BubbleView(tk.Canvas):
             y+=self.app.preferences.values.get('bubble_gap',14)
             self._nodes[m.id]={'signature':signature,'start':start,'height':y-start,
                               'bindings':self._bindings,'photos':[]}
+            if tail:
+                self._nodes[m.id]['tail'] = tail
             if incoming:
                 self._nodes[m.id]['incoming'] = incoming
         self._bindings=[binding for node in self._nodes.values() for binding in node['bindings']]

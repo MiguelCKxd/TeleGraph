@@ -131,7 +131,9 @@ fun Modifier.tgSeparator(theme: TGTheme, style: String = theme.presentation.sepa
 fun Modifier.tgChatSeparator(theme: TGTheme, inset: Dp): Modifier {
     val look = theme.presentation
     if (look.separators == "none" || look.separatorIntensity == 0) return this
-    val color = theme.chatSeparatorColor.copy(alpha = look.separatorIntensity / 100f)
+    val intensity = look.separatorIntensity / 100f
+    val color = theme.chatSeparatorColor.copy(alpha = intensity)
+    val stops = theme.stops("p:separator_color")
     return drawWithCache {
         val rtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
         val y = size.height - 0.5f
@@ -139,8 +141,10 @@ fun Modifier.tgChatSeparator(theme: TGTheme, inset: Dp): Modifier {
         val start = Offset(if (rtl) size.width - margin else margin, y)
         val end = Offset(if (rtl) 0f else size.width, y)
         val dots = if (look.separators == "dashed") PathEffect.dashPathEffect(floatArrayOf(0.01f, 2.dp.toPx())) else null
+        val brush = if (stops.isEmpty() || margin >= size.width) null else androidx.compose.ui.graphics.Brush.linearGradient(stops, start, end)
         onDrawBehind {
-            if (margin < size.width) drawLine(color, start, end, strokeWidth = 1f, cap = StrokeCap.Round, pathEffect = dots)
+            if (brush != null) drawLine(brush.tgFrame(), start, end, strokeWidth = 1f, cap = StrokeCap.Round, pathEffect = dots, alpha = intensity)
+            else if (margin < size.width) drawLine(color, start, end, strokeWidth = 1f, cap = StrokeCap.Round, pathEffect = dots)
         }
     }
 }
@@ -154,15 +158,16 @@ fun Modifier.tgTopLine(color: Color): Modifier = drawBehind {
 
 /** A control's face in the chosen style: «[ Text ]», «Text», or the web's line icon when it has one. */
 @Composable
-fun TGControlFace(text: String, color: Color, symbol: String? = null, bold: Boolean = false, size: TextUnit? = null) {
+fun TGControlFace(text: String, color: Color, symbol: String? = null, bold: Boolean = false, size: TextUnit? = null,
+                  brush: androidx.compose.ui.graphics.Brush? = null) {
     val theme = LocalTGTheme.current
     val compact = symbol != null || text.length == 1 || text.toIntOrNull() != null
-    val style = theme.style(TGTextStyle.BODY, bold = bold, color = color)
+    val style = theme.style(TGTextStyle.BODY, bold = bold, color = color, brush = brush)
         .copy(fontSize = size ?: (if (compact) theme.barEm else theme.em).sp)
     val icon = symbol?.let(TGIcons::of)
     when {
         theme.presentation.controls == "icons" && icon != null ->
-            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(24.dp).tgGlyph(brush))
         theme.presentation.controls == "brackets" -> {
             // Symbol buttons ([≡], [<]) sit tight; words get the space of «[ Text ]».
             val gap = if (symbol != null && text == symbol) "" else " "
@@ -204,7 +209,7 @@ fun TGButton(
             .alpha(if (enabled) 1f else 0.45f)
             .tgButtonEffects(theme, theme.buttonShape)
             .clip(theme.buttonShape)
-            .then(if (paint != null) Modifier.background(paint.brush).background(paint.ink.copy(alpha = 0.1f * press))
+            .then(if (paint != null) Modifier.tgBrush(paint.brush).background(paint.ink.copy(alpha = 0.1f * press))
                 else Modifier.background(theme.selected.copy(alpha = press)))
             .then(if (onLongClick == null) Modifier.clickable(interaction, indication = null, enabled = enabled, role = Role.Button,
                 onClickLabel = label, onClick = onClick)
@@ -218,7 +223,7 @@ fun TGButton(
             danger -> theme.danger
             primary -> paint?.ink ?: theme.controlStrong
             else -> theme.control
-        }, symbol, bold = primary)
+        }, symbol, bold = primary, brush = if (danger || paint != null) null else theme.controlBrush)
     }
 }
 
@@ -258,7 +263,7 @@ fun TGBar(modifier: Modifier = Modifier, chat: Boolean = false, content: @Compos
         modifier
             .fillMaxWidth()
             .then(if (chat && theme.presentation.chatTopGradient) Modifier.tgChatHeaderShade(theme)
-                  else Modifier.background(theme.fill(theme.bar)))
+                  else Modifier.tgPanel(theme, theme.fill(theme.bar)))
             .tgSeparator(theme, "solid", color = theme.line)
             .heightIn(min = theme.emDp(3f).coerceAtLeast(48.dp))
             .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.2f)),
@@ -271,20 +276,22 @@ fun TGBar(modifier: Modifier = Modifier, chat: Boolean = false, content: @Compos
 /** A bar's title: «Title colour», «Title weight», «Header size» and «Header alignment». */
 @Composable
 fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = null, modifier: Modifier = Modifier,
-                        labelStore: TGStore? = null, chat: TGChat? = null, titleColor: Color? = null, status: TGEmojiStatus? = null, listHeader: Boolean = false, leading: (@Composable () -> Unit)? = null) {
+                        labelStore: TGStore? = null, chat: TGChat? = null, titleColor: Color? = null, status: TGEmojiStatus? = null, listHeader: Boolean = false, conversation: Boolean = false, leading: (@Composable () -> Unit)? = null) {
     val theme = LocalTGTheme.current
+    val custom = if (conversation) theme.presentation.chatHeaderAlign else TGContentAlign.Auto
     val center = theme.presentation.headerAlignment == "center"
     Row(Modifier.weight(1f).then(modifier).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (center) Arrangement.Center else Arrangement.Start) {
+        horizontalArrangement = if (custom != TGContentAlign.Auto) custom.arrangement else if (center) Arrangement.Center else Arrangement.Start) {
         if (leading != null) {
             leading()
             Spacer(Modifier.size(theme.emDp(0.55f)))
         }
-        Column(horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
+        Column(horizontalAlignment = if (custom != TGContentAlign.Auto) custom.horizontal else if (center) Alignment.CenterHorizontally else Alignment.Start) {
             Row(verticalAlignment = Alignment.CenterVertically) {
             if (labelStore != null) TGVerificationIcon(labelStore, chat?.verificationIcon)
-            val titleStyle = theme.style(TGTextStyle.BODY, color = titleColor ?: theme.title).copy(
-                fontWeight = theme.titleWeight, fontSize = theme.sized(theme.presentation.headerFontSize, theme.barEm.sp))
+            val titleStyle = theme.style(TGTextStyle.BODY, color = titleColor ?: theme.title,
+                brush = if (titleColor == null) theme.titleBrush else null).copy(
+                fontWeight = theme.titleWeight, fontSize = theme.sized(theme.presentation.headerFontSize, theme.barEm.sp), textAlign = custom.text)
             if (listHeader && labelStore != null) {
                 TGListHeadingLabel(labelStore, text, status, labelStore.state.value.account, titleStyle)
             } else {
@@ -294,7 +301,7 @@ fun RowScope.TGBarTitle(text: String, sub: String? = null, subColor: Color? = nu
             }
             if (!sub.isNullOrEmpty()) {
                 Text(sub, style = theme.style(TGTextStyle.BODY, color = subColor ?: theme.secondary)
-                    .copy(fontSize = theme.sized(theme.presentation.metadataFontSize, (theme.barEm * 0.75f).sp)), maxLines = tgReadableLines())
+                    .copy(fontSize = theme.sized(theme.presentation.metadataFontSize, (theme.barEm * 0.75f).sp), textAlign = custom.text), maxLines = tgReadableLines())
             }
         }
     }
@@ -487,8 +494,9 @@ fun TGSheetTitle(text: String) {
         if (theme.decorated) withStyle(SpanStyle(color = theme.muted)) { append("+-- ") }
         append(text)
         if (theme.decorated) withStyle(SpanStyle(color = theme.muted)) { append(" --+") }
-    }, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.semantics { heading(); contentDescription = text }.padding(start = theme.emDp(0.4f), end = theme.emDp(0.4f), top = theme.emDp(0.2f), bottom = theme.emDp(0.5f)))
+    }, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis,
+        textAlign = theme.presentation.sheetAlign.text,
+        modifier = Modifier.tgAlignedWidth(theme.presentation.sheetAlign).semantics { heading(); contentDescription = text }.padding(start = theme.emDp(0.4f), end = theme.emDp(0.4f), top = theme.emDp(0.2f), bottom = theme.emDp(0.5f)))
 }
 
 /** A sheet's item (`.sheet .item`): «> Text» over a dashed line; danger items in red. */
@@ -520,7 +528,8 @@ fun TGSheetItem(text: String, danger: Boolean = false, store: TGStore?, emoji: L
             if (theme.decorated) withStyle(SpanStyle(color = theme.muted)) { append("> ") }
             append(text)
         }, emoji,
-            style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.control))
+            style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.control, brush = if (danger) null else theme.controlBrush)
+                .copy(textAlign = theme.presentation.menuAlign.text), modifier = Modifier.tgAlignedWidth(theme.presentation.menuAlign))
     }
 }
 
@@ -583,5 +592,6 @@ fun BoxScope.TGEmpty(text: String, busy: Boolean = false) {
 }
 
 /** Plain text style of the theme at a given em size (the web's font-size: .8em and friends). */
-fun TGTheme.small(value: Float, color: Color = text, bold: Boolean = false): TextStyle =
-    style(TGTextStyle.BODY, bold = bold, color = color).copy(fontSize = ems(value))
+fun TGTheme.small(value: Float, color: Color? = null, bold: Boolean = false,
+                  brush: androidx.compose.ui.graphics.Brush? = if (color == null) textBrush else null): TextStyle =
+    style(TGTextStyle.BODY, bold = bold, color = color, brush = brush).copy(fontSize = ems(value))

@@ -17,7 +17,7 @@ window.tgNews = (() => {
   const identity = () => ({account: state.account, revision: state.accountRevision});
   const current = owner => owner && state.account === owner.account && state.accountRevision === owner.revision &&
     state.stage === 'ready' && !state.locked && WINDOW_CHAT === null;
-  const eligible = () => state.view === 'news' && current(visit);
+  const eligible = () => (state.view === 'news' || (WIDE() && !listCoversAll() && listMode() === 'news')) && current(visit);
   const live = p => eligible() && !document.hidden && visit.pages.get(selected) === p;
   const keyOf = row => row.peer + '/' + row.id;
   const blocked = (owner,row) => owner.excluded.has(row.peer) || owner.hidden.has(keyOf(row));
@@ -306,9 +306,9 @@ window.tgNews = (() => {
     p.layout = h('button', {type:'button', class:'news-layout', ...hold.events,
       'aria-haspopup':'menu', onclick:() => { if (!hold.fired && live(p)) expand(p, !visit.expanded); },
       onpointerdown:event => {
-        hold.events.onpointerdown();
+        hold.events.onpointerdown(event);
         if (event.pointerType === 'mouse' && event.button === 0)
-          timer = setTimeout(() => p.layout.dispatchEvent(new Event('contextmenu')),480);
+          timer = setTimeout(() => p.layout.dispatchEvent(new Event('contextmenu')),gestureValue('long_press_ms',480));
       },
       onpointerup:stop, onpointercancel:stop, onpointerleave:stop,
       onkeydown:event => {
@@ -505,15 +505,45 @@ window.tgNews = (() => {
     return row.views != null || row.photo ? avatar(row.peer, row.channel, 'small') :
       h('span', {class:'avatar small', 'aria-hidden':'true', style:'background:'+avatarBackground(row.peer)}, initials(row.channel));
   }
-  function article(p, row, preview = false) {
+  // A feed can contain both suggested channels and saved posts from before
+  // palettes were included. Resolve from the current account without a lookup RPC.
+  function channelColors() {
+    if (state.appearance?.presentation?.news_peer_colors === false) return () => '';
+    // Index cached channels lazily and once per batch, never once per post.
+    let cached;
+    return row => {
+      const ink = peerInk(row, true);
+      if (ink) return ink;
+      if (!cached) {
+        cached = new Map();
+        for (const chats of [state.archived, state.chats])
+          for (const chat of chats || []) if (chat.id < 0) cached.set(chat.id, chat);
+      }
+      const chat = cached.get(row.peer);
+      return chat ? peerInk(chat, true) : '';
+    };
+  }
+  function refreshColors() {
+    if (!current(visit)) return;
+    const channelInk = channelColors();
+    for (const p of visit.pages.values()) {
+      for (const {row,rail} of p.rows.values()) {
+        const name = rail.querySelector('.news-channel strong');
+        if (name) name.style.color = channelInk(row);
+      }
+    }
+  }
+  function article(p, row, ink, preview = false) {
     const date = new Date(row.date*1000), valid = row.date > 0 && Number.isFinite(date.getTime());
     const node = h('article', {class:'news-post news-story', 'data-peer':row.peer, 'data-message':row.id});
     const open = channel => {
       if (preview) closeSheet(true);
       source(p, row, channel);
     };
+    const name = h('strong', {dir:'auto'}, row.channel || t('Channel'));
+    name.style.color = ink;
     const header = h('header', {}, h('button', {class:'news-channel', type:'button', onclick:() => open(true)},
-      picture(row), h('strong', {dir:'auto'}, row.channel || t('Channel'))),
+      picture(row), name),
       row.views > 0 && h('span', {class:'news-views muted small'}, glyph('eye'), Number(row.views).toLocaleString(state.language,{notation:'compact'})),
       valid && h('time', {class:'muted small', datetime:date.toISOString(), title:date.toLocaleString(state.language)}, shortTime(row.date)));
     if (row.unread) header.classList.add('news-unread');
@@ -531,6 +561,10 @@ window.tgNews = (() => {
       const translation = button(t('Show original'), () => {
         original = !original;
         text.textContent = original ? row.original : row.text;
+        const long = text.textContent.length > 250;
+        text.classList.toggle('long', long);
+        if (!long || text.classList.contains('complete')) more.remove();
+        else content.insertBefore(more, translation);
         translation.textContent = original ? t('Show translation') : t('Show original');
       }, 'news-translation');
       content.append(translation);
@@ -561,19 +595,25 @@ window.tgNews = (() => {
       const available = new Map([[row.id,row]]);
       for (const item of entries) if (item.peer === row.peer && item.id !== row.id && !blocked(visit,item)) available.set(item.id,item);
       const posts = [...available.values()].sort((a,b) => a.id-b.id);
-      sample.replaceChildren(...posts.map(item => article(p,item,true)));
+      const channelInk = channelColors();
+      sample.replaceChildren(...posts.map(item => article(p,item,channelInk(item),true)));
       sample.scrollTop = sample.querySelector('[data-message="'+row.id+'"]').offsetTop;
     };
     const act = fn => () => { closeSheet(true); if (live(p)) fn(); };
-    panel.append(sample, h('div', {class:'news-votes'},
-      button('👍 '+t('More like this'),act(() => like(p,row))),
-      button('👎 '+t('Less like this'),act(() => less(p,row)))),
-      (row.protected === false || (row.protected == null && (row.can_share || row.preview_safe))) ?
-        h('button', {class:'item',onclick:act(() => {
+    const [featured, regular] = orderedActions('news', [
+      ['more', '👍 '+t('More like this'), act(() => like(p,row))],
+      ['less', '👎 '+t('Less like this'), act(() => less(p,row))],
+      (row.protected === false || (row.protected == null && (row.can_share || row.preview_safe))) &&
+        ['share', t('Share'), act(() => {
           report(p,'forward',row);
           chooseForwardTarget({peer:row.peer,id:row.id});
-        })}, t('Share')) : '',
-      button(t('Cancelar'),closeSheet,'news-cancel'));
+        })],
+    ]);
+    panel.append(sample);
+    if (featured.length) panel.append(h('div',{class:'news-votes menu-featured'},
+      featured.map(([,label,action]) => button(label,action))));
+    for (const [,label,action] of regular) panel.append(h('button',{class:'item',onclick:action},label));
+    panel.append(button(t('Cancelar'),closeSheet,'news-cancel'));
     draw([...p.rows.values()].map(item => item.row));
     const request = new AbortController();
     panel.onDismiss = () => { request.abort(); p.inspectAds(); };
@@ -659,7 +699,11 @@ window.tgNews = (() => {
       blocked = true;
       preview(p,row);
     };
-    rail.addEventListener('contextmenu', event => { event.preventDefault(); show(); });
+    rail.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      if (event.pointerType === 'touch' && state.appearance?.presentation?.long_press_ms > 0) return;
+      show();
+    });
     rail.addEventListener('keydown', event => {
       blocked = false;
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); show(); }
@@ -668,15 +712,15 @@ window.tgNews = (() => {
       reset();
       blocked = false;
       if (event.button !== 0 || !event.isPrimary ||
-          (event.pointerType === 'touch' && PLATFORM !== 'Android' && event.clientX <= 20)) return;
+          (event.pointerType === 'touch' && PLATFORM !== 'Android' && event.clientX <= gestureValue('edge_width',20))) return;
       p.cancelGesture = reset;
       drag = {x:event.clientX,y:event.clientY,pointer:event.pointerId};
-      timer = setTimeout(show,480);
+      timer = setTimeout(show,gestureValue('long_press_ms',480));
     });
     rail.addEventListener('pointermove', event => {
       if (!drag || drag.pointer !== event.pointerId) return;
       const dx = event.clientX-drag.x, dy = event.clientY-drag.y;
-      if (Math.max(Math.abs(dx),Math.abs(dy)) < 9 && !drag.moving) return;
+      if (Math.max(Math.abs(dx),Math.abs(dy)) < dragDistance(9) && !drag.moving) return;
       clearTimeout(timer);
       if (!drag.moving && Math.abs(dx) <= Math.abs(dy)*1.25) { reset(); return; }
       if (!drag.moving) rail.setPointerCapture(event.pointerId);
@@ -689,7 +733,7 @@ window.tgNews = (() => {
       if (!drag || drag.pointer !== event.pointerId) return;
       const dx = drag.dx;
       reset();
-      if (Math.abs(dx) >= Math.min(86,rail.clientWidth*.24)) {
+      if (Math.abs(dx) >= swipeDistance(Math.min(86,rail.clientWidth*.24))) {
         if (dx > 0) like(p,row); else less(p,row);
       }
     });
@@ -699,8 +743,8 @@ window.tgNews = (() => {
       if (blocked) { event.preventDefault(); event.stopPropagation(); blocked = false; }
     },true);
   }
-  function post(p,row) {
-    const node = article(p,row);
+  function post(p,row,ink) {
+    const node = article(p,row,ink);
     const rail = h('div',{class:'news-rail'},
       h('span',{class:'news-like','aria-hidden':'true'},'👍 ', t('More like this')),
       h('span',{class:'news-dislike','aria-hidden':'true'},'👎 ', t('Less like this')), node);
@@ -839,13 +883,17 @@ window.tgNews = (() => {
       panel.scrollTop = 0;
       back.hidden = page === 'main';
       body.replaceChildren();
-      const names = {main:t('News settings'),selected:t('Interests'),skip_languages:t('Do not translate posts in'),
+      const names = {main:t('News settings'),target:t('Translation language'),selected:t('Interests'),skip_languages:t('Do not translate posts in'),
         folder_ids:t('Channels from folders'),hidden:t('Hidden channels')};
       title.textContent = names[page];
       if (page === 'hidden') return hiddenChannels();
       const languages = new Map(TRANSLATE_LANGS);
       for (const code of [interfaceLanguage(),data.translate_to,...data.skip_languages]) {
         if (code && !languages.has(code)) languages.set(code,code.toUpperCase());
+      }
+      if (page === 'target') {
+        body.append(...[...languages].map(([code,name]) => button(name,() => save({translate_to:code}))));
+        return;
       }
       if (page !== 'main') {
         const entries = page === 'selected' ? data.categories : page === 'folder_ids' ? data.folders :
@@ -860,7 +908,12 @@ window.tgNews = (() => {
       }
       const selectedNames = (entries,ids) => entries.filter(item => ids.includes(item.id)).map(item => item.title).join(', ');
       body.append(h('h4',{},t('Para ti')), option('selected',selectedNames(data.categories,data.selected)),
-        switchSetting(t('Translate posts'),!!data.translate_to,() => save({translate_to:data.translate_to ? '' : interfaceLanguage()})));
+        switchSetting(t('Translate posts'),!!data.translate_to,() => {
+          if (data.translate_to) return save({translate_to:''});
+          const target = preferredTranslation();
+          if (target) return save({translate_to:target});
+          show('target');
+        }));
       if (data.translate_to) {
         const target = h('select',{'aria-label':t('Idioma'), onchange:() => save({translate_to:target.value})},
           [...languages].map(([code,name]) => h('option',{value:code,selected:code===data.translate_to},name)));
@@ -922,6 +975,7 @@ window.tgNews = (() => {
     p.nextAd = p.seen.size + p.adGap;
   }
   function appendRows(p,result) {
+    const channelInk = channelColors();
     const rows = result.rows || [];
     const showInterests = p.section === 'for_you' && !p.query && result.interests_at >= 0 &&
       !p.feed.querySelector('.news-interests');
@@ -935,7 +989,7 @@ window.tgNews = (() => {
       const hidden = blocked(visit,row);
       if (hidden && !visit.dismissing.has(key) && !visit.dismissing.has(row.peer)) continue;
       p.seen.add(key);
-      const rail = post(p,row);
+      const rail = post(p,row,channelInk(row));
       rail.hidden = hidden;
       p.feed.append(rail);
       if (pendingHide?.page === p && keyOf(pendingHide.row) === key) {
@@ -1016,5 +1070,5 @@ window.tgNews = (() => {
     } else activate(p);
   });
   window.addEventListener('pagehide', close);
-  return {labels, open, sync, view, openNewsSettings, settingsChanged};
+  return {labels, open, sync, view, openNewsSettings, settingsChanged, refreshColors};
 })();

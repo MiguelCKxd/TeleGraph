@@ -60,6 +60,9 @@ struct TGReadOnlyChatPeek: View {
     @State private var readingBack = false
     @State private var initialAttempt = 0
     @Namespace private var transcriptSpace
+    // A list preview lives outside the conversation's playback scope. Even non-interactive
+    // audio rows read this environment object during layout, including lazily loaded pages.
+    @State private var previewAudio = TGChatAudio()
     @State private var themeMemo = TGChatThemeMemo()
     @State private var messages: [TGMessage] = []
     @State private var pinned: TGMessage?
@@ -88,7 +91,7 @@ struct TGReadOnlyChatPeek: View {
         let size = viewport ?? bounds
         let space = transcriptSpace
         ZStack(alignment: .bottom) {
-            theme.background
+            theme.backdrop
             if visible {
                 TGChatBackdropView(store: store, wallpapers: wallpapers, peer: chat.id)
             }
@@ -106,7 +109,7 @@ struct TGReadOnlyChatPeek: View {
                                 .font(.footnote).multilineTextAlignment(.center).lineLimit(3)
                                 .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                         }
-                        transcript.allowsHitTesting(false)
+                        transcript.environment(previewAudio).allowsHitTesting(false)
                     }
                     .padding(.top, classic ? 4 : (pinned == nil ? 58 : 112))
                     .onGeometryChange(for: Bool.self) { proxy in
@@ -299,7 +302,9 @@ struct TGReadOnlyChatPeek: View {
                 ForEach(rows.suffix(12)) { row in messageRow(row, in: rows) }
             }
         }
-        .padding(.horizontal, 8).padding(.bottom, 8)
+        // Give the last tail clearance from the modern preview's 26 pt rounded corner.
+        .padding(.horizontal, 8)
+        .padding(.bottom, !classic && theme.bubbles && theme.presentation.bubbleTails ? 16 : 8)
         .frame(maxWidth: .infinity)
     }
 
@@ -308,7 +313,7 @@ struct TGReadOnlyChatPeek: View {
             if let day = rows.dayStart(row, fromStart: nextBefore == 0 && (!classic || messages.count < 12)) {
                 TGHistoryEdge(text: TGClock.day(day, store), busy: false)
             }
-            let run = rows.run(message.id)
+            let run = rows.run(message.id, tails: theme.bubbles && theme.presentation.bubbleTails, saved: chat.isSelf)
             let reply = message.replyTo.flatMap { id -> TGMessage? in
                 let i = TGChatRows.lowerBound(messages, id)
                 return i < messages.count && messages[i].id == id ? messages[i] : nil
@@ -374,6 +379,22 @@ struct TGReadOnlyChatPeek: View {
     }
 }
 
+/// Register only visible rows. Resolve the frame at the long press, without publishing scroll positions.
+@available(iOS 17.0, *)
+struct TGPeekAnchor: UIViewRepresentable {
+    let presentation: TGPeekPresentation
+    let peer: Int64
+    final class Marker: UIView { var peer: Int64 = 0 }
+    func makeUIView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityElementsHidden = true
+        presentation.rows.add(marker)
+        return marker
+    }
+    func updateUIView(_ marker: Marker, context: Context) { marker.peer = peer }
+}
+
 // The list owns the presentation. Its lifetime must not depend on a recycled row.
 // Commands execute only after UIKit has finished dismissing this controller. This also
 // lets an action present its own confirmation, sheet or navigation destination.
@@ -384,7 +405,12 @@ struct TGReadOnlyChatPeek: View {
         let chat: TGChat
         let account: String
         let revision: Int
+        let source: CGRect?
     }
+    fileprivate let rows = NSHashTable<TGPeekAnchor.Marker>.weakObjects()
+    @Published private(set) var closing = false
+    @Published var lifted: Int64?
+    private(set) var destination: CGRect?
     @Published var request: Request?
     private var active: Request?
     private var pending: (() -> Void)?
@@ -392,10 +418,21 @@ struct TGReadOnlyChatPeek: View {
 
     func show(_ chat: TGChat, in store: TGStore) {
         guard !blocking, let owner = store.account, !store.locked else { return }
-        let target = Request(chat: chat, account: owner, revision: store.revision)
+        let source = frame(for: chat.id)
+        destination = nil
+        let target = Request(chat: chat, account: owner, revision: store.revision, source: source)
+        closing = false
         active = target
         TGHaptics.tap()
         present(target)
+    }
+
+    private func frame(for peer: Int64) -> CGRect? {
+        rows.allObjects.first { $0.peer == peer && $0.window != nil }.flatMap { row -> CGRect? in
+            guard let window = row.window else { return nil }
+            let frame = row.convert(row.bounds, to: window)
+            return frame.width > 0 && frame.height > 0 && frame.intersects(window.bounds) ? frame : nil
+        }
     }
 
     private func present(_ item: Request?) {
@@ -405,8 +442,16 @@ struct TGReadOnlyChatPeek: View {
     }
 
     func close(then action: (() -> Void)? = nil) {
-        guard request != nil else { return }
+        guard let request, !closing else { return }
         pending = action
+        // Rotation, filtering and live reordering can move or recycle the original row.
+        destination = frame(for: request.chat.id)
+        if request.source == nil || destination == nil || UIAccessibility.isReduceMotionEnabled { present(nil) }
+        else { closing = true }
+    }
+
+    func finishClosing(_ id: UUID) {
+        guard request?.id == id else { return }
         present(nil)
     }
 
@@ -415,6 +460,8 @@ struct TGReadOnlyChatPeek: View {
         pending = nil
         let target = active
         active = nil
+        lifted = nil
+        closing = false
         guard let target, !store.locked, store.account == target.account, store.revision == target.revision,
               chats.chat(target.chat.id) != nil else { return }
         command?()
@@ -457,10 +504,12 @@ struct TGPeekButton<Content: View>: View {
 
 @available(iOS 17.0, *)
 private struct TGPeekMenuLabel: LabelStyle {
+    let theme: TGTheme
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 12) {
             configuration.icon.foregroundStyle(.tint).frame(width: 24)
-            configuration.title.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            configuration.title.fixedSize(horizontal: false, vertical: true)
+                .tgTextAlignment(theme, .menu)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
@@ -485,13 +534,14 @@ private struct TGPeekRowStyle: ButtonStyle {
 struct TGChatPeekOverlay<Actions: View>: View {
     @ObservedObject var store: TGStore
     @ObservedObject var chats: TGChatList
-    let presentation: TGPeekPresentation
+    @ObservedObject var presentation: TGPeekPresentation
     let target: TGPeekPresentation.Request
     @ViewBuilder let actions: (TGChat) -> Actions
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var type
     @State private var appeared = false
+    @State private var returning = false
 
     private var current: TGChat? {
         guard !store.locked, store.account == target.account, store.revision == target.revision,
@@ -502,17 +552,16 @@ struct TGChatPeekOverlay<Actions: View>: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                Rectangle().fill(.ultraThinMaterial).opacity(0.55)
-                    .background(Color.black.opacity(0.22))
+                Color.black.opacity(appeared && !returning ? 0.36 : 0)
+                    .animation(.easeOut(duration: 0.17), value: returning)
                     .ignoresSafeArea().contentShape(Rectangle())
                     .onTapGesture { presentation.close() }
                     .accessibilityLabel(store.t("Cerrar"))
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { presentation.close() }
                 if let chat = current {
-                    panels(chat, proxy.size)
-                        .scaleEffect(appeared || reduceMotion ? 1 : 0.94)
-                        .opacity(appeared ? 1 : 0)
+                    panels(chat, proxy.frame(in: .global))
+                        .opacity(appeared || reduceMotion || target.source != nil ? 1 : 0)
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -523,10 +572,21 @@ struct TGChatPeekOverlay<Actions: View>: View {
         .presentationBackground(.clear)
         .accessibilityAction(.escape) { presentation.close() }
         .onChange(of: current == nil, initial: true) { _, expired in
-            if expired { presentation.close() }
+            if expired { presentation.finishClosing(target.id) }
+        }
+        .allowsHitTesting(!presentation.closing)
+        .onChange(of: presentation.closing) { _, closing in
+            guard closing else { return }
+            if reduceMotion || store.theme.reduceMotion || current == nil { presentation.finishClosing(target.id); return }
+            withAnimation(.spring(duration: 0.33, bounce: 0.2), completionCriteria: .logicallyComplete) {
+                returning = true
+            } completion: {
+                presentation.finishClosing(target.id)
+            }
         }
         .onAppear {
-            withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.12)) { appeared = true }
+            if target.source != nil, current != nil { presentation.lifted = target.chat.id }
+            withAnimation(reduceMotion || store.theme.reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.2)) { appeared = true }
         }
         .background {
             Button(store.t("Cerrar")) { presentation.close() }
@@ -534,7 +594,8 @@ struct TGChatPeekOverlay<Actions: View>: View {
         }
     }
 
-    @ViewBuilder private func panels(_ chat: TGChat, _ size: CGSize) -> some View {
+    @ViewBuilder private func panels(_ chat: TGChat, _ frame: CGRect) -> some View {
+        let size = frame.size
         // Work in this scene's safe rectangle, including a split window or a rotated phone.
         // On short screens the two independently scrollable regions sit side by side.
         let width = max(1, size.width - 32)
@@ -547,13 +608,41 @@ struct TGChatPeekOverlay<Actions: View>: View {
         let menuHeight = max(1, min(across ? height : height - cardHeight - gap, 394))
         let layout = across ? AnyLayout(HStackLayout(alignment: .top, spacing: gap))
                             : AnyLayout(VStackLayout(alignment: .leading, spacing: gap))
+        let source = (returning ? presentation.destination : target.source) ?? frame
+        let start = CGPoint(x: frame.midX - (across ? (menuWidth + gap) / 2 : 0),
+                            y: frame.midY - (across ? 0 : (menuHeight + gap) / 2))
+        let compact = target.source != nil && (!appeared || returning) && !store.theme.reduceMotion && !reduceMotion
+        let childWidth = compact ? source.width : cardWidth
+        let childHeight = compact ? max(44, source.height) : cardHeight
         layout {
-            TGReadOnlyChatPeek(store: store, chat: chat, viewport: CGSize(width: cardWidth, height: cardHeight))
-                .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
+            ZStack(alignment: .top) {
+                TGReadOnlyChatPeek(store: store, chat: chat, viewport: CGSize(width: cardWidth, height: cardHeight))
+                    .animation(.easeOut(duration: returning ? 0.16 : 0.11)) { content in
+                        content.opacity(compact ? 0 : 1)
+                    }
+                if target.source != nil && !reduceMotion && !store.theme.reduceMotion {
+                    TGModernChatRow(store: store, looks: store.rowLooks, chat: chat, typing: chats.isTyping(chat.id),
+                                    doing: chats.activity(chat.id, store.t), tags: store.theme.folderTags ? chats.tags(chat.id) : [],
+                                    ring: store.theme.background)
+                        .environment(\.tgTheme, store.theme.listRowTheme)
+                        .frame(width: source.width, height: source.height)
+                        .accessibilityHidden(true).allowsHitTesting(false)
+                        .animation(.easeInOut(duration: 0.17)) { content in
+                            content.opacity(compact ? 1 : 0)
+                        }
+                }
+            }
+            .frame(width: childWidth, height: childHeight, alignment: .top)
+            .background(store.theme.background)
+            .clipShape(RoundedRectangle(cornerRadius: compact ? 0 : 26, style: .continuous))
+            .shadow(color: .black.opacity(compact ? 0 : 0.24), radius: 16, y: 6)
+            .frame(width: cardWidth, height: cardHeight)
+            .offset(x: compact ? source.midX - start.x : 0, y: compact ? source.midY - start.y : 0)
+            .zIndex(1)
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) { actions(chat) }
                     .buttonStyle(TGPeekRowStyle())
-                    .labelStyle(TGPeekMenuLabel())
+                    .labelStyle(TGPeekMenuLabel(theme: store.theme))
                     .font(.body)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -563,6 +652,10 @@ struct TGChatPeekOverlay<Actions: View>: View {
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             .tgGlass(store.theme, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .accessibilityIdentifier("TGPeekActions")
+            .scaleEffect(compact ? 0.93 : 1, anchor: .topLeading)
+            .offset(y: compact ? 22 : 0)
+            .opacity(compact ? 0 : 1)
+            .animation(.easeOut(duration: returning ? 0.15 : 0.20), value: compact)
         }
     }
 }
@@ -571,8 +664,17 @@ struct TGChatPeekOverlay<Actions: View>: View {
 @available(iOS 18.0, *)
 private struct TGPeekSecondaryClick: UIGestureRecognizerRepresentable {
     let perform: () -> Void
+    // buttonMaskRequired applies to mouse buttons only. Direct touches also
+    // matched it, opening a second preview when a short hold ended.
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+            event.buttonMask.contains(.secondary)
+        }
+    }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
     func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
         let recognizer = UITapGestureRecognizer()
+        recognizer.delegate = context.coordinator
         recognizer.buttonMaskRequired = .secondary
         return recognizer
     }
@@ -584,7 +686,43 @@ private struct TGPeekSecondaryClick: UIGestureRecognizerRepresentable {
 // A List row with reorder and swipe actions already has UIKit recognizers. A SwiftUI
 // long-press attached after those actions loses to them, even on an entirely still hold.
 @available(iOS 18.0, *)
+private final class TGPeekTouch: UILongPressGestureRecognizer {
+    var feedback: ((Bool) -> Void)?
+    private var start: CGPoint?
+    private func lift() {
+        guard start != nil else { return }
+        start = nil
+        feedback?(false)
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard start == nil, touches.count == 1, let touch = touches.first, state == .possible else { lift(); return }
+        start = touch.location(in: nil)
+        feedback?(true)
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let start, let point = touches.first?.location(in: nil) else { return }
+        if hypot(start.x - point.x, start.y - point.y) > allowableMovement { lift() }
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift()
+        super.touchesEnded(touches, with: event)
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift()
+        super.touchesCancelled(touches, with: event)
+    }
+    override func reset() {
+        lift()
+        super.reset()
+    }
+}
+
+@available(iOS 18.0, *)
 private struct TGPeekHold: UIGestureRecognizerRepresentable {
+    var feedback: ((Bool) -> Void)? = nil
+    let duration: Double
     let perform: () -> Void
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -592,31 +730,82 @@ private struct TGPeekHold: UIGestureRecognizerRepresentable {
     }
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
-        let hold = UILongPressGestureRecognizer()
-        hold.minimumPressDuration = 0.41
+        let hold = feedback == nil ? UILongPressGestureRecognizer() : TGPeekTouch()
+        (hold as? TGPeekTouch)?.feedback = feedback
+        hold.minimumPressDuration = duration
         hold.allowableMovement = 12
         hold.delegate = context.coordinator
         return hold
+    }
+    func updateUIGestureRecognizer(_ hold: UILongPressGestureRecognizer, context: Context) {
+        (hold as? TGPeekTouch)?.feedback = feedback
+        if hold.minimumPressDuration != duration { hold.minimumPressDuration = duration }
     }
     func handleUIGestureRecognizerAction(_ hold: UILongPressGestureRecognizer, context: Context) {
         if hold.state == .began { perform() }
     }
 }
 
+/// Lift the row without moving its hit target or the anchor used by the peek transition.
+@available(iOS 17.0, *)
+struct TGPeekPressEffect: ViewModifier {
+    let pressing: Bool
+    let glass: Bool
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var wash: some View {
+        let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
+        return Group {
+            if #available(iOS 26.0, *), glass {
+                shape.fill(.clear).glassEffect(.clear.tint(.white.opacity(0.12)), in: shape)
+            } else {
+                shape.fill(theme.selected)
+            }
+        }
+        .padding(.horizontal, -10)
+        .padding(.vertical, -1)
+        .allowsHitTesting(false)
+    }
+
+    func body(content: Content) -> some View {
+        let still = theme.reduceMotion || reduceMotion
+        let duration = theme.presentation.gestures.hold(0.41)
+        let animation: Animation = pressing ? .easeOut(duration: duration) : .spring(duration: 0.26, bounce: 0.08)
+        content
+            .background { if pressing { wash.transition(.opacity) } }
+            .scaleEffect(pressing && !still ? 0.98 : 1)
+            .animation(still ? nil : animation, value: pressing)
+    }
+}
+
 @available(iOS 17.0, *)
 struct TGPeekGesture: ViewModifier {
+    @Environment(\.tgTheme) private var theme
+    var feedback = false
+    var glass = false
     let show: () -> Void
+    @State private var pressing = false
+
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.gesture(TGPeekHold(perform: show)).gesture(TGPeekSecondaryClick(perform: show))
+            if feedback {
+                content
+                    .modifier(TGPeekPressEffect(pressing: pressing, glass: glass))
+                    .gesture(TGPeekHold(feedback: { pressing = $0 },
+                                        duration: theme.presentation.gestures.hold(0.41), perform: show))
+                    .gesture(TGPeekSecondaryClick(perform: show))
+                    .onDisappear { pressing = false }
+            } else {
+                content.gesture(TGPeekHold(duration: theme.presentation.gestures.hold(0.41), perform: show)).gesture(TGPeekSecondaryClick(perform: show))
+            }
         } else {
             content.highPriorityGesture(
-                LongPressGesture(minimumDuration: 0.41, maximumDistance: 12).onEnded { _ in show() }
+                LongPressGesture(minimumDuration: theme.presentation.gestures.hold(0.41), maximumDistance: 12).onEnded { _ in show() }
             )
         }
     }
 }
-
 
 @available(iOS 17.0, *)
 private struct TGPeekScrollTracking: ViewModifier {

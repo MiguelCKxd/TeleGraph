@@ -142,7 +142,7 @@ def install(app, path, permission, audio_session, capture_screen=None):
         async def initialize(self):
             # The shared initializer imports PyTgCalls on the Telegram loop.
             # Its sync wrappers bind to the event loop present at import time.
-            audio_session(True)
+            audio_session(True, playback_only=self.view_only)
             self.audio_active = True
             await super().initialize()
 

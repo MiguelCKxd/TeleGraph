@@ -83,6 +83,109 @@ internal fun JSONObject.panelList(key: String): List<JSONObject> {
 
 internal fun JSONObject.panelText(key: String) = opt(key) as? String ?: ""
 
+/** Only ordinary writable groups and channels. The advanced panel has its
+ * own capabilities and remains available through the conversation menu. */
+internal fun TGConversationState.offersSender(chat: TGChat): Boolean =
+    peer == chat.id && chat.canSendAs && (chat.kind == "group" || chat.kind == "channel") &&
+        !preview && discussion == null && !loading && !openFailed && !canJoin && !topicGone &&
+        sendBlocked == null && canWrite
+
+internal data class TGSendAsRow(val id: Long, val title: String, val detail: String, val args: JSONObject)
+internal data class TGSendAsState(val rows: List<TGSendAsRow> = emptyList(), val selected: Long? = null,
+                                  val busy: Boolean = false, val retry: Boolean = false) {
+    val author: TGSendAsRow? get() = if (rows.size < 2) null else rows.firstOrNull { it.id == selected }
+    fun anonymous(kind: String, peer: Long): Boolean = kind == "group" && peer < 0 && author?.id == peer
+}
+
+/** One picker per chat opening. Actions are single-use: never repeat a submission
+ * or reuse a row from the previous page after a new response. */
+internal class TGSendAsPicker(
+    private val current: () -> Boolean,
+    private val request: suspend (JSONObject) -> JSONObject,
+    private val applied: (Long, String) -> Unit,
+    private val failed: (String?) -> Unit,
+) {
+    private val mutable = MutableStateFlow(TGSendAsState())
+    val state = mutable.asStateFlow()
+    private var requested = false
+    private var original: Long? = null
+
+    private fun parse(body: JSONObject, selected: Long? = null): TGSendAsState {
+        val raw = body.panelList("rows")
+        val rows = raw.mapNotNull { item ->
+            val action = item.optJSONObject("action") ?: return@mapNotNull null
+            if (action.panelText("page") != "identity" || action.panelText("confirm").isNotBlank()) return@mapNotNull null
+            val args = action.optJSONObject("args") ?: return@mapNotNull null
+            val id = item.optLong("avatar")
+            val title = item.panelText("title")
+            if (id == 0L || title.isBlank() || args.opt("picker") != true || args.panelText("token").isBlank() || args.has("pending")) return@mapNotNull null
+            TGSendAsRow(id, title, item.panelText("detail"), args)
+        }.distinctBy { it.id }
+        val author = selected ?: raw.firstOrNull { it.optBoolean("selected") }?.optLong("avatar")
+        return TGSendAsState(rows, author)
+    }
+
+    suspend fun load() {
+        if (requested || !current()) return
+        requested = true
+        try {
+            val result = request(JSONObject().put("picker", true))
+            if (current()) {
+                mutable.value = parse(result)
+                original = mutable.value.selected
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            // Eligibility is opportunistic. A failure must not disturb ordinary writing.
+        }
+    }
+
+    /** The server consumes the token even if the permission check fails.
+     * Only the user's Retry reloads the list, never the action itself. */
+    suspend fun retry() {
+        val old = mutable.value
+        if (!old.retry || old.busy || !current()) return
+        mutable.value = old.copy(busy = true)
+        requested = false
+        try {
+            load()
+        } finally {
+            if (mutable.value.busy) mutable.value = old
+        }
+    }
+
+    /** Follow the existing one-message/default tools and outbox updates without a new lookup. */
+    fun follow(id: Long?) {
+        val old = mutable.value
+        if (!old.busy && old.rows.isNotEmpty() && current()) mutable.value = old.copy(selected = id ?: original)
+    }
+
+    suspend fun choose(row: TGSendAsRow): Boolean {
+        val old = mutable.value
+        if (!current() || old.busy || old.retry || old.author == null || old.rows.none { it === row }) return false
+        if (old.selected == row.id) return true
+        mutable.value = old.copy(busy = true)
+        try {
+            val reply = request(row.args)
+            if (!current()) return false
+            if (!reply.optBoolean("done") || reply.optLong("sender_id") != row.id) {
+                failed(reply.panelText("error").ifBlank { reply.panelText("notice") }.ifBlank { null })
+                return false
+            }
+            original = row.id
+            mutable.value = parse(reply, row.id)
+            applied(row.id, reply.panelText("sender_name").ifBlank { row.title })
+            return true
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (current()) failed((e as? TGClientError.Core)?.message)
+            return false
+        } finally {
+            if (mutable.value.busy) mutable.value = old.copy(retry = true)
+        }
+    }
+}
+
 /** Leave each day tappable even with increased system font size or in a narrow secondary window. */
 internal fun tgCalendarCellWidth(scale: Float) = if (scale.isFinite()) 48f * scale.coerceIn(1f, 2.5f) else 48f
 

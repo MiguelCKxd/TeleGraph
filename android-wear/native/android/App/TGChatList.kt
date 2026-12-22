@@ -62,6 +62,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -223,6 +224,8 @@ fun TGHome(store: TGStore, state: TGState) {
     var composing by remember { mutableStateOf(false) }
     // Phase 4a: the list and the conversation side by side (TGWide.kt), as the workspace measured it.
     var wide by remember { mutableStateOf(false) }
+    val sections = remember(theme.presentation.splitSections) { TGSplitSections(theme.presentation.splitSections) }
+    val suspended = remember(state.account, state.revision, chats.account) { TGSplitMemory() }
     // 4.0.1: the bottom tab chosen (TGTabs.kt); the tabs on offer follow the option and the settings.
     // 5.1: after an account switch made inside the app, the new account opens on the tab that was on screen.
     var tab by remember { mutableStateOf(store.keptTab(state.account)?.let { name -> TGTab.entries.firstOrNull { it.name == name } } ?: TGTab.Chats) }
@@ -241,6 +244,7 @@ fun TGHome(store: TGStore, state: TGState) {
         // 5.0.1: a quick double tap stacked the same screen twice, both bound to one conversation.
         val top = layers.lastOrNull { !it.closing }?.route
         if (top == route || (top is TGRoute.Chat && route is TGRoute.Chat && top.chat.id == route.chat.id)) return
+        if (route is TGRoute.Chat || route is TGRoute.Topic || route is TGRoute.Comments) suspended.discard()
         if (wide && route.beside && !fromMain) layers.removeAll { it.route.beside }
         layers.add(TGLayer(next++, route))
     }
@@ -292,9 +296,32 @@ fun TGHome(store: TGStore, state: TGState) {
     TGWindowWorkspace(store, modern = false, openMain = { open(TGRoute.Chat(it)) }) {
         val windows by store.windows.state.collectAsState()
         val viewport = LocalTGWindowWidth.current
-        val nowWide = LocalTGWindowWide.current &&
-            !(tgListCoversAll(windows.sideWidth, viewport, tgTextScale()) && layers.any { it.route.beside })
-        SideEffect { wide = nowWide }
+        val hasDetail = layers.any { it.route.beside }
+        val room = LocalTGWindowWide.current &&
+            !(tgListCoversAll(windows.sideWidth, viewport, tgTextScale()) && hasDetail)
+        val section = layers.asReversed().firstNotNullOfOrNull { it.route.section } ?: shownTab
+        val allowed = sections.allows(section.name.lowercase())
+        // Keep both panes mounted for the commit in which close captures the last keystrokes.
+        // On the next frame the single section has no hidden conversation or stale layers.
+        val parking = wide && hasDetail && (!allowed || (windows.layout == "single" && section != TGTab.Chats))
+        val nowWide = room && allowed
+        SideEffect {
+            suspended.validate(chats, state)
+            wide = nowWide
+            if (parking) {
+                val target = layers.asReversed().firstNotNullOfOrNull { if (it.closing) null else it.route.splitTarget }
+                suspended.park(target, chats, store)
+                layers.removeAll { it.route.beside }
+            } else if (nowWide && !hasDetail) {
+                suspended.take(chats, store)?.let { target ->
+                    open(when {
+                        target.topic != null -> TGRoute.Topic(target.chat, target.topic)
+                        target.post != null -> TGRoute.Comments(target.chat, target.post)
+                        else -> TGRoute.Chat(target.chat)
+                    })
+                }
+            }
+        }
         // The newest chat screen holds the conversation; one under it waits until it has gone.
         val talking = layers.lastOrNull { it.route is TGRoute.Chat || it.route is TGRoute.Topic || it.route is TGRoute.Comments }?.id
         val screen: @Composable (TGRoute, (TGRoute) -> Unit, () -> Unit) -> Unit = { route, open, close ->
@@ -321,12 +348,15 @@ fun TGHome(store: TGStore, state: TGState) {
                     store.launch { store.conversation.jumpWhenOpen(chat.id, message) }
                 }, { open(TGRoute.Devices) }, close)
                 TGRoute.Devices -> TGDevicesScreen(store, modern = false, close)
-                TGRoute.Stories -> TGStoriesScreen(store, modern = false, { open(TGRoute.Chat(it)) }, close)
+                TGRoute.Stories -> TGStoriesScreen(store, modern = false, { chat, profile ->
+                    open(if (profile) TGRoute.Profile(chat) else TGRoute.Chat(chat))
+                }, close)
                 TGRoute.News -> TGNewsScreen(store, modern = false, { chat, message ->
                     open(TGRoute.Chat(chat))
                     store.launch { store.conversation.jumpWhenOpen(chat.id, message) }
                 }, close)
-                TGRoute.Calls -> TGCallsScreen(store, modern = false, { open(TGRoute.Chat(it)) }, close)
+                TGRoute.Calls -> TGCallsScreen(store, modern = false, { open(TGRoute.Chat(it)) }, close,
+                    openProfile = { open(TGRoute.Profile(it)) })
             }
         }
         // 5.1: turning, folding or dragging the list over the window switched between one and two sides and
@@ -365,6 +395,10 @@ fun TGHome(store: TGStore, state: TGState) {
         // 4.0.1: the bottom tabs: over the base of a tab, without a search or the keyboard up.
         val atRoot = if (nowWide) layers.none { !it.route.beside } else layers.isEmpty()
         val showsBar = tabs.isNotEmpty() && atRoot && !searching && !keyboard
+        val sectionSwipe = rememberTGSectionSwipe(store, state, tabs, shownTab,
+            showsBar && layers.isEmpty() && !composing && windows.items.isEmpty() && !windows.listing) {
+            if (layers.isEmpty() && !composing && (tab.takeIf { it in tabs } ?: TGTab.Chats) == shownTab) tab = it
+        }
         var measuredBar by remember { mutableStateOf(0.dp) }
         // 5.1: the room left for the bar snapped between none and its height, so the list's end and the floating
         // button jumped while the bar slid; it follows the bar with the theme's spring (none with animations off).
@@ -379,8 +413,9 @@ fun TGHome(store: TGStore, state: TGState) {
                 TGTab.News -> TGRoute.News
                 TGTab.Settings -> TGRoute.Settings()
             }
-            Box(Modifier.fillMaxSize().padding(bottom = barSpace)) {
-                if (route == null) list()
+            Box(Modifier.fillMaxSize().padding(bottom = barSpace)
+                .tgSectionSwipe(sectionSwipe.takeIf { route != null })) {
+                if (route == null) CompositionLocalProvider(LocalTGSectionSwipe provides sectionSwipe) { list() }
                 // 5.1: each tab keeps its scroll and fields (key(shownTab) threw them away); the models stay in the store.
                 else CompositionLocalProvider(LocalTGTabRoot provides true) { tabStates.SaveableStateProvider(shownTab) { screen(route, openBase) {} } }
             }
@@ -392,7 +427,7 @@ fun TGHome(store: TGStore, state: TGState) {
                 search = { tab = TGTab.Chats; requestSearch = true }) { tab = it }
         }
         val fab = shownTab == TGTab.Chats && !searching
-        if (nowWide) {
+        if (nowWide || parking) {
             TGWideSplit(store, modern = false, side = {
                 val sideLayers = layers.filterNot { it.route.beside }
                 stack(sideLayers, open, closeSide, movableRoot)
@@ -451,6 +486,7 @@ fun TGHome(store: TGStore, state: TGState) {
     val secrets by store.secrets.state.collectAsState()
     LaunchedEffect(secrets.endings) {
         val ended = secrets.ended ?: return@LaunchedEffect
+        suspended.discard(ended)
         layers.forEach { if (it.route.peer == ended) it.closing = true }
     }
 }
@@ -470,7 +506,7 @@ private fun TGLayerView(layer: TGLayer, onGone: () -> Unit, covered: Boolean = f
                 translationX = tgLayerShift(size.width, layer.gone, rtl)
                 shadowElevation = 18.dp.toPx()
             }
-            .background(theme.background)
+            .tgBackground(theme)
             // Touches stop at this layer: the list underneath is not tapped through it.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
             .tgCovered(covered)
@@ -521,6 +557,10 @@ private fun TGChatListScreen(
     var listMenu by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     val selection = remember(chats.account, archive) { TGListSelection() }
+    // Adjacent pages are warm. Only the open folder may ask Telegram for non-members.
+    val unjoined = rememberFolderUnjoined(store, chats, archive)
+    val tabs = remember(chats.account, state.revision, archive) { TGFolderTabActions(store) }
+    val premium = state.accounts.firstOrNull { it.key == chats.account }?.premium == true
     val section = if (archive) "archived" else "chats"
     val query = if (archive) chats.archiveQuery else chats.query
     val changeQuery: (String) -> Unit = if (archive) store.chats::searchArchive else store.chats::search
@@ -576,7 +616,7 @@ private fun TGChatListScreen(
     } else null
     val storyFeed = rememberTGListStories(store, chats, position(chats.folder),
         !archive && !searching && !selection.active && !selection.editing, modern = false,
-        open = { open(TGRoute.Chat(it)) }, menu = { menu = TGMenuRequest(it) })
+        open = { chat, profile -> open(if (profile) TGRoute.Profile(chat) else TGRoute.Chat(chat)) }, menu = { menu = TGMenuRequest(it) })
     val pinnedHeader = tgPinnedHeader(theme, chats, position(chats.folder),
         !archive && !searching && theme.presentation.pinnedBackground, !selection.active)
 
@@ -620,23 +660,30 @@ private fun TGChatListScreen(
                     if (searching && !archive) TGGlobalFilterBar(store, chats, modern = false)
                     if (focused && query.isEmpty() && (archive || !chats.filters.active)) TGRecentChatSearch(store, account, section, modern = false, search = changeQuery) { openResult(TGRoute.Chat(it)) }
                 }
-                val ids = listOf<Long?>(null) + chats.folders.map { it.id }
+                val ids = chats.folderIds
                 // Folders can arrive after the initial list. Keep the same «All» page and its rows.
                 if (!archive && chats.query.isBlank() && !chats.filters.active) {
                     val pager = rememberPagerState(initialPage = ids.indexOf(chats.folder).coerceAtLeast(0)) { ids.size }
                     if (chats.folders.isNotEmpty()) {
                         TGSyncFolderPager(store, chats.folder, ids, pager)
                         CompositionLocalProvider(LocalTGTheme.chat(barTheme)) {
-                            TGFolderTabs(store, chats, pager) { scope.launch { pager.animateScrollToPage(it) } }
+                            TGFolderStrip(store, chats, tabs, modern = false, premium, !selection.active && !searching) {
+                                TGFolderTabs(store, chats, pager, tabs, premium, !selection.active && !searching) {
+                                    scope.launch { pager.tgSelectFolder(it, theme) }
+                                }
+                            }
                         }
                     }
-                    TGFolderPages(pager, ids) { page ->
-                        TGChatRows(store, state, chats, chats.pageRows(ids.getOrNull(page)), archive, ::openResult, selection,
-                            position(ids.getOrNull(page)), hidePinned = searching) { menu = it }
+                    TGFolderPages(pager, ids, selection.active, searching, tabs.editing,
+                        blocked = !tabs.enabled || tabs.menu != null || ending != null || selection.foldersFor != null || menu != null || listMenu) { page ->
+                        val id = ids.getOrNull(page)
+                        val pageChats = chats.forPage(id)
+                        TGChatRows(store, state, pageChats, pageChats.pageRows(id), archive, ::openResult, selection,
+                            position(id), unjoined.takeIf { chats.folder == id }, hidePinned = searching) { menu = it }
                     }
                 } else {
                     TGChatRows(store, state, chats, chats.rows(archive = archive), archive, ::openResult, selection,
-                        position(if (archive) null else "search"), hidePinned = true) { menu = it }
+                        position(if (archive) null else "search"), null, hidePinned = true) { menu = it }
                 }
             }
         }
@@ -654,7 +701,7 @@ private fun TGSearchBox(store: TGStore, query: String, changeQuery: (String) -> 
     Box(
         Modifier
             .fillMaxWidth()
-            .background(theme.bar)
+            .tgPanel(theme)
             .tgSeparator(theme, "solid", color = theme.line)
             .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f)),
     ) {
@@ -674,22 +721,42 @@ private fun TGSearchBox(store: TGStore, query: String, changeQuery: (String) -> 
  * or pin order. Keep the filtered rows for the lifetime of this pager page. */
 @Composable
 internal fun TGChatsState.pageRows(id: Long?): List<TGChat> =
-    remember(chats, folders, id, query, localPins) { rows(folderId = id) }
+    remember(chats, folders, id, query, localPins, unreadOnly) { rows(folderId = id) }
+
+/** The archive row, unread filter and tags must describe the page already following the
+ * finger. Waiting for the committed folder makes the incoming list jump on release. */
+@Composable
+internal fun TGChatsState.forPage(id: Long?): TGChatsState =
+    remember(this, id) { if (id == folder) this else selecting(id) }
+
+internal suspend fun PagerState.tgSelectFolder(index: Int, theme: TGTheme) {
+    if (index !in 0 until pageCount) return
+    if (theme.reduceMotion) scrollToPage(index) else animateScrollToPage(index, animationSpec = theme.spring())
+}
 
 /** The first draw only needs the selected folder. Warm the neighbours independently,
  * without rebuilding the pager or delaying a swipe already in progress. */
 @Composable
-internal fun TGFolderPages(pager: PagerState, ids: List<Long?>, rows: @Composable (Int) -> Unit) {
+internal fun TGFolderPages(pager: PagerState, ids: List<Long?>, selecting: Boolean, searching: Boolean,
+                           reordering: Boolean, blocked: Boolean, rows: @Composable (Int) -> Unit) {
     val multiple = ids.size > 1
+    val theme = LocalTGTheme.current
+    val sections = LocalTGSectionSwipe.current.takeUnless { blocked || selecting || searching || reordering }
+    val mode = tgFolderSwipeMode(theme.presentation.chatSwipeMode, multiple || sections != null, searching)
+    val scroll = multiple && !blocked && !reordering && (mode == "actions" || (!selecting && !searching))
     var preload by remember(pager, multiple) { mutableStateOf(!multiple) }
     if (multiple) LaunchedEffect(pager) {
         withFrameNanos { }
         preload = true
     }
     HorizontalPager(pager, Modifier.fillMaxSize(), key = { ids.getOrNull(it) ?: -1L },
-        userScrollEnabled = multiple, beyondViewportPageCount = 1) { page ->
+        userScrollEnabled = scroll, beyondViewportPageCount = 1,
+        flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = theme.spring())) { page ->
         if (preload || page == pager.currentPage || pager.isScrollInProgress || pager.currentPageOffsetFraction != 0f) {
-            rows(page)
+            // The archive and search results use the normal row actions outside this pager.
+            CompositionLocalProvider(LocalTGFolderSwipe provides if (reordering) "folders" else mode) {
+                Box(Modifier.fillMaxSize().tgSectionSwipe(sections, pager, ids, page)) { rows(page) }
+            }
         }
     }
 }
@@ -698,7 +765,7 @@ internal fun TGFolderPages(pager: PagerState, ids: List<Long?>, rows: @Composabl
  * only settled pages so an intervening page on the way there cannot undo that choice. */
 @Composable
 internal fun TGSyncFolderPager(store: TGStore, folder: Long?, ids: List<Long?>, pager: PagerState) {
-    val reduced = LocalTGTheme.current.reduceMotion
+    val theme = LocalTGTheme.current
     // Keep observing gestures even when a finger interrupts the animation from the menu.
     // The restored page is not a gesture. The selected folder below takes precedence.
     LaunchedEffect(pager, ids) {
@@ -709,7 +776,7 @@ internal fun TGSyncFolderPager(store: TGStore, folder: Long?, ids: List<Long?>, 
     LaunchedEffect(pager, ids, folder) {
         val target = ids.indexOf(folder).coerceAtLeast(0)
         if (target != pager.currentPage) {
-            if (reduced) pager.scrollToPage(target) else pager.animateScrollToPage(target)
+            pager.tgSelectFolder(target, theme)
         }
     }
 }
@@ -719,23 +786,24 @@ internal fun TGFolderCount(badge: TGFolderBadge, modern: Boolean) {
     val unread = badge.count
     if (unread <= 0) return
     val theme = LocalTGTheme.current
-    val color = if (!badge.active) theme.muted else if (modern) theme.modernBadge else theme.strong
+    val color = if (!badge.active) theme.muted else theme.modernBadge
     if (modern) {
-        Box(Modifier.clip(CircleShape).background(color).sizeIn(minWidth = 18.dp, minHeight = 18.dp)
+        Box(Modifier.clip(CircleShape).tgBadge(theme, color, badge.active).sizeIn(minWidth = 18.dp, minHeight = 18.dp)
             .padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
             Text(unread.toString(), style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.background), maxLines = 1)
         }
     } else Text(unread.toString(), style = theme.small(0.75f, theme.background, bold = true), maxLines = 1,
-        modifier = Modifier.background(color).padding(horizontal = 4.dp))
+        modifier = Modifier.tgBadge(theme, color, badge.active).padding(horizontal = 4.dp))
 }
 
 /** The folders (`.tabs`): the chosen one is framed in the text colour, and the frame follows the
  *  finger while the pages are swiped. */
 @Composable
-private fun TGFolderTabs(store: TGStore, chats: TGChatsState, pager: PagerState, select: (Int) -> Unit) {
+private fun TGFolderTabs(store: TGStore, chats: TGChatsState, pager: PagerState, tabs: TGFolderTabActions,
+                         premium: Boolean, selectable: Boolean, select: (Int) -> Unit) {
     val theme = LocalTGTheme.current
     val badges = remember(chats.folders, chats.chats, chats.archived) { tgFolderBadges(chats) }
-    val folders = listOf<TGFolder?>(null) + chats.folders
+    val folders = remember(chats.folders) { chats.folderIds.map { id -> chats.folders.firstOrNull { it.id == id } } }
     val scroll = rememberScrollState()
     val bounds = remember { mutableStateMapOf<Int, Triple<Int, Int, Int>>() }  // x, width, height in px
     val density = LocalDensity.current
@@ -752,7 +820,7 @@ private fun TGFolderTabs(store: TGStore, chats: TGChatsState, pager: PagerState,
     Box(
         Modifier
             .fillMaxWidth()
-            .background(theme.bar)
+            .tgPanel(theme)
             .tgSeparator(theme, "solid", color = theme.line)
             .horizontalScroll(scroll)
             .padding(horizontal = theme.emDp(0.5f), vertical = theme.emDp(0.3f)),
@@ -788,15 +856,18 @@ private fun TGFolderTabs(store: TGStore, chats: TGChatsState, pager: PagerState,
                         .clip(theme.buttonShape)
                         // 5.1: TalkBack said which folder is open.
                         .semantics { selected = on }
-                        .clickable(role = Role.Tab) { select(index) }
+                        .combinedClickable(role = Role.Tab, onClick = { select(index) },
+                            onLongClickLabel = store.t("More options"),
+                            onLongClick = if (selectable && tabs.enabled) ({ tabs.menu = folder?.id ?: 0L }) else null)
                         .padding(horizontal = theme.emDp(0.6f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         TGInlineLabel(store, folder?.title ?: store.t("Todos los chats"), folder?.emoji.orEmpty(),
-                            style = theme.style(TGTextStyle.BODY, bold = on, color = if (on) theme.strong else theme.muted), maxLines = 1)
+                            style = theme.style(TGTextStyle.BODY, bold = on, color = if (on) theme.title else theme.muted, brush = if (on) theme.titleBrush else null), maxLines = 1)
                         folder?.let { badges[it.id] }?.let { TGFolderCount(it, modern = false) }
                     }
+                    TGFolderTabMenu(store, chats, tabs, folder, premium)
                 }
             }
         }
@@ -827,30 +898,32 @@ private fun TGListMenu(store: TGStore, open: (TGRoute) -> Unit, compose: () -> U
                 }
             }
         } else {
-            // Without the floating button («Botón flotante» off) and without «✎», a new chat starts here.
-            if (!theme.floatingButton && theme.presentation.primaryAction != "compose") {
-                TGSheetItem(store.t("Nuevo chat")) { finish { compose() } }
+            TGClassicActions(theme.presentation.menu(TGActionMenu.Chats)) {
+                // Without the floating button («Botón flotante» off) and without «✎», a new chat starts here.
+                if (!theme.floatingButton && theme.presentation.primaryAction != "compose") {
+                    row("new_chat").item(store.t("Nuevo chat")) { finish { compose() } }
+                }
+                // 4.0.1: what the bottom tabs already open leaves the menu.
+                val tabs = TGTab.shown(store, theme)
+                if (TGTab.Contacts !in tabs) row("contacts").item(store.t("Contactos")) { finish { open(TGRoute.Contacts) } }
+                // Once this sheet has gone: two sheets cannot rise at once.
+                row("new_group").item(store.t("Nuevo grupo")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = false)) } }
+                row("new_channel").item(store.t("New channel")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = true)) } }
+                row("archive").item(store.t("Archivados")) { finish { open(TGRoute.Archive) } }
+                // 5.1.1 (2): the archive's row, hidden from its own menu, comes back from here (as in Telegram).
+                if (!theme.presentation.archiveRow) row("show_archive").item(store.t("Show archived chats")) { finish { store.showArchiveRow(true) } }
+                // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
+                if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) row("show_tabs").item(store.t("Show hidden tabs")) { finish { TGHiddenTabs.set(emptySet()) } }
+                row("windows").item(store.t("Windows")) { finish { store.windows.listing(true) } }
+                if (TGTab.News !in tabs) row("news").item(store.t("Noticias")) { finish { open(TGRoute.News) } }
+                if (store.calls.historyOn && TGTab.Calls !in tabs) row("calls").item(store.t("Calls")) { finish { open(TGRoute.Calls) } }
+                if ("stories" !in store.state.value.featuresOff && TGTab.Stories !in tabs) row("stories").item(store.t("Stories")) { finish { open(TGRoute.Stories) } }
+                row("downloads").item(store.t("Descargas")) { finish { delay(250); store.downloads.show() } }
+                row("saved").item(store.t("Saved Messages")) { finish { store.chats.savedMessages()?.let { open(TGRoute.Chat(it)) } } }
+                row("reconnect").item(store.t("Reconnect")) { finish { store.chats.reconnect() } }
+                if (TGTab.Settings !in tabs) row("settings").item(store.t("Ajustes")) { finish { open(TGRoute.Settings()) } }
+                row("designs").item(store.t("Diseños")) { choosingDesign = true }
             }
-            // 4.0.1: what the bottom tabs already open leaves the menu.
-            val tabs = TGTab.shown(store, theme)
-            if (TGTab.Contacts !in tabs) TGSheetItem(store.t("Contactos")) { finish { open(TGRoute.Contacts) } }
-            // Once this sheet has gone: two sheets cannot rise at once.
-            TGSheetItem(store.t("Nuevo grupo")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = false)) } }
-            TGSheetItem(store.t("New channel")) { finish { delay(250); store.contacts.show(TGContactForm.Community(channel = true)) } }
-            TGSheetItem(store.t("Archivados")) { finish { open(TGRoute.Archive) } }
-            // 5.1.1 (2): the archive's row, hidden from its own menu, comes back from here (as in Telegram).
-            if (!theme.presentation.archiveRow) TGSheetItem(store.t("Show archived chats")) { finish { store.showArchiveRow(true) } }
-            // 4.2: with every tab hidden the bar is gone, so they come back from here (only when one is hidden).
-            if (theme.tabBar && TGHiddenTabs.names.isNotEmpty()) TGSheetItem(store.t("Show hidden tabs")) { finish { TGHiddenTabs.set(emptySet()) } }
-            TGSheetItem(store.t("Windows")) { finish { store.windows.listing(true) } }
-            if (TGTab.News !in tabs) TGSheetItem(store.t("Noticias")) { finish { open(TGRoute.News) } }
-            if (store.calls.historyOn && TGTab.Calls !in tabs) TGSheetItem(store.t("Calls")) { finish { open(TGRoute.Calls) } }
-            if ("stories" !in store.state.value.featuresOff && TGTab.Stories !in tabs) TGSheetItem(store.t("Stories")) { finish { open(TGRoute.Stories) } }
-            TGSheetItem(store.t("Descargas")) { finish { delay(250); store.downloads.show() } }
-            TGSheetItem(store.t("Saved Messages")) { finish { store.chats.savedMessages()?.let { open(TGRoute.Chat(it)) } } }
-            TGSheetItem(store.t("Reconnect")) { finish { store.chats.reconnect() } }
-            if (TGTab.Settings !in tabs) TGSheetItem(store.t("Ajustes")) { finish { open(TGRoute.Settings()) } }
-            TGSheetItem(store.t("Diseños")) { choosingDesign = true }
         }
         TGSheetItem(store.t("Cancelar")) { finish {} }
     }
@@ -866,6 +939,7 @@ private fun TGChatRows(
     open: (TGRoute) -> Unit,
     selection: TGListSelection,
     list: LazyListState,
+    unjoined: TGFolderUnjoinedModel?,
     hidePinned: Boolean = false,
     menu: (TGMenuRequest) -> Unit,
 ) {
@@ -894,7 +968,7 @@ private fun TGChatRows(
     val atTop by remember(list) { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
     // 5.1.1 (2): the archive row counts as the first row, so showing it again from the menu at the top brings it
     // into view instead of opening above the first chat.
-    val archiveItem = !archive && chats.folder == null && chats.archiveSummary.shown && theme.presentation.archiveRow && !searching &&
+    val archiveItem = !archive && !chats.unreadOnly && chats.folder == null && chats.archiveSummary.shown && theme.presentation.archiveRow && !searching &&
         !selection.active
     val first = remember(list) { TGFirstRow() }
     // The archive summary may arrive a frame after the chats. Place rows at their new
@@ -908,7 +982,6 @@ private fun TGChatRows(
     val pull = rememberPullToRefreshState()
     val feed = LocalTGListStories.current
     TGListStoryPull(list, pull)
-    val unjoined = rememberFolderUnjoined(store, chats, archive)
 
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -1054,7 +1127,7 @@ private fun TGChatRows(
                 }
             }
             // 4.3 (punto 18): the open shared folder's chats you are not in, with «Join».
-            if (!archive && !searching) tgFolderUnjoined(store, chats, unjoined, modern = false,
+            if (unjoined != null && !archive && !searching && !chats.unreadOnly) tgFolderUnjoined(store, chats, unjoined, modern = false,
                 join = { peer -> scope.launch { unjoined.join(peer, store) } },
                 open = { peer -> open(TGRoute.Chat(peer.chat)) })
             if (!archive && chats.filters.accepts(chats.query)) {
@@ -1156,17 +1229,23 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
         }
         Column(Modifier.weight(1f)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = look.listNameAlign.arrangement) {
                     // 5.1: a secret chat is told from the normal one with the same person, as in Telegram.
                     if (chat.kind == "secret") {
                         Icon(Icons.Filled.Lock, store.t("Secret chat"), tint = theme.strong,
                             modifier = Modifier.padding(end = theme.emDp(0.3f)).size(theme.emDp(0.8f)))
                     }
                     TGVerificationIcon(store, chat.verificationIcon)
+                    val peerTitle = when {
+                        chat.isSelf -> null
+                        chat.kind == "secret" -> theme.strong
+                        else -> theme.peer(store.peerPalette.apply(chat.peerStyle)).nameColor(theme.dark)
+                    }
                     TGInlineLabel(store, if (chat.isSelf) store.t("Saved Messages") else chat.name, chat.nameEmoji, chat.emojiStatus,
-                        style = theme.style(TGTextStyle.BODY, color = if (chat.isSelf) theme.title else if (chat.kind == "secret") theme.strong
-                            else theme.peer(store.peerPalette.apply(chat.peerStyle)).nameColor(theme.dark) ?: theme.title).copy(fontWeight = theme.titleWeight,
-                        fontSize = theme.sized(look.nameFontSize, theme.ems(1f))),
+                        style = theme.style(TGTextStyle.BODY, color = peerTitle ?: theme.title,
+                            brush = if (peerTitle == null) theme.titleBrush else null).copy(fontWeight = theme.titleWeight,
+                        fontSize = theme.sized(look.nameFontSize, theme.ems(1f)), textAlign = look.listNameAlign.text),
                         maxLines = if (largeText) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     TGClassicNameMarks(store, chat)
                 }
@@ -1196,36 +1275,39 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                         })
                 }
                 if (look.listTimes) {
-                    Text(TGChatTime.short(chat.date), style = theme.small(0.8f, theme.secondary)
+                    Text(TGChatTime.short(chat.date), style = theme.small(0.8f, theme.secondary, brush = theme.secondaryBrush)
                         .copy(fontSize = theme.sized(look.metadataFontSize, theme.ems(0.8f))),
                         modifier = Modifier.padding(start = theme.emDp(0.5f)))
                 }
             }
             if (!compact) Row(Modifier.fillMaxWidth().padding(top = theme.emDp(0.15f)), verticalAlignment = Alignment.CenterVertically) {
                 val excerpt = remember(chat.preview, chat.previewEmoji, chat.previewFormats) { chat.excerpt() }
-                if ((!theme.listActivity || doing == null) && chat.draft.isEmpty()) TGListThumbnail(store, chat, 18.dp * look.listScale)
-                TGInlineLabel(store,
-                    when {
-                        theme.listActivity && doing != null -> buildAnnotatedString {
-                            withStyle(SpanStyle(color = theme.strong)) { append(doing) }
-                        }
-                        chat.draft.isNotEmpty() -> buildAnnotatedString {
-                            withStyle(SpanStyle(color = theme.danger)) { append(store.t("Draft") + ": " + chat.draft) }
-                        }
-                        else -> buildAnnotatedString {
-                            if (chat.out && chat.preview.isNotEmpty()) append(store.t("Tu") + ": ")
-                            // 5.1: «Ana: …» in groups, as in Telegram.
-                            else chat.previewAuthor?.let { author -> withStyle(SpanStyle(color = theme.text)) { append("$author: ") } }
-                            append(excerpt.styled(theme.secondary, theme.controlStrong))
-                        }
-                    },
-                    emoji = if ((theme.listActivity && doing != null)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else excerpt.emoji,
-                    style = theme.style(TGTextStyle.BODY, color = theme.secondary)
-                        .copy(fontSize = theme.sized(look.previewFontSize, theme.ems(1f))),
-                    // 5.1.1 (2): with the chat's folder tags, they take the last of the lines, as in Telegram.
-                    maxLines = if (largeText) Int.MAX_VALUE else look.listPreviewLines(tags.isNotEmpty()), overflow = TextOverflow.Ellipsis,
-                            minLines = if (largeText) 1 else look.listPreviewLines(tags.isNotEmpty()), modifier = Modifier.weight(1f),
-                )
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = look.listPreviewAlign.arrangement) {
+                    if ((!theme.listActivity || doing == null) && chat.draft.isEmpty()) TGListThumbnail(store, chat, 18.dp * look.listScale)
+                    TGInlineLabel(store,
+                        when {
+                            theme.listActivity && doing != null -> buildAnnotatedString {
+                                withStyle(SpanStyle(color = theme.strong)) { append(doing) }
+                            }
+                            chat.draft.isNotEmpty() -> buildAnnotatedString {
+                                withStyle(SpanStyle(color = theme.danger)) { append(store.t("Draft") + ": " + chat.draft) }
+                            }
+                            else -> buildAnnotatedString {
+                                if (chat.out && chat.preview.isNotEmpty()) append(store.t("Tu") + ": ")
+                                // 5.1: «Ana: …» in groups, as in Telegram.
+                                else chat.previewAuthor?.let { author -> withStyle(SpanStyle(color = theme.text)) { append("$author: ") } }
+                                append(excerpt.styled(theme.secondary, theme.controlStrong))
+                            }
+                        },
+                        emoji = if ((theme.listActivity && doing != null)) emptyList() else if (chat.draft.isNotEmpty()) chat.draftEmoji else excerpt.emoji,
+                        style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush)
+                            .copy(fontSize = theme.sized(look.previewFontSize, theme.ems(1f)), textAlign = look.listPreviewAlign.text),
+                        // 5.1.1 (2): with the chat's folder tags, they take the last of the lines, as in Telegram.
+                        maxLines = if (largeText) Int.MAX_VALUE else look.listPreviewLines(tags.isNotEmpty()), overflow = TextOverflow.Ellipsis,
+                                minLines = if (largeText) 1 else look.listPreviewLines(tags.isNotEmpty()), modifier = Modifier.weight(1f, fill = look.listPreviewAlign == TGContentAlign.Auto),
+                    )
+                }
                 val flags = (if (chat.pinned) "*" else "") + (if (chat.muted) "~" else "")
                 if (flags.isNotEmpty()) {
                     // Phase 4b: TalkBack said «Fijar» and «Silenciar», what to do and not what is; the row's actions say it.
@@ -1236,7 +1318,7 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                 // 5.1: unread reactions and @-mentions before the counter, as in Telegram.
                 if (look.listBadges && chat.pollVotes > 0) {
                     Text("✓" + chat.pollVotes.coerceAtMost(999), style = theme.small(0.85f, theme.background, bold = true),
-                        modifier = Modifier.padding(start = theme.emDp(0.4f)).background(theme.badge)
+                        modifier = Modifier.padding(start = theme.emDp(0.4f)).tgBadge(theme, theme.badge)
                             .padding(horizontal = theme.emDp(0.3f)).clearAndSetSemantics {
                                 contentDescription = store.t("Unread poll votes") + " · " + chat.pollVotes
                             })
@@ -1251,7 +1333,7 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                 if (look.listBadges && chat.mentions > 0) {
                     Text("@", style = theme.small(0.85f, theme.background, bold = true), modifier = Modifier
                         .padding(start = theme.emDp(0.5f))
-                        .background(theme.badge)
+                        .tgBadge(theme, theme.badge)
                         .padding(horizontal = theme.emDp(0.4f))
                         .clearAndSetSemantics { contentDescription = store.t("Unread mentions") })
                 }
@@ -1259,7 +1341,7 @@ fun TGChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier: Modif
                 if (look.listBadges && count.isNotEmpty()) {
                     Text(count, style = theme.small(0.85f, theme.background, bold = true), modifier = Modifier
                         .padding(start = theme.emDp(0.5f))
-                        .background(if (chat.muted) theme.muted else theme.badge)
+                        .tgBadge(theme, if (chat.muted) theme.muted else theme.badge, !chat.muted)
                         .padding(horizontal = theme.emDp(0.4f))
                         .clearAndSetSemantics { contentDescription = tgUnreadLabel(chat, store::t) })
                 }
@@ -1317,11 +1399,11 @@ private fun TGArchiveRow(store: TGStore, summary: TGArchiveSummary, modifier: Mo
                 Icon(TGModernIcons.Archive, null, tint = theme.background, modifier = Modifier.size(side * 0.45f))
             }
         }
-        Text(store.t("Archivados"), style = theme.style(TGTextStyle.BODY, color = theme.title).copy(fontWeight = theme.titleWeight),
+        Text(store.t("Archivados"), style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush).copy(fontWeight = theme.titleWeight),
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (summary.chats > 0) {
             Text(count, style = theme.small(0.85f, theme.background, bold = true), modifier = Modifier
-                .background(if (summary.unmuted) theme.badge else theme.muted)
+                .tgBadge(theme, if (summary.unmuted) theme.badge else theme.muted, summary.unmuted)
                 .padding(horizontal = theme.emDp(0.4f))
                 .clearAndSetSemantics { contentDescription = spoken })
         }
@@ -1377,7 +1459,7 @@ fun TGChatAvatar(store: TGStore, chat: TGChat, size: Dp, online: Boolean = false
     Box(Modifier.size(size)) {
         Box(
             Modifier.size(size).clip(if (image != null) theme.buttonShape else CircleShape)
-                .background(Brush.verticalGradient(listOf(TGTheme.hex(top), TGTheme.hex(bottom)))),
+                .then(if (image == null) Modifier.background(Brush.verticalGradient(listOf(TGTheme.hex(top), TGTheme.hex(bottom)))) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             if (chat.isSelf) Icon(TGModernIcons.Bookmark, null, tint = Color.White, modifier = Modifier.size(size * 0.45f))
@@ -1424,43 +1506,45 @@ internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () ->
                     }
                     TGSheetItem(store.t("Cancelar")) { if (request.muting) finish {} else muting = false }
                 } else {
-                    TGSheetItem(store.t("Select")) { onDismiss(); select() }
-                    // 4.3: Web's «Vista previa»: the chat opens without marking it as read.
-                    TGSheetItem(store.t("Preview")) {
-                        store.conversation.previewNext = chat.id
-                        finish { open(TGRoute.Chat(chat)) }
-                    }
-                    // 4.3: the chat's messages for later, over the chat once it is open.
-                    if (chat.kind != "secret") TGSheetItem(store.t("Scheduled messages")) {
-                        store.conversation.scheduledNext = chat.id
-                        finish { open(TGRoute.Chat(chat)) }
-                    }
-                    TGSheetItem(store.t("Add to folder")) { onDismiss(); folders() }
-                    TGSheetItem(store.t(if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido")) {
-                        finish { if (chat.hasUnread) store.chats.markRead(chat) else store.chats.markUnread(chat) }
-                    }
-                    TGSheetItem(store.t(if (chat.pinned) "Desfijar" else "Fijar")) { finish { store.chats.pin(chat, !chat.pinned) } }
-                    TGSheetItem(store.t(if (chat.muted) "Activar sonido" else "Silenciar")) {
-                        if (chat.muted) finish { store.chats.mute(chat, false) } else muting = true
-                    }
-                    TGSheetItem(store.t(if (chat.archived) "Desarchivar" else "Archivar")) {
-                        finish { store.chats.archive(chat, !chat.archived) }
-                    }
-                    if (chat.pinned) {
-                        TGSheetItem(store.t("Move pin up")) { finish { store.chats.movePin(chat, -1) } }
-                        TGSheetItem(store.t("Move pin down")) { finish { store.chats.movePin(chat, 1) } }
-                    }
-                    // Phase 3k: a secret chat with this person, a secret chat's key, or exporting the chat; each
-                    // once this sheet has gone.
-                    store.chatTools(chat) { open(TGRoute.Chat(it)) }.forEach { tool ->
-                        TGSheetItem(tool.title(modern = false)) {
-                            scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); store.launch(tool.work) }
+                    TGClassicActions(theme.presentation.menu(TGActionMenu.Chat)) {
+                        row("select").item(store.t("Select")) { onDismiss(); select() }
+                        // 4.3: Web's «Vista previa»: the chat opens without marking it as read.
+                        row("preview").item(store.t("Preview")) {
+                            store.conversation.previewNext = chat.id
+                            finish { open(TGRoute.Chat(chat)) }
                         }
-                    }
-                    // Phase 3j: «Clear history», «Leave» or «Delete chat»: the question rises once this sheet has gone.
-                    store.endings(chat).forEach { (label, ending) ->
-                        TGSheetItem(store.t(label), danger = true) {
-                            scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); ask(ending) }
+                        // 4.3: the chat's messages for later, over the chat once it is open.
+                        if (chat.kind != "secret") row("scheduled").item(store.t("Scheduled messages")) {
+                            store.conversation.scheduledNext = chat.id
+                            finish { open(TGRoute.Chat(chat)) }
+                        }
+                        row("folder").item(store.t("Add to folder")) { onDismiss(); folders() }
+                        row("read").item(store.t(if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido")) {
+                            finish { if (chat.hasUnread) store.chats.markRead(chat) else store.chats.markUnread(chat) }
+                        }
+                        row("pin").item(store.t(if (chat.pinned) "Desfijar" else "Fijar")) { finish { store.chats.pin(chat, !chat.pinned) } }
+                        row("mute").item(store.t(if (chat.muted) "Activar sonido" else "Silenciar")) {
+                            if (chat.muted) finish { store.chats.mute(chat, false) } else muting = true
+                        }
+                        row("archive").item(store.t(if (chat.archived) "Desarchivar" else "Archivar")) {
+                            finish { store.chats.archive(chat, !chat.archived) }
+                        }
+                        if (chat.pinned) {
+                            row("move_up").item(store.t("Move pin up")) { finish { store.chats.movePin(chat, -1) } }
+                            row("move_down").item(store.t("Move pin down")) { finish { store.chats.movePin(chat, 1) } }
+                        }
+                        // Phase 3k: a secret chat with this person, a secret chat's key, or exporting the chat; each
+                        // once this sheet has gone.
+                        store.chatTools(chat) { open(TGRoute.Chat(it)) }.forEach { tool ->
+                            row(tool.menuId(chat)).item(tool.title(modern = false)) {
+                                scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); store.launch(tool.work) }
+                            }
+                        }
+                        // Phase 3j: «Clear history», «Leave» or «Delete chat»: the question rises once this sheet has gone.
+                        store.endings(chat).forEach { (label, ending) ->
+                            row(if (ending.clear) "clear" else "delete").item(store.t(label), danger = true) {
+                                scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); ask(ending) }
+                            }
                         }
                     }
                     TGSheetItem(store.t("Cancelar")) { finish {} }
@@ -1491,11 +1575,11 @@ internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () ->
 private fun TGMessage(chat: TGChat, store: TGStore, modifier: Modifier = Modifier) {
     val theme = LocalTGTheme.current
     // «Burbujas»: the message in its bubble with «Bubble corners»; off, the web's plain line.
-    val bubble = RoundedCornerShape(theme.bubbleRadius.dp)
+    val bubble = theme.chatShape(chat.out, modern = false)
     Column(
         modifier
             .fillMaxWidth()
-            .then(if (theme.bubbles) Modifier.clip(bubble).background(if (chat.out) theme.selected else theme.panel) else Modifier)
+            .then(if (theme.bubbles) Modifier.clip(bubble).tgChatBubble(theme, chat.out, if (chat.out) theme.bubbleOut ?: theme.selected else theme.bubbleIn ?: theme.panel).tgTailInset(bubble) else Modifier)
             .drawBehind {
                 if (chat.out && !theme.bubbles) drawLine(theme.line, Offset(1.dp.toPx(), 0f), Offset(1.dp.toPx(), size.height), strokeWidth = 2.dp.toPx())
             }
@@ -1503,11 +1587,12 @@ private fun TGMessage(chat: TGChat, store: TGStore, modifier: Modifier = Modifie
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f))) {
             Text(if (chat.out) store.t("Tú") else chat.name, style = theme.small(0.82f,
-                if (chat.out) theme.strong else theme.peer(chat.peerStyle).nameColor(theme.dark) ?: theme.strong, bold = true),
+                if (chat.out) theme.title else theme.peer(chat.peerStyle).nameColor(theme.dark) ?: theme.title, bold = true,
+                brush = if (chat.out || theme.peer(chat.peerStyle).nameColor(theme.dark) == null) theme.titleBrush else null),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            Text(TGChatTime.clock(chat.date), style = theme.small(0.82f, theme.muted))
+            Text(TGChatTime.clock(chat.date), style = theme.small(0.82f, theme.metadataInk(chat.out) ?: theme.muted, brush = theme.metadataBrush(chat.out)))
         }
-        TGInlineLabel(store, chat.preview, chat.previewEmoji, style = theme.style(TGTextStyle.BODY))
+        TGInlineLabel(store, chat.preview, chat.previewEmoji, style = theme.messageBody(theme.bubbleInk(chat.out) ?: theme.text, chat.out))
     }
 }
 
@@ -1666,11 +1751,13 @@ object TGChatTime {
         return today
     }
 
-    fun short(seconds: Long?): String {
+    fun short(seconds: Long?, showSeconds: Boolean = false): String {
         if (seconds == null || seconds <= 0) return ""
         val millis = seconds * 1000
         val now = System.currentTimeMillis()
-        if (millis >= startOfToday(now) && millis < tomorrow) return clock(seconds)
+        if (millis >= startOfToday(now) && millis < tomorrow) {
+            return if (showSeconds) format("HH:mm:ss", Locale.getDefault()).format(Date(millis)) else clock(seconds)
+        }
         val date = Date(millis)
         if (now - millis < 7 * 86_400_000L) return format("EEE", tgDateLocale).format(date)
         return format("dd/MM/yy", Locale.getDefault()).format(date)

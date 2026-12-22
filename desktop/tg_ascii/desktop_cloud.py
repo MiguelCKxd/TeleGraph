@@ -1,4 +1,5 @@
 """Telegram tools in the native desktop windows, scoped to one account and peer."""
+from .action_menus import action_text
 import base64
 import calendar
 import io
@@ -899,7 +900,7 @@ def navigate(view, destination):
             size = getattr(getattr(story.media, 'document', None), 'size', 0) or 0
             seen = None if destination.get('own') or peer == identity(view) else SimpleNamespace(peer=peer, id=story.id)
             view.media_dialog(story.media, tr('Historia'), kind, story.caption or '', size,
-                              story=seen, peer=peer, message=story)
+                              story=seen, peer=peer, message=story, story_name=destination.get('name') or '')
         item = destination.get('story_info')
         if item is not None and item.id == destination['story']:
             fetched(item)
@@ -981,7 +982,7 @@ def entries(view, *, composer=False):
         if cached_stats(backend, peer):
             pages.append('stats')
         pages.append('tools')
-    return [(title(page), lambda page=page: open_tool(page)) for page in pages] + extras
+    return [(action_text(page, title(page)), lambda page=page: open_tool(page)) for page in pages] + extras
 
 
 def install_composer(view):

@@ -88,11 +88,11 @@ struct TGModernProfileScreen: View {
                         if profile.startsSecret {
                             Button {
                                 Task { if let started = await store.secrets.start(chat) { go(.chat(started)) } }
-                            } label: { Label(store.t("Iniciar chat secreto"), systemImage: "lock").foregroundStyle(theme.text) }
+                            } label: { Label(store.t("Iniciar chat secreto"), systemImage: "lock").foregroundStyle(theme.textStyle) }
                         }
                         if profile.secret {
                             Button { Task { await store.secrets.show(profile.secretChat) } } label: {
-                                Label(store.t("Clave de cifrado y autodestrucción"), systemImage: "lock").foregroundStyle(theme.text)
+                                Label(store.t("Clave de cifrado y autodestrucción"), systemImage: "lock").foregroundStyle(theme.textStyle)
                             }
                         }
                     }
@@ -104,7 +104,7 @@ struct TGModernProfileScreen: View {
                 .listRowBackground(theme.panel)
                 lasting(profile)
             } else if let failed = model.failed {
-                Section { Text(failed).foregroundStyle(theme.secondary) }.listRowBackground(theme.panel)
+                Section { Text(failed).foregroundStyle(theme.secondaryStyle) }.listRowBackground(theme.panel)
             }
         }
         .frame(maxWidth: card.width)
@@ -116,9 +116,9 @@ struct TGModernProfileScreen: View {
         .tint(theme.controlStrong)
         .background {
             ZStack(alignment: .top) {
-                theme.background
+                theme.backdrop
                 if !colors.isEmpty {
-                    LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Rectangle().fill(TGTheme.paint(colors, animated: band.animated))
                         .frame(height: max(330, card.avatar + 230))
                         .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
                         .transition(.opacity)
@@ -127,6 +127,7 @@ struct TGModernProfileScreen: View {
             .ignoresSafeArea()
             .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.25), value: colors.isEmpty)
         }
+        .modifier(TGColorStopClock(enabled: card.hasMotion && !theme.reduceMotion))
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.load() }
         .task {
@@ -162,7 +163,7 @@ struct TGModernProfileScreen: View {
         }) { list in
             NavigationStack {
                 List {
-                    if list.chats.isEmpty { Text(store.t("Sin resultados.")).foregroundStyle(theme.secondary) }
+                    if list.chats.isEmpty { Text(store.t("Sin resultados.")).foregroundStyle(theme.secondaryStyle) }
                     ForEach(list.chats) { item in
                         Button {
                             chosen = item
@@ -170,7 +171,7 @@ struct TGModernProfileScreen: View {
                         } label: {
                             HStack(spacing: 12) {
                                 TGModernChatAvatar(store: store, chat: chats.chat(item.id) ?? item, size: 40)
-                                Text(item.name).foregroundStyle(theme.title).lineLimit(1)
+                                Text(item.name).foregroundStyle(theme.titleStyle).lineLimit(1)
                                 Spacer(minLength: 0)
                             }
                             .contentShape(Rectangle())
@@ -180,7 +181,7 @@ struct TGModernProfileScreen: View {
                     .listRowBackground(theme.panel)
                 }
                 .scrollContentBackground(.hidden)
-                .background(theme.background)
+                .background(theme.backgroundStyle)
                 .navigationTitle(store.t("Groups in common"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -213,10 +214,10 @@ struct TGModernProfileScreen: View {
                 if manage.viewMembers {
                     Button { membersOf = manage } label: {
                         HStack {
-                            Label(store.t("Members"), systemImage: "person.2").foregroundStyle(theme.text)
+                            Label(store.t("Members"), systemImage: "person.2").foregroundStyle(theme.textStyle)
                             Spacer()
                             if let count = profile.members, count > 0 {
-                                Text(count.formatted()).foregroundStyle(theme.secondary)
+                                Text(count.formatted()).foregroundStyle(theme.secondaryStyle)
                             }
                             Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(theme.muted)
                         }
@@ -227,7 +228,7 @@ struct TGModernProfileScreen: View {
                 if manage.manages {
                     Button { community.manage(manage) } label: {
                         HStack {
-                            Label(store.t("Ajustes"), systemImage: "gearshape").foregroundStyle(theme.text)
+                            Label(store.t("Ajustes"), systemImage: "gearshape").foregroundStyle(theme.textStyle)
                             Spacer()
                             Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(theme.muted)
                         }
@@ -256,7 +257,7 @@ struct TGModernProfileScreen: View {
                 }
                 TGInlineLabel(store: store, text: name, emoji: model.profile?.nameEmoji ?? chat.nameEmoji,
                               status: TGStatusPackButton.live(badge, store) == nil ? badge : nil)
-                    .font(theme.font(.title2, bold: true)).foregroundStyle(ink ?? theme.title)
+                    .font(theme.font(.title2, bold: true)).foregroundStyle(ink == nil ? theme.titleStyle : card.style("text", fallback: ink ?? theme.title))
                     .multilineTextAlignment(.center)
                     .onTapGesture { tgCopy(store, name) }
                     .accessibilityAddTraits(.isButton)
@@ -264,7 +265,7 @@ struct TGModernProfileScreen: View {
                 TGStatusPackButton(store: store, status: badge, font: theme.font(.title2), side: 26, modern: true)
             }
             if !status.isEmpty {
-                Text(status).font(theme.font(.subheadline)).foregroundStyle(ink?.opacity(0.8) ?? theme.secondary)
+                Text(status).font(theme.font(.subheadline)).foregroundStyle(ink == nil ? theme.secondaryStyle : card.style("text", fallback: ink ?? theme.secondary)).opacity(ink == nil ? 1 : 0.8)
                     .contentTransition(.opacity)
                     .animation(theme.spring, value: status)
             }
@@ -283,7 +284,7 @@ struct TGModernProfileScreen: View {
         .frame(maxWidth: .infinity, alignment: card.centered ? .center : .leading)
         .padding(card.padding)
         .clipped()
-        .overlay { Rectangle().strokeBorder(card.text("border_color").isEmpty ? theme.line : Color(hex: card.text("border_color")), lineWidth: CGFloat(card.number("border_width", 0))) }
+        .overlay { Rectangle().strokeBorder(card.style("border_color", fallback: theme.line), lineWidth: CGFloat(card.number("border_width", 0))) }
     }
 
     /// Round actions as Telegram's profile: mute, join, copy the link.
@@ -351,7 +352,7 @@ struct TGModernProfileScreen: View {
                     .frame(minHeight: theme.em * 1.95)
                     .padding(.horizontal, 4)
             }
-            .foregroundStyle(theme.controlStrong)
+            .foregroundStyle(theme.controlStrongStyle)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: 58)
             .background(theme.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -370,9 +371,9 @@ struct TGModernProfileScreen: View {
                     Group {
                         if profile.aboutEmoji.isEmpty { Text(LocalizedStringKey(profile.about)) }
                         else { TGInlineLabel(store: store, text: profile.about, emoji: profile.aboutEmoji) }
-                    }.foregroundStyle(theme.text)
+                    }.foregroundStyle(theme.textStyle)
                     Text(store.t(profile.kind == "user" ? "Biografia" : "Description"))
-                        .font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                        .font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
                 }
                 .padding(.vertical, 2)
                 .contextMenu {
@@ -400,9 +401,9 @@ struct TGModernProfileScreen: View {
                     Task { if let found = await model.commonChats() { common = TGCommonChats(chats: found) } }
                 } label: {
                     HStack {
-                        Label(store.t("Groups in common"), systemImage: "person.3").foregroundStyle(theme.text)
+                        Label(store.t("Groups in common"), systemImage: "person.3").foregroundStyle(theme.textStyle)
                         Spacer()
-                        Text(String(profile.common)).foregroundStyle(theme.secondary)
+                        Text(String(profile.common)).foregroundStyle(theme.secondaryStyle)
                         Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(theme.muted)
                     }
                     .contentShape(Rectangle())
@@ -418,7 +419,7 @@ struct TGModernProfileScreen: View {
                 Button { model.editor = .note } label: {
                     VStack(alignment: .leading) {
                         Text(profile.note.isEmpty ? "+" : profile.note)
-                        Text(store.t("Note (only you can see it)")).font(.footnote).foregroundStyle(theme.secondary)
+                        Text(store.t("Note (only you can see it)")).font(.footnote).foregroundStyle(theme.secondaryStyle)
                     }
                 }
             }
@@ -432,7 +433,7 @@ struct TGModernProfileScreen: View {
         Button { if copies { tgCopy(store, value) } } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(value).foregroundStyle(copies ? theme.controlStrong : theme.text).multilineTextAlignment(.leading)
-                Text(label).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                Text(label).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
             }
             .padding(.vertical, 2)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -526,7 +527,7 @@ struct TGModernSharedScreen: View {
             }
             content.frame(maxHeight: .infinity, alignment: .top)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(theme.backdrop.ignoresSafeArea())
         .navigationTitle(store.t("Shared media"))
         .toolbar {
             if model.visual, let chat = store.chats.chat(model.peer), chat.kind != "secret" {
@@ -557,7 +558,7 @@ struct TGModernSharedScreen: View {
                     } label: {
                         VStack(spacing: 5) {
                             Text(store.t(label)).font(theme.font(.subheadline, bold: on))
-                                .foregroundStyle(on ? theme.title : theme.secondary)
+                                .foregroundStyle(on ? theme.titleStyle : theme.secondaryStyle)
                                 .tgReservingWidth(of: Text(store.t(label)).font(theme.font(.subheadline, bold: true)))
                             ZStack {
                                 Capsule().fill(.clear).frame(height: 3)
@@ -589,7 +590,7 @@ struct TGModernSharedScreen: View {
         } else if let items = model.items {
             if items.isEmpty {
                 ContentUnavailableView(store.t("Sin resultados."), systemImage: TGModernProfileScreen.symbol(model.kind))
-                    .foregroundStyle(theme.secondary)
+                    .foregroundStyle(theme.secondaryStyle)
             } else if model.grid {
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
@@ -622,7 +623,7 @@ struct TGModernSharedScreen: View {
                 Button(store.t("Retry")) { Task { await model.select(model.kind) } }
                     .buttonStyle(TGModernSecondaryButtonStyle())
             }
-            .foregroundStyle(theme.secondary)
+            .foregroundStyle(theme.secondaryStyle)
         } else {
             ProgressView().tint(theme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel(store.t("Cargando..."))
@@ -639,15 +640,15 @@ struct TGModernSharedScreen: View {
                 Image(systemName: item.voice ? "waveform" : TGModernProfileScreen.symbol(model.kind))
                     .font(.body).foregroundStyle(theme.background)
                     .frame(width: 40, height: 40)
-                    .background(theme.modernBadge, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(theme.modernBadgeStyle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(link.map { $0.host() ?? $0.absoluteString } ?? item.sharedTitle).font(theme.font(.body, bold: true))
-                        .foregroundStyle(theme.text).lineLimit(1)
+                        .foregroundStyle(theme.textStyle).lineLimit(1)
                     Text(link != nil ? item.sharedTitle : item.sharedDetail).font(theme.font(.subheadline))
-                        .foregroundStyle(theme.secondary).lineLimit(1)
+                        .foregroundStyle(theme.secondaryStyle).lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                Text(TGChatTime.short(item.date)).font(theme.font(.caption)).foregroundStyle(theme.secondary)
+                Text(TGChatTime.short(item.date)).font(theme.font(.caption)).foregroundStyle(theme.secondaryStyle)
             }
             .contentShape(Rectangle())
         }

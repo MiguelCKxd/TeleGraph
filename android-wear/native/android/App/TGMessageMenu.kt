@@ -292,7 +292,7 @@ private fun TGMessageMenuDates(store: TGStore, chat: TGChat, message: TGMessage,
     val read by produceState("$label …", message, chat) {
         if (eligible) value = store.conversation.readLine(message, chat)?.removePrefix("✓✓ ") ?: "$label —"
     }
-    val style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary) else theme.small(0.85f, theme.muted)
+    val style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted)
     listOfNotNull(read.takeIf { eligible }, edited).forEachIndexed { index, text ->
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

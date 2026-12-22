@@ -137,9 +137,10 @@ internal fun tgComposerFormatting(store: TGStore, conversation: TGConversationSt
     val selected = focused && !field.selection.collapsed
     var stableSelection by remember { mutableStateOf(false) }
     val waitForTripleTap = presentation.formatPosition == "below" && presentation.formatVisibility == "selection"
-    LaunchedEffect(selected, waitForTripleTap) {
+    val tapInterval = if (presentation.doubleTapMs > 0) presentation.doubleTapMs.toLong() else 300L
+    LaunchedEffect(selected, waitForTripleTap, tapInterval) {
         // Do not move the field from under the finger between the second and third taps.
-        if (selected && waitForTripleTap) delay(300)
+        if (selected && waitForTripleTap) delay(tapInterval)
         stableSelection = selected
     }
     val visible = enabled && presentation.formatPosition != "menu" && when (presentation.formatVisibility) {

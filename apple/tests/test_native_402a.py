@@ -95,7 +95,11 @@ class AndroidPieces(unittest.TestCase):
     def test_the_tab_bar_carries_a_drop_under_the_finger(self):
         tabs = read(ANDROID / 'TGTabs.kt')
         self.assertIn('awaitEachGesture {', tabs)
-        self.assertIn('withTimeoutOrNull(250)', tabs)  # held still a quarter of a second, it lifts too
+        # Default lift at 450 * 5 / 9 = 250 ms, then the menu after another 200 ms.
+        self.assertIn('if (look.longPressMs == 0) 450L else viewConfiguration.longPressTimeoutMillis', tabs)
+        self.assertIn('val lift = holdMillis * 5 / 9', tabs)
+        self.assertIn('withTimeoutOrNull(lift)', tabs)
+        self.assertIn('withTimeoutOrNull(holdMillis - lift)', tabs)
         self.assertIn('val dropHeight = height * 1.55f', tabs)  # larger than the bar, as the system's glass
         self.assertIn('over?.let { if (it != chosen) choose(it) }', tabs)
         self.assertIn('val lit = over ?: chosen', tabs)

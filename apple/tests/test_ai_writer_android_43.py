@@ -100,6 +100,7 @@ typealias TGConversationState = State
 
 class FakeApi {
     val actions = mutableListOf<String>()
+    val previewLanguages = mutableListOf<String>()
     var remote = JSONObject().put("enabled", false)
     var failStyleRead = false
     var onApplied: () -> Unit = {}
@@ -130,6 +131,7 @@ class FakeApi {
                 formats: JSONArray, custom: JSONArray, prompt: String): Any {
         check(account == "a")
         actions.add("preview")
+        previewLanguages.add(language)
         deferredPreview?.let {
             deferredPreview = null
             withContext(NonCancellable) { it.await() }
@@ -158,6 +160,7 @@ class Conversation {
     val store = TGStore(this)
     val state get() = mutable
     val interfaceLanguage = "en"
+    var translationTarget: String? = null
     var sends = 0
     fun submit() { sends++ }
     var composeSession = 1L
@@ -215,6 +218,25 @@ fun main() {
 
     // Exercise the real session with a synchronous in-memory service. No requests on typing or opening.
     fun Conversation.editor() = WriterSession(store, chat, checkNotNull(composeInput(chat)), store.scope, TGAIOptions()) {}
+    // Asking opens the picker without generating, including the next time after cancellation.
+    val asking = Conversation()
+    val picker = asking.editor()
+    repeat(2) {
+        picker.selectTab(WriterTab.TRANSLATE)
+        check(picker.page == WriterPage.LANGUAGE && picker.mode.tab == WriterTab.STYLE)
+        check(asking.store.client.actions.isEmpty() && asking.saves == 0 && asking.sends == 0)
+        picker.back()
+    }
+    // A resolved app or fixed language is used only when the user explicitly requests translation.
+    for (resolved in listOf(asking.interfaceLanguage, "sq")) {
+        val target = Conversation().apply { translationTarget = resolved }
+        val writer = target.editor()
+        check(writer.mode.tab == WriterTab.STYLE && target.store.client.actions.isEmpty())
+        writer.selectTab(WriterTab.TRANSLATE)
+        check(writer.page == WriterPage.STYLES && writer.mode.tab == WriterTab.TRANSLATE)
+        check(writer.options.language == resolved && target.store.client.previewLanguages == listOf(resolved))
+        check(target.saves == 0 && target.sends == 0)
+    }
     val draft = Conversation()
     val api = draft.store.client
     val editor = draft.editor()

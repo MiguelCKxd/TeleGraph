@@ -262,3 +262,235 @@ html[data-list-gradient] #chatlist::before { background:var(--ui-panel, var(--pa
 .wall-gallery img {display:block;width:100%;aspect-ratio:9/14;object-fit:cover;border-radius:.9em}
 .wall-gallery span {text-overflow:ellipsis;overflow:hidden;white-space:nowrap;max-width:100%;font-size:.82em}
 [data-chat-theme] :is(.btn.primary,#send,.reaction.selected) {background-image:var(--chat-accent-fill,none)}
+
+/* Scoped gradient paints. Leave the solid colours in place in forced-colour
+   mode and in browsers that cannot clip to glyphs. */
+.gesture-setting .btn[aria-pressed=true] { border-color:var(--accent,var(--strong)); font-weight:bold; }
+.gesture-setting .numeric-slider { max-inline-size:100%; }
+.ramp-editor { display:flex; flex-wrap:wrap; align-items:start; gap:.45rem; padding:.45rem 0; }
+.ramp-preview { flex-basis:100%; block-size:44px; border-radius:var(--button-radius,10px); }
+.ramp-stop { display:grid; gap:.25rem; }
+.ramp-stop input[type=color], .ramp-stop button, button[data-ramp] { min-width:44px; min-height:44px; }
+.setting:has([data-ramp]) { flex-wrap:wrap; }
+html[data-ramp-panel] :is(.bar,.search,.app-navigation) { background-image:var(--ramp-panel); }
+html[data-ramp-badge] .row .badge:not(.muted) { background-image:var(--ramp-badge); }
+html[data-ramp-button-border] .btn { border-image:var(--ramp-button-border) 1; }
+html[data-ramp-menu-border] :is(.sheet,.composer textarea,.search input) { border-image:var(--ramp-menu-border) 1; }
+html[data-ramp-separator] #chatlist .row::after { border:0; height:1px; background:var(--ramp-separator); }
+html[data-ramp-separator][data-separators=dashed] #chatlist .row::after {
+  -webkit-mask:repeating-linear-gradient(90deg,black 0 1px,transparent 1px 3px);
+  mask:repeating-linear-gradient(90deg,black 0 1px,transparent 1px 3px);
+}
+@supports ((background-clip:text) or (-webkit-background-clip:text)) {
+  @media not (forced-colors:active) {
+    html[data-ramp-text] :is(.section .setting > span:first-child, .sheet > h3, .messages:not(.bubbles) .msg:not(.service) > .text) {
+      background-image:var(--ramp-text); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    html[data-ramp-title] :is(.bar .title:not(.with-avatar), .bar .title.with-avatar .name, .row .name) {
+      background-image:var(--ramp-title); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    html[data-ramp-secondary] :is(.row .preview, .row .when, .bar .sub, .status) {
+      background-image:var(--ramp-secondary); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    html[data-ramp-control] :is(.btn:not(.danger,.primary,[data-ramp],.ramp-stop *), .sheet .item:not(.danger)) {
+      background-image:var(--ramp-control); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    html[data-ramp-tab] :is(.app-navigation[data-style=custom] button[aria-current=page] > span:not([aria-hidden])) {
+      background-image:var(--ramp-tab); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    html[data-ramp-incoming-text] :is(.msg:not(.out,.service,.bare-art) > .text) {
+      background-image:var(--ramp-incoming-text); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    html[data-ramp-outgoing-text] :is(.msg.out:not(.service,.bare-art) > .text) {
+      background-image:var(--ramp-outgoing-text); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    html[data-ramp-incoming-metadata] :is(.msg:not(.out,.service,.pending,.failed) :is(.meta,.header-clock)) {
+      background-image:var(--ramp-incoming-metadata); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    html[data-ramp-outgoing-metadata] :is(.msg.out:not(.service,.pending,.failed) :is(.meta,.header-clock)) {
+      background-image:var(--ramp-outgoing-metadata); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    .profile-head.ramp-profile :is(.profile-names .label,.profile-names .muted) {
+      background-image:var(--ramp-profile); -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    .msg .text :is(a,code,pre,.spoiler,.emoji,.custom-emoji), .row :is(.badge,.verified-icon,.warning-icon) {
+      -webkit-text-fill-color:currentColor;
+    }
+  }
+}
+
+/* Each action consumes one equal share, even when some choices aren't available. */
+.sheet .menu-featured { display:flex; gap:.3em; padding:.3em 0; }
+.sheet .menu-featured:empty { display:none; }
+.sheet .menu-featured > button { flex:1 1 0; width:auto; min-width:0; text-align:center; padding:.5em .15em; white-space:normal; overflow-wrap:anywhere; }
+.edit-actions, .edit-featured { display:flex; flex-direction:column; }
+.edit-action { display:flex; align-items:center; min-width:0; gap:2px; border-bottom:1px solid var(--line); }
+.edit-action.moving { background:var(--selected); }
+.edit-action .menu-grip { display:grid; place-items:center; min-width:28px; min-height:44px; cursor:grab; touch-action:none; user-select:none; }
+.edit-action button.btn { min-width:32px; width:auto; padding:.25em; }
+.edit-action .action-name { border:none; flex:1; min-height:44px; min-width:0; text-align:start; overflow-wrap:anywhere; color:inherit; background:none; padding:.25em; white-space:normal; }
+.edit-action .action-name[aria-pressed=false] { color:var(--muted); }
+
+/* The mask only extends the paint. It never clips the sender's avatar,
+   media or gestures. Mirror the contour, not the gradient or message. */
+@supports ((mask-image:linear-gradient(black,black)) or (-webkit-mask-image:linear-gradient(black,black))) {
+  .bubbles [data-bubble-run] { --joined-radius:min(5px,var(--bubble-radius,0px)); }
+  .bubbles [data-bubble-run]:is([data-bubble-run=middle],[data-bubble-run=last]):not(.out) { border-start-start-radius:var(--joined-radius); }
+  .bubbles [data-bubble-run]:is([data-bubble-run=middle],[data-bubble-run=last]).out { border-start-end-radius:var(--joined-radius); }
+  .bubbles [data-bubble-run]:is([data-bubble-run=middle],[data-bubble-run=first]):not(.out) { border-end-start-radius:var(--joined-radius); }
+  .bubbles [data-bubble-run]:is([data-bubble-run=middle],[data-bubble-run=first]).out { border-end-end-radius:var(--joined-radius); }
+  .bubbles .msg.has-tail {
+    position:relative; isolation:isolate;
+    --tail-left:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 17'%3E%3Cpath d='M15 0H6V8.5A11.5 10.5 0 0 1 .25 17H15Z'/%3E%3C/svg%3E");
+    --edge-left:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 17'%3E%3Cpath d='M8.5 0V8.5C8.5 12.5 11 15.2 13.3 16.5H0' fill='none' stroke='black' transform='translate(15 0) scale(-1 1)'/%3E%3C/svg%3E");
+    --tail-right:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 17'%3E%3Cpath d='M0 0H9V8.5A11.5 10.5 0 0 0 14.75 17H0Z'/%3E%3C/svg%3E");
+    --edge-right:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 17'%3E%3Cpath d='M8.5 0V8.5C8.5 12.5 11 15.2 13.3 16.5H0' fill='none' stroke='black'/%3E%3C/svg%3E");
+  }
+  html[data-round-tails] .bubbles .msg.has-tail {
+    --tail-left:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 17'%3E%3Cpath d='M15 0H6V8.5A11.5 10.5 0 0 1 .25 17H1.5Q15 17 15 8.5Z'/%3E%3C/svg%3E");
+    --edge-left:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 17'%3E%3Cpath d='M8.5 0V8.5C8.5 12.5 11 15.2 13.3 16.5Q4.6 16.5 1.8 13.1' fill='none' stroke='black' transform='translate(15 0) scale(-1 1)'/%3E%3C/svg%3E");
+    --tail-right:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 17'%3E%3Cpath d='M0 0H9V8.5A11.5 10.5 0 0 0 14.75 17H13.5Q0 17 0 8.5Z'/%3E%3C/svg%3E");
+    --edge-right:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 17'%3E%3Cpath d='M8.5 0V8.5C8.5 12.5 11 15.2 13.3 16.5Q4.6 16.5 1.8 13.1' fill='none' stroke='black'/%3E%3C/svg%3E");
+  }
+  .bubbles .msg.has-tail::after, .bubbles .msg.has-tail > .tail-edge {
+    content:''; pointer-events:none; position:absolute; z-index:-2;
+    inset:-1px; background:inherit; border:0;
+    -webkit-mask:var(--tail-mask); mask:var(--tail-mask);
+  }
+  .bubbles .msg.has-tail > .tail-edge {
+    background:none; z-index:-1;
+  }
+  .bubbles[data-adaptive-in] .msg.has-tail:not(.out) > .tail-edge::before {
+    content:''; position:absolute; inset:0; opacity:.1; background-color:var(--bg);
+    background-image:var(--field-image,none); background-attachment:fixed;
+    background-size:var(--field-size,cover); background-position:var(--field-position,center); background-repeat:no-repeat;
+  }
+  html:not([data-no-bubble-border]) .bubbles .msg.has-tail > .tail-edge::after {
+    content:''; position:absolute; inset:0; background:var(--line);
+    -webkit-mask:var(--edge-mask); mask:var(--edge-mask);
+  }
+  html:not([dir=rtl]) .bubbles .msg.has-tail:not(.out)::after, html[dir=rtl] .bubbles .msg.has-tail.out::after,
+  html:not([dir=rtl]) .bubbles .msg.has-tail:not(.out) > .tail-edge, html[dir=rtl] .bubbles .msg.has-tail.out > .tail-edge {
+    --edge-mask:var(--edge-left) left bottom / 15px 17px no-repeat;
+    left:-7px; --tail-mask:var(--tail-left) left bottom / 15px 17px no-repeat;
+  }
+  html:not([dir=rtl]) .bubbles .msg.has-tail.out::after, html[dir=rtl] .bubbles .msg.has-tail:not(.out)::after,
+  html:not([dir=rtl]) .bubbles .msg.has-tail.out > .tail-edge, html[dir=rtl] .bubbles .msg.has-tail:not(.out) > .tail-edge {
+    --edge-mask:var(--edge-right) right bottom / 15px 17px no-repeat;
+    right:-7px; --tail-mask:var(--tail-right) right bottom / 15px 17px no-repeat;
+  }
+  .bubbles .msg[data-bubble-run].group-entry { margin-inline-start:max(2.7em,calc(2.25em + 9px)); margin-inline-end:0; }
+  .bubbles [data-bubble-run].group-entry > .sender-avatar { inset-inline-start:calc(-2.25em - 8px); }
+  html[dir=rtl] .bubbles [data-bubble-run].group-entry > .sender-avatar { left:auto; }
+  .bubbles .photo-album .msg.has-tail { margin-inline:7px; }
+}
+
+.sheet .menu-featured .item::before { content:none; }
+.sheet .menu-featured .item { justify-content:center; }
+
+/* Physical alignment is independent of writing direction and bubble placement.
+   Safe alignment keeps the first story reachable if the strip overflows. */
+html[data-story-alignment="center"] .chat-story-strip { justify-content:safe center; }
+html[data-story-alignment="left"] .chat-story-strip { justify-content:safe left; }
+html[data-story-alignment="right"] .chat-story-strip { justify-content:safe right; }
+#chatlist .row .top .name { text-align:var(--align-list-name, start); justify-content:var(--align-list-name, normal); }
+#chatlist .row .preview { text-align:var(--align-list-preview, start); }
+.msg .text { text-align:var(--align-message, inherit); }
+.composer :is(textarea, .composer-prompt) { text-align:var(--align-composer, start); }
+html[data-aligned-chat-title] .conversation-header .names { flex:1; text-align:var(--align-chat-header); }
+html[data-aligned-chat-title] .conversation-header .names .name { justify-content:var(--align-chat-header); }
+.news-story .news-copy p { text-align:var(--align-news, start); }
+.sheet > button.item { text-align:var(--align-menu, start); justify-content:var(--align-menu, normal); }
+.sheet > h3 { text-align:var(--align-sheet, inherit); }
+html #app .calls .row .name.missed { color:var(--ui-missed-call,var(--danger)); background-image:none; -webkit-text-fill-color:currentColor; }
+
+.calls .call-group { display:flex; align-items:center; gap:.3em; }
+.calls .call-group .row { flex:1; min-width:0; text-align:start; }
+.calls > .item, .calls h3 { padding:.7em var(--inset); color:var(--accent,var(--strong)); }
+.calls .row[aria-pressed=true], .call-options [aria-pressed=true] { background:var(--selected); }
+.calls .row[aria-pressed=true]::before, .call-options [aria-pressed=true]::before { content:'✓'; }
+.call-options .scroll { min-height:0; overflow:auto; }
+.call-options .item { white-space:normal; overflow-wrap:anywhere; }
+.call-options .call-qr { text-align:center; }
+.call-options .call-qr canvas { width:min(100%, 20rem); height:auto; image-rendering:pixelated; }
+@supports (background-clip:text) or (-webkit-background-clip:text) {
+  html[data-ramp-missed-call] #app .calls .row .name.missed {
+    background-image:var(--ramp-missed-call); -webkit-background-clip:text; background-clip:text;
+    -webkit-text-fill-color:transparent; color:transparent;
+  }
+}
+
+/* Paging only translates the rows. The title, search and folder controls stay put. */
+.chat-list-scroll { position:relative; }
+.chat-list-scroll #chatlist.folder-pages { touch-action:pan-y; min-height:55%; }
+.folder-peek { position:absolute; inset-inline:0; overflow:hidden; pointer-events:none; background:var(--bg); }
+#tabs .tab { -webkit-touch-callout:none; user-select:none; -webkit-user-select:none; }
+#tabs .tab.peeking { background:var(--selected); }
+.app-navigation .tab-strip button.peeking { color:var(--tab-color,var(--strong)); }
+#tabs .tab.unread-only::after { content:' ×'; color:var(--text); }
+#chatlist.ordering-tabs { opacity:.4; pointer-events:none; }
+#tabs.ordering-tabs .tab { display:flex; align-items:center; gap:.3em; padding:0; }
+#tabs .tab-grip, #tabs .tab-remove { color:inherit; border:0; background:none; padding:.35em .6em; }
+#tabs .tab-grip { touch-action:none; cursor:grab; }
+#tabs .tab-remove { min-width:var(--control); }
+#tabs .tab.moving { background:var(--selected); cursor:grabbing; }
+.tab-order-controls { display:flex; align-items:center; gap:.4em; }
+.tab-order-controls ~ *:not(.title) { display:none !important; }
+.tab-order-done, .tab-order-cancel { padding:.35em .7em; color:var(--text); font-weight:600; }
+
+/* One inherited angle for the visible document. Fixed ramps never reference it. */
+@property --tg-ramp-angle { syntax: '<angle>'; inherits: true; initial-value: 135deg; }
+@keyframes tg-ramp-turn { from { --tg-ramp-angle:135deg } to { --tg-ramp-angle:495deg } }
+.ramp-editor .ramp-toggle { flex-basis:100%; grid-column:1/-1; }
+.ramp-editor .ramp-toggle[hidden] { display:none; }
+@media (prefers-reduced-motion:no-preference) {
+  html[data-ramp-motion]:not([data-motion-off]), html:not([data-motion-off]) .ramp-preview.moving {
+    animation:tg-ramp-turn 12s steps(240,end) infinite;
+  }
+}
+
+.app-navigation button[data-ui-icon=chats] { position:relative; }
+.chats-tab-counter { position:absolute; pointer-events:none; display:grid; place-items:center;
+  top:-.15em; inset-inline-end:max(0px,calc(50% - 2.45em)); min-width:1.55em; height:1.55em;
+  padding-inline:.30em; box-sizing:border-box; border-radius:999px; font-size:clamp(11px,1em,13px);
+  line-height:1; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.chats-tab-counter[data-shape=square] { border-radius:0; }
+.chats-tab-counter[data-shape=rounded] { border-radius:.4em; }
+.chats-tab-counter[data-shape=number] { text-shadow:0 1px 2px var(--bg); }
+@supports (background-clip:text) or (-webkit-background-clip:text) {
+  .chats-tab-counter .multicolor { background-clip:text; -webkit-background-clip:text; -webkit-text-fill-color:transparent; text-shadow:none; }
+}
+
+.chat-story-create { flex:none; display:grid; justify-items:center; gap:.3em; background:none; padding:.45em 0; border:0; color:inherit; }
+.chat-story-create .story-ring { position:relative; border-color:transparent; }
+.chat-story-create b { position:absolute; bottom:0; inset-inline-end:0; display:grid; place-items:center;
+  width:1.55em; height:1.55em; border-radius:50%; background:var(--accent,var(--strong)); color:var(--accent-gradient-ink,#fff); }
+.chat-story-create span:last-child { max-width:5.4em; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+.story-fields { display:grid; gap:.7em; min-width:0; overflow-wrap:anywhere; }
+.story-fields :is(input,textarea,select,button) { max-width:100%; min-width:0; }
+.story-fields > details > summary { cursor:pointer; padding-block:.7em; }
+.story-tools { display:flex; flex-wrap:wrap; gap:.45em; margin:.4em 0; }
+.story-tools > input { flex:1 1 7em; }
+.story-matches { display:grid; gap:.4em; max-height:28vh; overflow:auto; overscroll-behavior:contain; }
+.story-collage { display:flex; flex-direction:column; width:min(100%, 30vh); aspect-ratio:9/16; margin:auto; border-radius:12px; overflow:hidden; }
+.story-collage-row { display:flex; flex:1; min-height:0; }
+.story-collage-row button { position:relative; flex:1; min-height:0; border:1px solid var(--panel); border-radius:0; background:var(--selected); color:var(--strong); padding:0; font-size:1.75em; }
+.story-collage-row canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.story-compose-preview { position:relative; width:min(100%, 24vh); aspect-ratio:9/16; margin:auto; overflow:hidden; border-radius:12px; background:#000; }
+.story-compose-preview > :is(img,video) { width:100%; height:100%; object-fit:cover; }
+.story-pin { position:absolute; touch-action:none; transform:translate(-50%,-50%); border-radius:2em; max-width:90%;
+  border:none; font-size:1.25em; padding:.2em; color:white; background:#0007; cursor:move; }
+
+.chat-story-item .story-ring { position:relative; }
+.story-live-tag { position:absolute; z-index:1; bottom:-.3em; padding:.1em .45em; background:#ce174d; color:#fff; font-size:.72em; border-radius:1em; }
+.story-live-banner { color:white; background:#ce174d; padding:.45em 1em; border-radius:1em; }

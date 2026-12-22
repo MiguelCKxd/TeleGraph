@@ -7,6 +7,17 @@ from tg_ascii_mobile.ios_group_calls import IOSGroupProxy
 
 
 class IOSGroupFramesTests(TestCase):
+    def test_live_viewer_uses_playback_and_never_asks_for_the_recording_category(self):
+        from tg_ascii_mobile.ios_calls import _activate_call_audio
+        speaker, voice = Mock(), Mock()
+        _activate_call_audio(True, speaker, voice)
+        voice.assert_not_called()
+        speaker.return_value.setCategory_error_.assert_called_once_with('AVAudioSessionCategoryPlayback', None)
+        speaker.return_value.setActive_error_.assert_called_once_with(True, None)
+        _activate_call_audio(False, speaker, voice)
+        voice.assert_called_once()
+        voice.return_value.setActive_error_.assert_called_once_with(True, None)
+
     def test_batch_preserves_latest_frame_per_camera_with_independent_throttling(self):
         proxy = IOSGroupProxy.__new__(IOSGroupProxy)
         camera = SimpleNamespace(value=1)

@@ -275,7 +275,7 @@ struct TGNotePlaybackBar: View {
                 Image(systemName: audio.playing ? "pause.fill" : "play.fill").frame(width: 40, height: 44)
             }.accessibilityLabel(store.t(audio.playing ? "Pause" : "Play"))
             Text(audio.failed ? store.t("Media unavailable.") : title)
-                .font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.text).lineLimit(1)
+                .font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.textStyle).lineLimit(1)
             Spacer(minLength: 0)
             if audio.canAddSong {
                 Button(action: addSong) {
@@ -290,8 +290,8 @@ struct TGNotePlaybackBar: View {
             Button { audio.stop() } label: {
                 Image(systemName: "xmark").frame(width: 44, height: 44)
             }.accessibilityLabel(store.t("Cerrar"))
-        }.padding(.horizontal, 8).buttonStyle(.plain).foregroundStyle(theme.controlStrong)
-            .background(theme.fill(theme.bar))
+        }.padding(.horizontal, 8).buttonStyle(.plain).foregroundStyle(theme.controlStrongStyle)
+            .background(theme.barFill)
             .overlay(alignment: .bottom) {
                 ProgressView(value: min(1, audio.elapsed / max(0.01, audio.duration))).tint(theme.strong)
             }
@@ -388,7 +388,7 @@ private struct TGFloatingNote: View {
     private func move(in area: CGRect) -> some Gesture {
         // A Button with a simultaneous drag may also fire on release if the
         // finger is still inside the moving button. Recognise exactly one action.
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+        DragGesture(minimumDistance: theme.presentation.gestures.drag(6), coordinateSpace: .global)
             .updating($dragging) { _, state, _ in state = true }
             .onChanged { value in drag = value.translation }
             .onEnded { value in
@@ -510,7 +510,7 @@ struct TGNoteBubble: View {
                 .contentShape(Circle().stroke(lineWidth: 36))
                 // 5.1: held a moment, then dragged. A drag from the first point took every swipe that began on the
                 // ring, and the chat could not be scrolled from a playing note.
-                .gesture(LongPressGesture(minimumDuration: 0.18)
+                .gesture(LongPressGesture(minimumDuration: theme.presentation.gestures.hold(0.18))
                     .sequenced(before: DragGesture(minimumDistance: 0))
                     .onChanged { value in
                         guard case .second(true, let drag) = value else { return }

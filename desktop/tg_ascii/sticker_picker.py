@@ -1,4 +1,5 @@
 """Responsive, image-only Telegram sticker and custom-emoji mosaics."""
+from .desktop_gestures import option
 from . import APP_NAME
 import tkinter as tk
 from collections import OrderedDict
@@ -152,6 +153,8 @@ class StickerGrid(ttk.Frame):
 
     def press_document(self, event, doc):
         self._pressed=(event.x,event.y)
+        self._pressed_doc = doc.id
+        self._drag_distance = option(self, 'drag_threshold')
         def preview():
             self._press_job=None
             if (self._pressed is None or self.account!=self.app.ui_account
@@ -178,13 +181,15 @@ class StickerGrid(ttk.Frame):
             def loaded(path):
                 if current() and path:self.app.request_photo(path,(204,204),painted,owner=art,valid=current)
             self.app.worker.submit(fetch(),loaded,lambda _:None)
-        self._press_job=self.after(450,preview)
+        self._press_job=self.after(option(self, 'long_press_ms', 450),preview)
         return 'break'
 
     def move(self,event):
-        if self._pressed and abs(event.x-self._pressed[0])+abs(event.y-self._pressed[1])>9:self.cancel_press()
+        if self._pressed and abs(event.x-self._pressed[0])+abs(event.y-self._pressed[1]) >= (self._drag_distance or 10):self.cancel_press()
 
     def release(self,event):
+        if self._pressed and self._drag_distance:
+            self.move(event)
         activate=self._pressed is not None and self._preview is None
         self.cancel_press()
         if activate:return self.click(event)
@@ -196,6 +201,8 @@ class StickerGrid(ttk.Frame):
         if not 0<=column<self.columns:return 'break'
         index=int(self.canvas.canvasy(event.y)//self.cell)*self.columns+column
         if 0<=index<len(self.documents):
+            if getattr(self, '_drag_distance', 0) and self._pressed_doc != self.documents[index].id:
+                return 'break'
             self.selected=self.documents[index];self.repaint.request();self.activate(self.selected)
         return 'break'
 
@@ -506,7 +513,6 @@ class _PackFeed(StickerGrid):
             return 'break'
         hit = self.hit(event)
         if hit:
-            self._pressed_doc = hit[1].id
             return self.press_document(event, hit[1])
         index = self.geometry_map.at(self.canvas.canvasy(event.y))
         if index in self.errors:

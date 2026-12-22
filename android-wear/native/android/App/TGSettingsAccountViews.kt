@@ -76,7 +76,7 @@ internal fun TGSettingPinForm(store: TGStore, settings: TGSettings, form: TGPinF
                 capitalize = false, secure = true)
         }
         if (form.note.isNotEmpty()) {
-            Text(form.note, style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.82f, theme.muted))
+            Text(form.note, style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.82f, theme.muted))
         }
     }
 }
@@ -136,14 +136,14 @@ internal fun TGSettingSiriSheet(store: TGStore, settings: TGSettings, chats: Lis
     val shown = if (words.isEmpty()) chats else chats.filter { chat -> tgSearchWords(chat.name).joinToString(" ").let { name -> words.all { it in name } } }
     TGComposeForm(store, store.t("Nombres de chats para Siri"), store.t("Guardar"), modern, ready = true, { settings.saveSiri(chosen) }, onGone) {
         Text(store.t("Siri podrá usar los nombres de los chats que selecciones en esta cuenta."),
-            style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.9f, theme.text))
+            style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.9f, theme.text, brush = theme.textBrush))
         TGComposeField(store.t("Buscar"), query, { query = it }, modern, capitalize = false)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(if (modern) 16.dp else theme.emDp(0.3f))) {
             val all = { chosen = chosen + chats.map { it.id } }
             val none = { chosen = emptySet() }
             if (modern) {
-                TextButton(all) { Text(store.t("Select all"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
-                TextButton(none) { Text(store.t("Desmarcar todos"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                TextButton(all) { Text(store.t("Select all"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
+                TextButton(none) { Text(store.t("Desmarcar todos"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
             } else {
                 TGButton(store.t("Select all"), all)
                 TGButton(store.t("Desmarcar todos"), none)

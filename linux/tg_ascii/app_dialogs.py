@@ -321,6 +321,8 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
     body._scroll_target = canvas
     body.bind('<Configure>', lambda _:content_scrollregion(canvas,item))
     canvas.bind('<Configure>', lambda e:content_width(canvas,item,e.width))
+    from .desktop_alignment import menu_style
+    button_style = menu_style(parent, look['button'] if look else 'TButton')
     for entry in entries:
         if entry is None:
             ttk.Separator(body).pack(fill='x', pady=3); continue
@@ -330,7 +332,7 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
             button=label.build_menu(body,lambda fn=callback:invoke(fn),enabled)
         else:
             button = ttk.Button(body, text=label, command=lambda fn=callback:invoke(fn), state='normal' if enabled else 'disabled', takefocus=enabled,
-                                style=look['button'] if look else 'TButton')
+                                style=button_style)
         button.pack(fill='x')
         if enabled: buttons.append(button)
     def move(step):
@@ -425,8 +427,15 @@ def popover(parent,title,anchor=None,size=(370,420)):
     top.geometry(f'{width}x{height}+{x}+{y}')
     body=ttk.Frame(top,padding=8,style='Surface.TFrame'); body.pack(fill='both',expand=True,padx=1,pady=1)
     header=ttk.Frame(body);header.pack(fill='x')
-    ttk.Label(header,text=title).pack(side='left')
+    from .desktop_alignment import local_setting, physical_anchor
+    alignment = local_setting(parent, 'align_sheet')
     ttk.Button(header,text='×',width=3,command=top.destroy).pack(side='right')
+    caption = ttk.Label(header,text=title)
+    if alignment:
+        caption.configure(anchor=physical_anchor(caption, alignment))
+        caption.pack(side='left', fill='x', expand=True)
+    else:
+        caption.pack(side='left')
     frame=ttk.Frame(body); frame.pack(fill='both',expand=True)
     outside=parent.bind('<ButtonPress-1>',lambda _:top.destroy() if top.winfo_exists() else None,add='+')
     def cleanup(event):

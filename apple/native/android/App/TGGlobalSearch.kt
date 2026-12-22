@@ -43,7 +43,7 @@ internal fun TGGlobalFilterBar(store: TGStore, chats: TGChatsState, modern: Bool
                 if (filters.archived) "Archived chats" else null,
                 if (filters.minDate + filters.maxDate > 0) "Date" else null)
             Text(names.joinToString(" · ") { store.t(it) }, Modifier.widthIn(max = 220.dp),
-                style = theme.small(0.82f, theme.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                style = theme.small(0.82f, theme.secondary, brush = theme.secondaryBrush), maxLines = 1, overflow = TextOverflow.Ellipsis)
             TGComposeButton(store.t("Reset"), modern, { store.chats.filterSearch(TGGlobalFilters()) })
         }
     }
@@ -71,7 +71,7 @@ internal fun TGGlobalFilterBar(store: TGStore, chats: TGChatsState, modern: Bool
             }
         }
         if (!datesOK) Text(store.t("Check the date range."), style = theme.small(0.9f, theme.danger))
-        else if (edit.active && !edit.accepts(chats.query)) Text(store.t("Enter two characters or select a media type."), style = theme.small(0.9f, theme.secondary))
+        else if (edit.active && !edit.accepts(chats.query)) Text(store.t("Enter two characters or select a media type."), style = theme.small(0.9f, theme.secondary, brush = theme.secondaryBrush))
         TGComposeButton(store.t("Reset"), modern, { edit = TGGlobalFilters() })
     }
     calendar?.let { start ->
@@ -114,7 +114,7 @@ internal fun TGGlobalNext(store: TGStore, chats: TGChatsState, modern: Boolean) 
     val problem = chats.searchError
     Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (problem != null) {
-            Text(problem, style = theme.small(0.9f, theme.secondary))
+            Text(problem, style = theme.small(0.9f, theme.secondary, brush = theme.secondaryBrush))
             TGComposeButton(store.t("Reintentar"), modern, store.chats::nextSearchPage)
         } else {
             TGSpinner(theme.muted)

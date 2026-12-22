@@ -11,6 +11,8 @@ public struct TGRootView: View {
     @ObservedObject var store: TGStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.scenePhase) private var homePhase
+
     public init(store: TGStore) { self.store = store }
 
     private enum Screen: Hashable { case starting, lock, chooser, login, ready }
@@ -32,7 +34,7 @@ public struct TGRootView: View {
         // bars and the tabs took a moment to build, so the screen stayed blank between the chooser or «Conectando...»
         // and the chats.
         ZStack {
-            store.theme.background.ignoresSafeArea()
+            store.theme.backdrop.ignoresSafeArea()
             if store.theme.modern {
                 switch screen {
                 case .starting: TGModernStartingView(store: store).transition(.opacity)
@@ -54,6 +56,7 @@ public struct TGRootView: View {
         // 5.1: the system's Reduce Motion counts here too, as it does on every other screen.
         .animation(reduceMotion ? nil : store.theme.spring, value: screen)
         .environment(\.tgTheme, store.theme)
+        .modifier(TGColorStopClock(enabled: store.theme.animateColorStops && !store.locked && store.stage == .ready))
         .environment(\.layoutDirection, store.rtl ? .rightToLeft : .leftToRight)
         .preferredColorScheme(store.theme.dark ? .dark : .light)
         .tint(store.theme.strong)
@@ -83,6 +86,24 @@ public struct TGRootView: View {
         .onOpenURL { url in if tgIsFolderLink(url), store.home { store.folderLink = url.absoluteString } }
         .modifier(TGMiniAppPresenter(store: store))
         .onAppear { store.start() }
+        .onChange(of: homePhase, initial: true) { _, phase in
+            if phase == .active { store.followHomeIcon() }
+        }
+        .onChange(of: store.revision) { _, _ in
+            if homePhase == .active { store.followHomeIcon() }
+        }
+        .onChange(of: store.started && !store.locked && !store.accounts.isEmpty) { _, ready in
+            if ready, homePhase == .active { store.followHomeIcon() }
+        }
+        .onReceive(store.status.$busy.removeDuplicates()) { busy in
+            if !busy, homePhase == .active, TGHomeIconLibrary.shared.hasPending {
+                // Published sends before mutation. Let perform() finish releasing the busy state.
+                Task { @MainActor in store.followHomeIcon() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: TGHomeIconLibrary.activated)) { _ in
+            if homePhase == .active { store.followHomeIcon() }
+        }
     }
 }
 
@@ -111,7 +132,7 @@ struct TGWordmark: View {
     var body: some View {
         Text(theme.name)
             .font(theme.ems(2, bold: true))
-            .foregroundStyle(theme.strong)
+            .foregroundStyle(theme.accentFill(theme.strong))
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -141,7 +162,7 @@ struct TGToast: View {
         if let text = notices.toast, notices.held == 0 {
             Text(text)
                 .font(theme.ems(1))
-                .foregroundStyle(theme.text)
+                .foregroundStyle(theme.textStyle)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, theme.emLength(0.9)).padding(.vertical, theme.emLength(0.6))
                 .frame(maxWidth: .infinity)

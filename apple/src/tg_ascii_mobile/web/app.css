@@ -273,6 +273,10 @@ dialog:not([open]) { display: none; }
 #app.wide > .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 #app.wide > .side { width: clamp(300px, 34vw, 430px); flex: none; border-inline-end: 1px solid var(--line); }
 #app.wide > .main { flex: 1; }
+/* Exchange the two open panes without moving docked windows or rebuilding the conversation. */
+#app.wide.swapped > .main { order: -2; }
+#app.wide.swapped > .divider { order: -1; }
+#app.wide.swapped > .side { border-inline-start: 1px solid var(--line); border-inline-end: 0; }
 #app.wide .btn.down { position: absolute; }
 .messages { width: 100%; max-width: 64em; margin: 0 auto; }
 @media (min-width: 760px) {
@@ -323,8 +327,8 @@ dialog:not([open]) { display: none; }
 .chooser h3 { margin: .2em 0; color: var(--strong); }
 .chooser .accounts-list { width: min(100%, 26em); display: flex; flex-direction: column; border: 1px solid var(--line); }
 .account-choice { background: none; border: 0; border-bottom: 1px dashed var(--line); text-align: start; width: 100%; cursor: pointer; }
-.divider { flex: none; width: 7px; cursor: col-resize; background: var(--line); opacity: .35; touch-action: none; }
-.divider:hover, .divider.active { opacity: 1; background: var(--text); }
+.divider { flex: none; width: 7px; cursor: col-resize; -webkit-touch-callout:none; user-select:none; background: var(--line); opacity: .35; touch-action: none; }
+.divider:focus-visible, .divider:hover, .divider.active { opacity: 1; background: var(--text); }
 #app.wide > .side.collapsed { width: 0 !important; border: 0; overflow: hidden; }
 #app.wide > .main { overflow: hidden; }
 #windows { position: fixed; inset: 0; pointer-events: none; z-index: 8; }
@@ -685,10 +689,14 @@ html[style*="--fx-menu-border:"] .sheet, html[style*="--fx-menu-border:"] .compo
 }
 
 :root { --safe-left: env(safe-area-inset-left, 0px); --safe-right: env(safe-area-inset-right, 0px); }
-#app > .bar, #app.wide > .pane:first-child > .bar { padding-left: calc(var(--safe-left) + var(--inset) - .35em); }
-#app > .bar, #app.wide > .pane:last-child > .bar, #app.wide > .pane:last-child > .winbar { padding-right: calc(var(--safe-right) + var(--inset) - .35em); }
-:root[dir=rtl] #app.wide > .pane:first-child > .bar { padding-left: calc(var(--inset) - .35em); padding-right: calc(var(--safe-right) + var(--inset) - .35em); }
-:root[dir=rtl] #app.wide > .pane:last-child > :is(.bar, .winbar) { padding-left: calc(var(--safe-left) + var(--inset) - .35em); padding-right: calc(var(--inset) - .35em); }
+#app.wide.swapped > .main > .bar { padding-inline-start: calc(var(--safe-left) + var(--inset) - .35em); }
+#app.wide.swapped > .side:has(+ .divider + .main:last-child) > .bar { padding-inline-end: calc(var(--safe-right) + var(--inset) - .35em); }
+:root[dir=rtl] #app.wide.swapped > .main > .bar { padding-inline-start: calc(var(--safe-right) + var(--inset) - .35em); }
+:root[dir=rtl] #app.wide.swapped > .side:has(+ .divider + .main:last-child) > .bar { padding-inline-end: calc(var(--safe-left) + var(--inset) - .35em); }
+#app > .bar, #app.wide:not(.swapped) > .pane:first-child > .bar { padding-left: calc(var(--safe-left) + var(--inset) - .35em); }
+#app > .bar, #app.wide:not(.swapped) > .pane:last-child > .bar, #app.wide > .pane:last-child > .winbar { padding-right: calc(var(--safe-right) + var(--inset) - .35em); }
+:root[dir=rtl] #app.wide:not(.swapped) > .pane:first-child > .bar { padding-left: calc(var(--inset) - .35em); padding-right: calc(var(--safe-right) + var(--inset) - .35em); }
+:root[dir=rtl] #app.wide:not(.swapped) > .pane:last-child > :is(.bar, .winbar) { padding-left: calc(var(--safe-left) + var(--inset) - .35em); padding-right: calc(var(--inset) - .35em); }
 #connection-alert { flex: none; display: grid; place-items: center; width: var(--control); height: var(--control);
   margin: 0; padding: 0; border: 0; border-radius: 50%; color: var(--danger); background: transparent; }
 #connection-alert:active { background: var(--selected); }
@@ -816,6 +824,9 @@ html.native-glass-on .native-glass-control { transition: none !important; }
 .story-ring { flex: none; display: grid; place-items: center; padding: 2px; border-radius: 50%; border: 2px solid var(--line); }
 .story-ring.unread { border-color: var(--strong); }
 .story-ring .avatar { border-radius: 50%; }
+/* The inline initials gradient bleeds through the antialiased edge of dark photos.
+   Keep the actual story ring, and keep the placeholder until the image loads. */
+:is(.story-ring, .story-avatar, .story-author) .avatar.photo { background-image: none !important; }
 .story-row.unread .name { text-decoration: underline; text-underline-offset: .2em; }
 .story-reacted { font-weight: 400; }
 .story-progress { display: flex; gap: 3px; padding: calc(var(--top) + .45em) calc(var(--safe-right) + .6em) .25em calc(var(--safe-left) + .6em); background: var(--panel); }
@@ -1287,6 +1298,16 @@ button.tool-item:focus-visible, button.tool-item:hover { background:var(--select
 #author-choice { border-radius:50%; flex:none; padding:0; overflow:hidden; width:var(--control); height:var(--control); }
 #author-choice .avatar { width:100%; height:100%; margin:0; }
 #author-choice .avatar, .tool-item .avatar { display:grid; place-items:center; color:white; font-weight:600; }
+.author-rows .tool-item { border-radius:var(--button-radius,.55em); }
+.author-rows .tool-item .avatar, .author-rows .tool-item img { border-radius:50%; }
+.author-rows [aria-pressed=true] { background:var(--selected); }
+.author-rows .author-tick { color:var(--strong); margin-inline-start:auto; }
+.author-rows [aria-pressed=false] .author-tick { visibility:hidden; }
+/* Keep the privacy cue legible in the space left by the four composer controls. */
+#composer-line .composer-prompt.anonymous {
+  white-space: normal; overflow-wrap: anywhere; max-height: 2.3em; line-height: 1.15;
+  inset-block: 50% auto; transform: translateY(-50%); font-size: min(.95em, 16px);
+}
 .return-posts { align-self:center; max-width:100%; }
 /* Preserve the chosen text size and reserve space for input even with a sender avatar. */
 .large-type .composer { padding-inline:min(2vw,12px); }
@@ -1419,3 +1440,15 @@ html[data-list-blur] .chat-list-scroll > #tabs:not(:empty) {
 .account-menu-line {display:flex;align-items:center;gap:.45em;max-width:100%}
 .account-menu-line .avatar {flex:none;width:2em;height:2em}
 .account-menu-name {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+
+.sheet.icon-studio { max-width: 34rem; margin-inline: auto; overflow-wrap: anywhere; }
+.icon-studio > * { flex-shrink: 0; }
+.icon-studio canvas { width: min(52vw,28vh,14rem); height: auto; margin: auto; touch-action: none; cursor: grab;
+  background: repeating-conic-gradient(var(--line) 0% 25%, transparent 25% 50%) 0 0/18px 18px; }
+.icon-studio canvas:active { cursor: grabbing; }
+.icon-studio label { display: flex; align-items: center; justify-content: space-between; gap: .6em; min-height: 44px; }
+.icon-studio label > :is(select,input) { max-width: 56%; min-width: 0; min-height: 38px; }
+.icon-studio input[type=range] { width: 52%; accent-color: var(--strong); }
+.icon-studio .icon-tools { display: flex; gap: .5em; flex-wrap: wrap; justify-content: center; }
+.icon-studio .icon-tools button { white-space: normal; min-height: 44px; }
+.story-head button.story-author { padding: 0; background: none; border: 0; min-height: 44px; text-align: start; cursor: pointer; }

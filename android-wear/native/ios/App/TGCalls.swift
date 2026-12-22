@@ -154,6 +154,91 @@ struct TGCallRecord: Identifiable, Equatable {
     }
 }
 
+/// Consecutive calls only. A different local day, status, caller or conference
+/// always starts a new row. Pagination projects the merged records in server order.
+struct TGRecentCalls: Identifiable, Equatable {
+    let first: TGCallRecord
+    private(set) var records: [TGCallRecord]
+    var id: String { first.id }
+
+    private init(_ record: TGCallRecord) {
+        first = record
+        records = [record]
+    }
+
+    static func grouped(_ records: [TGCallRecord], calendar: Calendar = .current) -> [Self] {
+        var result: [Self] = []
+        for record in records {
+            if let previous = result.last?.first, !record.conference, !previous.conference,
+               record.peer == previous.peer, record.missed == previous.missed,
+               record.date > 0, previous.date > 0,
+               calendar.isDate(Date(timeIntervalSince1970: record.date),
+                               inSameDayAs: Date(timeIntervalSince1970: previous.date)) {
+                result[result.count - 1].records.append(record)
+            } else {
+                result.append(Self(record))
+            }
+        }
+        return result
+    }
+
+    var directions: [String] {
+        if first.conference { return ["Conference call"] }
+        if first.missed { return ["Missed"] }
+        let mixed = records.contains { $0.outgoing != first.outgoing }
+        let newest = first.outgoing ? "Outgoing" : "Incoming"
+        return mixed ? [newest, first.outgoing ? "Incoming" : "Outgoing"] : [newest]
+    }
+}
+
+/// Whole-history deletion is never inferred from an empty set or an invalid ID.
+enum TGCallRemoval: Equatable {
+    case entireHistory
+    case entries([TGCallRecord])
+
+    var confirmation: String {
+        switch self {
+        case .entireHistory: "Delete the entire call history and its service messages?"
+        case .entries: "Delete these call entries and their service messages?"
+        }
+    }
+
+    struct Batch: Equatable {
+        let peer: Int64
+        let ids: [Int64]
+    }
+
+    func batches() -> [Batch] {
+        guard case .entries(let records) = self else { return [] }
+        var result: [Batch] = []
+        let byPeer = Dictionary(grouping: records, by: \.peer)
+        for peer in byPeer.keys.sorted() {
+            var seen = Set<Int64>()
+            let ids = (byPeer[peer] ?? []).map(\.message).filter { $0 > 0 && seen.insert($0).inserted }
+            for start in stride(from: 0, to: ids.count, by: 100) {
+                result.append(Batch(peer: peer, ids: Array(ids[start..<min(start + 100, ids.count)])))
+            }
+        }
+        return result
+    }
+}
+
+/// Only a local, account-bound handle can revoke this exact link. The handle
+/// is never put into the pasteboard, QR payload or share sheet.
+struct TGCallLink: Identifiable, Equatable {
+    let url: URL
+    let token: String
+    var id: URL { url }
+
+    init?(_ value: JSONValue) {
+        guard let link = value["link"]?.string, link.utf8.count < 540,
+              link.range(of: #"^https://t\.me/call/[a-zA-Z0-9_-]{1,512}\z"#, options: .regularExpression) != nil,
+              let url = URL(string: link), let token = value["token"]?.string, !token.isEmpty else { return nil }
+        self.url = url
+        self.token = token
+    }
+}
+
 /// A contact to invite into a group call.
 struct TGCallContact: Identifiable, Equatable {
     let id: Int64
@@ -305,6 +390,27 @@ public final class TGCalls: ObservableObject {
             let result = try await api.callAction(action: .string("start"), peer: Self.number(peer), video: .bool(video))
             if current(account) { receiveCall(result) }
         } catch { fail(error, account) }
+    }
+
+    /// One person starts a direct call. More than one starts one conference
+    /// with the first person, then invites only the other chosen participants.
+    func startSelected(_ peers: [Int64], video: Bool, account: String, revision: Int) async {
+        var seen = Set<Int64>()
+        let people = peers.filter { $0 > 0 && seen.insert($0).inserted }
+        guard current(account), store.revision == revision, featureOn, let first = people.first,
+              call == nil, group == nil else { return }
+        if people.count == 1, available {
+            await start(first, video: video)
+            return
+        }
+        guard groupAvailable,
+              let created = await groupAct("conference", peer: first, video: video),
+              let token = created["token"]?.string, !token.isEmpty else { return }
+        for person in people.dropFirst() {
+            guard current(account), store.revision == revision, group?.token == token,
+                  group?.conference == true, !Task.isCancelled else { return }
+            _ = await groupAct("invite", user: person)
+        }
     }
 
     /// The call's buttons (nativeCallAction): accept, end, mute, camera, screen.
@@ -715,7 +821,31 @@ public final class TGCalls: ObservableObject {
 @MainActor
 final class TGCallHistory: ObservableObject {
     @Published private(set) var missed = false
-    @Published private(set) var items: [TGCallRecord] = []
+    @Published private(set) var items: [TGCallRecord] = [] {
+        didSet { groups = TGRecentCalls.grouped(items) }
+    }
+    private(set) var groups: [TGRecentCalls] = []
+    @Published var choosing = false
+    private var selectedCall: (people: [Int64], video: Bool)?
+
+    func prepareCall(_ peers: [Int64], video: Bool) {
+        guard current(), !peers.isEmpty else { return }
+        selectedCall = (peers, video)
+        choosing = false
+    }
+
+    /// The call starts after the sheet has left, never underneath the selector.
+    func selectorClosed() {
+        defer { selectedCall = nil }
+        guard let account, let queued = selectedCall, current() else { return }
+        Task { await store.calls.startSelected(queued.people, video: queued.video, account: account, revision: revision) }
+    }
+
+    @Published private(set) var deleting = false
+    @Published private(set) var pendingLink = false
+    @Published private(set) var link: TGCallLink?
+    @Published private(set) var linkError = ""
+    private let revision: Int
     @Published private(set) var loading = false
     @Published private(set) var more = false
     @Published private(set) var tried = false
@@ -728,16 +858,19 @@ final class TGCallHistory: ObservableObject {
     init(store: TGStore) {
         self.store = store
         account = store.account
+        revision = store.revision
     }
 
-    private func current() -> Bool { store.account == account && !store.locked }
+    func current() -> Bool {
+        account != nil && store.account == account && store.revision == revision && !store.locked && store.stage == .ready
+    }
     func t(_ key: String) -> String { store.t(key) }
 
     func appear() async { if !tried { await load() } }
 
     /// «All» or «Missed»: that list from its newest call.
     func choose(missed value: Bool) async {
-        guard value != missed, current() else { return }
+        guard value != missed, current(), !deleting else { return }
         missed = value
         items = []
         next = nil
@@ -749,14 +882,15 @@ final class TGCallHistory: ObservableObject {
 
     /// The first page, or with [page] the next one («More»).
     func load(page: Bool = false) async {
-        guard current(), !loading, !page || more else { return }
+        guard current(), !loading, !deleting, !page || more else { return }
         serial += 1
         let asked = serial
         tried = true
         loading = true
         status = ""
         do {
-            let value = try await store.client.calls(offset: page ? next : nil, missed: .bool(missed))
+            let value = try await store.client.calls(offset: page ? next : nil, missed: .bool(missed),
+                                                      account: account.map(JSONValue.string))
             guard current(), asked == serial else { return }
             var seen = Dictionary((page ? items : []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var order = page ? items.map(\.id) : []
@@ -771,28 +905,117 @@ final class TGCallHistory: ObservableObject {
         } catch {
             guard current(), asked == serial else { return }
             loading = false
-            if !page { items = [] }
+            // Keep the last valid history during a transient failure.
             status = store.failureText(error) ?? ""
         }
     }
 
-    /// When it was, short, in the app's language.
-    func date(_ record: TGCallRecord) -> String {
-        guard record.date > 0 else { return "" }
-        return Self.formatter(store.language).string(from: Date(timeIntervalSince1970: record.date))
+    /// Remove only the confirmed records; a page in flight cannot put them back.
+    func remove(_ removal: TGCallRemoval, everyone: Bool) async {
+        guard let account, current(), !deleting, store.calls.historyOn else { return }
+        serial += 1
+        deleting = true
+        loading = false
+        status = ""
+        defer { deleting = false }
+        do {
+            switch removal {
+            case .entireHistory:
+                let success = try await store.client.callHistoryDelete(account: .string(account),
+                                                                        clear: .bool(true), everyone: .bool(everyone))
+                guard current() else { return }
+                guard success.bool == true else { throw URLError(.badServerResponse) }
+                items = []
+                next = nil
+                more = false
+            case .entries:
+                for batch in removal.batches() {
+                    guard current(), !Task.isCancelled else { return }
+                    let ids = batch.ids.map { JSONValue.number(Double($0)) }
+                    let success = try await store.client.callHistoryDelete(account: .string(account),
+                                                                            peer: .number(Double(batch.peer)), ids: .array(ids),
+                                                                            everyone: .bool(everyone))
+                    guard current() else { return }
+                    guard success.bool == true else { throw URLError(.badServerResponse) }
+                    let removed = Set(batch.ids)
+                    items.removeAll { $0.peer == batch.peer && removed.contains($0.message) }
+                }
+            }
+        } catch {
+            guard current() else { return }
+            let failure = store.failureText(error) ?? t("Error")
+            deleting = false
+            await load()
+            if current() { store.toast = failure }
+        }
     }
 
-    /// 5.1: every row made its own DateFormatter on every render (and the list rendered often); one per language now.
-    private static var formatters: [String: DateFormatter] = [:]
+    func openLink(_ request: TGCallLink) async {
+        guard let account, current(), !pendingLink, store.calls.featureOn, link == request else { return }
+        guard store.calls.groupAvailable else { linkError = t("Calls are unavailable on this device."); return }
+        pendingLink = true
+        linkError = ""
+        defer { pendingLink = false }
+        do {
+            let state = try await store.client.callLink(account: .string(account), action: .string("join"),
+                                                        token: .string(request.token))
+            guard current(), link == request else { return }
+            guard TGCall.from(state) != nil else { throw URLError(.badServerResponse) }
+            store.calls.receiveGroup(state)
+            choosing = false
+        } catch {
+            if current() { linkError = store.failureText(error) ?? t("Error") }
+        }
+    }
 
-    private static func formatter(_ language: String) -> DateFormatter {
-        if let known = formatters[language] { return known }
-        // As app.js's toLocaleString(dateStyle: 'short', timeStyle: 'short'): «11/12/26, 4:46».
+    func updateLink(revoke: TGCallLink? = nil) async {
+        guard let account, current(), !pendingLink, store.calls.featureOn, link == revoke else { return }
+        pendingLink = true
+        linkError = ""
+        defer { pendingLink = false }
+        do {
+            let value = try await store.client.callLink(account: .string(account), action: .string(revoke == nil ? "create" : "revoke"),
+                                                        token: revoke.map { .string($0.token) })
+            guard current() else { return }
+            if revoke != nil {
+                guard value.bool == true else { throw URLError(.badServerResponse) }
+                link = nil
+            } else {
+                guard let result = TGCallLink(value) else { throw URLError(.badServerResponse) }
+                link = result
+            }
+        } catch {
+            guard current() else { return }
+            linkError = store.failureText(error) ?? t("Error")
+        }
+    }
+
+    private var showSeconds: Bool { store.settings["show_seconds"]?.bool == true }
+
+    func shortDate(_ record: TGCallRecord) -> String {
+        TGChatTime.short(record.date, showSeconds: showSeconds)
+    }
+
+    /// Full date and time for each call in the details sheet.
+    func date(_ record: TGCallRecord) -> String {
+        guard record.date > 0 else { return "" }
+        let key = DateKey(language: store.language, seconds: showSeconds)
+        return Self.formatter(key).string(from: Date(timeIntervalSince1970: record.date))
+    }
+
+    private struct DateKey: Hashable {
+        let language: String
+        let seconds: Bool
+    }
+    private static var formatters: [DateKey: DateFormatter] = [:]
+
+    private static func formatter(_ key: DateKey) -> DateFormatter {
+        if let known = formatters[key] { return known }
         let format = DateFormatter()
-        format.locale = TGJoined.locale(language)
+        format.locale = TGJoined.locale(key.language)
         format.dateStyle = .short
-        format.timeStyle = .short
-        formatters[language] = format
+        format.timeStyle = key.seconds ? .medium : .short
+        formatters[key] = format
         return format
     }
 
@@ -808,6 +1031,8 @@ final class TGCallHistory: ObservableObject {
     /// The chat a call opens: the list's, or one made from the call.
     func chat(_ record: TGCallRecord) -> TGChat {
         if let known = store.chats.chat(record.peer) { return known }
-        return TGChat(id: record.peer, name: record.name.isEmpty ? String(record.peer) : record.name)
+        var chat = TGChat(id: record.peer, name: record.name.isEmpty ? String(record.peer) : record.name)
+        if record.peer > 0 { chat.kind = "user" }
+        return chat
     }
 }

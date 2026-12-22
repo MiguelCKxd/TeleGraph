@@ -172,6 +172,23 @@ class TextAndMetadataTests(TestCase):
         with self.assertRaisesRegex(ValueError,'Too many'):
             list(boxes(io.BytesIO(data),0,len(data),budget=[3]))
 
+    def test_camera_track_matrix_keeps_portrait_geometry(self):
+        def box(kind, data):
+            return struct.pack('>I4s', len(data) + 8, kind) + data
+        duration = bytearray(24)
+        struct.pack_into('>II', duration, 12, 1000, 1000)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'story.mp4'
+            for version in (0, 1):
+                for sine, cosine in ((1, 0), (-1, 0), (0, -1), (0, 1)):
+                    track = bytearray(84 + 12 * version)
+                    track[0] = version
+                    struct.pack_into('>5i', track, len(track) - 44, cosine << 16, sine << 16,
+                                     0, -sine << 16, cosine << 16)
+                    struct.pack_into('>II', track, len(track) - 8, 1280 << 16, 720 << 16)
+                    path.write_bytes(box(b'moov', box(b'mvhd', duration) + box(b'trak', box(b'tkhd', track))))
+                    self.assertEqual(mp4_metadata(path), (1, 720, 1280) if sine else (1, 1280, 720))
+
     def test_mp4_version_one_dimensions_and_duration(self):
         def box(kind,payload):return struct.pack('>I4s',len(payload)+8,kind)+payload
         duration=bytearray(32);duration[0]=1;struct.pack_into('>IQ',duration,20,1000,30_000)

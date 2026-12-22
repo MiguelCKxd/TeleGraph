@@ -68,7 +68,7 @@ internal fun TGMiniAppButton(store: TGStore, chat: TGChat, modern: Boolean) {
         .background(theme.controlStrong.copy(alpha = 0.12f)).clickable(role = Role.Button, onClick = open)
         .heightIn(min = 40.dp).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = theme.controlStrong),
+        Text(label, style = theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush),
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -116,7 +116,7 @@ private fun TGMiniQuestion(store: TGStore, title: String, detail: String, action
     TGModernMaterial {
         AlertDialog(onDismissRequest = cancel, containerColor = theme.panel,
             shape = RoundedCornerShape(if (theme.modern) 24.dp else theme.menuRadius.dp),
-            title = { Text(store.t(title), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong)) },
+            title = { Text(store.t(title), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush)) },
             text = {
                 Column {
                     Text(detail, style = theme.style(TGTextStyle.BODY), maxLines = 5, overflow = TextOverflow.Ellipsis)
@@ -228,7 +228,7 @@ private fun TGMiniPopup(page: TGMiniPage, data: JSONObject) {
     TGModernMaterial {
         AlertDialog(onDismissRequest = { page.dismissPopup(null) }, containerColor = theme.panel,
             shape = RoundedCornerShape(if (theme.modern) 24.dp else theme.menuRadius.dp),
-            title = { Text(page.title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong)) },
+            title = { Text(page.title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush)) },
             text = { Column { message() } },
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
@@ -261,7 +261,7 @@ private fun TGMiniHeader(page: TGMiniPage) {
                 style = theme.style(TGTextStyle.BODY, color = ink ?: theme.controlStrong))
         }
         Column(Modifier.weight(1f).then(pill).padding(horizontal = 8.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(page.title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = ink ?: theme.strong),
+            Text(page.title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = ink ?: theme.title),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(page.origin.removePrefix("https://"), style = theme.style(TGTextStyle.CAPTION, color = ink ?: theme.secondary),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)

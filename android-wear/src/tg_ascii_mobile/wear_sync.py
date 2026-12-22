@@ -28,6 +28,16 @@ def decode_appearance(data):
                 if isinstance(paint, dict) and all(isinstance(paint.get(key), str) and
                                                    re.fullmatch(r'#[0-9a-fA-F]{6}', paint[key]) for key in stops):
                     palette.setdefault('gradients', {})[role] = {key: paint[key] for key in stops}
+                    from .color_stops import checked
+                    colors = paint.get('colors')
+                    if checked(colors, 2) and colors[0] == paint['start'] and colors[-1] == paint['end']:
+                        palette['gradients'][role]['colors'] = colors
+        mode, target = values.get('translation_mode'), values.get('translation_language')
+        if mode == 'ask':
+            palette.update(translation_mode=mode, translation_language='')
+        elif (mode in ('auto', 'fixed') and isinstance(target, str) and target != 'de'
+              and re.fullmatch('[a-z]{2,3}', target)):
+            palette.update(translation_mode=mode, translation_language=target)
         # Older phones omit these preferences. An explicit False is different.
         for key in ('show_seconds', 'large_emoji'):
             if type(values.get(key)) is bool:

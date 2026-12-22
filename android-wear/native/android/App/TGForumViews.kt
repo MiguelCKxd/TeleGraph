@@ -115,7 +115,7 @@ internal fun TGTopicDraftLabel(store: TGStore, topic: TGForumTopic) {
 @Composable
 internal fun TGUnsupportedDraftNotice(store: TGStore) {
     val theme = LocalTGTheme.current
-    Text(store.t("Unsupported draft. Changes stay on this device."), style = theme.small(0.86f, theme.secondary),
+    Text(store.t("Unsupported draft. Changes stay on this device."), style = theme.small(0.86f, theme.secondary, brush = theme.secondaryBrush),
         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
 }
 
@@ -177,7 +177,7 @@ internal fun TGForumScreen(store: TGStore, chats: TGChatsState, seed: TGChat, op
                 TGConnectionStatus(store, shell.connection) { scope.launch { store.chats.reconnect() } }
             }
             Row(
-                Modifier.fillMaxWidth().background(theme.bar).tgSeparator(theme, "solid", color = theme.line)
+                Modifier.fillMaxWidth().tgPanel(theme).tgSeparator(theme, "solid", color = theme.line)
                     .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f)),
@@ -230,7 +230,7 @@ internal fun TGForumScreen(store: TGStore, chats: TGChatsState, seed: TGChat, op
                             ) {
                                 TGTopicIcon(store, topic, theme.emDp(1.9f), square = true)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.1f))) {
-                                    Text(topic.title, style = theme.style(TGTextStyle.BODY, color = theme.title).copy(fontWeight = theme.titleWeight),
+                                    Text(topic.title, style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush).copy(fontWeight = theme.titleWeight),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     TGTopicDraftLabel(store, topic)
                                     if (status.isNotEmpty()) {
@@ -242,15 +242,15 @@ internal fun TGForumScreen(store: TGStore, chats: TGChatsState, seed: TGChat, op
                                         modifier = Modifier.semantics { contentDescription = store.t("Fijar") })
                                 }
                                 if (topic.mentions > 0) {
-                                    Text("@" + topic.mentions, style = theme.small(0.85f, theme.controlStrong),
+                                    Text("@" + topic.mentions, style = theme.small(0.85f, theme.controlStrong, brush = theme.controlStrongBrush),
                                         modifier = Modifier.semantics { contentDescription = store.t("Unread mentions") + " · " + topic.mentions })
                                 }
                                 if (topic.pollVotes > 0) {
-                                    Text("✓" + topic.pollVotes, style = theme.small(0.85f, theme.controlStrong),
+                                    Text("✓" + topic.pollVotes, style = theme.small(0.85f, theme.controlStrong, brush = theme.controlStrongBrush),
                                         modifier = Modifier.semantics { contentDescription = store.t("Unread poll votes") + " · " + topic.pollVotes })
                                 }
                                 if (topic.reactions > 0) {
-                                    Text("♡" + topic.reactions, style = theme.small(0.85f, theme.controlStrong))
+                                    Text("♡" + topic.reactions, style = theme.small(0.85f, theme.controlStrong, brush = theme.controlStrongBrush))
                                 }
                                 if (topic.unread > 0) {
                                     Text(topic.unread.toString(), style = theme.small(0.85f, theme.background).copy(fontWeight = FontWeight.Bold),
@@ -312,9 +312,9 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
     }
 
     TGModernMaterial {
-        Box(Modifier.fillMaxSize().background(theme.background)) {
+        Box(Modifier.fillMaxSize().tgBackground(theme)) {
             Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
+                Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
                     Row(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(12.dp))
@@ -322,7 +322,7 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                         verticalAlignment = Alignment.CenterVertically) {
                         TGModernChatAvatar(store, chat, 40.dp)
                         Spacer(Modifier.size(10.dp))
-                        Text(chat.name, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(),
+                        Text(chat.name, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = tgReadableLines(),
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.tgHeading())
                     }
                     IconButton({ store.openPanel("forum_view", chat.id) }) {
@@ -368,7 +368,7 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                             Row(Modifier.fillMaxWidth().height(120.dp), horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically) {
                                 if (rows == null) CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                                else Text(state.failed ?: store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                                else Text(state.failed ?: store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                             }
                         }
                         items(rows.orEmpty(), key = { it.id }) { topic ->
@@ -386,11 +386,11 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                                 ) {
                                     TGTopicIcon(store, topic, 40.dp)
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(topic.title, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title),
+                                        Text(topic.title, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title, brush = theme.titleBrush),
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         TGTopicDraftLabel(store, topic)
                                         if (status.isNotEmpty()) {
-                                            Text(status, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary),
+                                            Text(status, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush),
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
@@ -398,15 +398,15 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                                         Icon(TGModernIcons.Pin, store.t("Fijar"), tint = theme.secondary, modifier = Modifier.size(16.dp))
                                     }
                                     if (topic.mentions > 0) {
-                                        Text("@" + topic.mentions, style = theme.small(0.85f, theme.controlStrong),
+                                        Text("@" + topic.mentions, style = theme.small(0.85f, theme.controlStrong, brush = theme.controlStrongBrush),
                                             modifier = Modifier.semantics { contentDescription = store.t("Unread mentions") + " · " + topic.mentions })
                                     }
                                     if (topic.pollVotes > 0) {
-                                        Text("✓" + topic.pollVotes, style = theme.small(0.85f, theme.controlStrong),
+                                        Text("✓" + topic.pollVotes, style = theme.small(0.85f, theme.controlStrong, brush = theme.controlStrongBrush),
                                             modifier = Modifier.semantics { contentDescription = store.t("Unread poll votes") + " · " + topic.pollVotes })
                                     }
                                     if (topic.reactions > 0) {
-                                        Text("♡" + topic.reactions, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong))
+                                        Text("♡" + topic.reactions, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong, brush = theme.controlStrongBrush))
                                     }
                                     if (topic.unread > 0) {
                                         Text(topic.unread.toString(), style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.background),
@@ -427,7 +427,7 @@ internal fun TGModernForumScreen(store: TGStore, chats: TGChatsState, seed: TGCh
                         }
                         if (mine && state.more) item("more") {
                             TextButton({ scope.launch { forums.loadMore() } }, Modifier.fillMaxWidth(), enabled = !state.busy) {
-                                Text(store.t("Cargar más"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                                Text(store.t("Cargar más"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                             }
                         }
                     }
@@ -530,9 +530,9 @@ internal fun TGTopicPromptSheet(store: TGStore, prompt: TGTopicPrompt, modern: B
                 shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
                 Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(heading, style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.strong), maxLines = 2,
+                        Text(heading, style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = 2,
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.tgHeading().weight(1f))
-                        TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                        TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                     }
                     if (!deleting) {
                         BasicTextField(
@@ -545,17 +545,17 @@ internal fun TGTopicPromptSheet(store: TGStore, prompt: TGTopicPrompt, modern: B
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onAny = { submit() }),
                             modifier = Modifier.fillMaxWidth().focusRequester(focus).tgPanelEffects(theme, theme.modernFieldShape)
-                                .clip(theme.modernFieldShape).background(theme.background).padding(14.dp)
+                                .clip(theme.modernFieldShape).tgBackground(theme).padding(14.dp)
                                 .semantics { contentDescription = store.t("Nombre del tema") },
                             decorationBox = { inner ->
                                 Box {
-                                    if (title.isEmpty()) Text(store.t("Nombre del tema"), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                                    if (title.isEmpty()) Text(store.t("Nombre del tema"), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                                     inner()
                                 }
                             },
                         )
                     } else {
-                        Text(store.t("Eliminar tema y todos sus mensajes"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary))
+                        Text(store.t("Eliminar tema y todos sus mensajes"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush))
                     }
                     problem?.let { Text(it, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.danger)) }
                     TGModernPrimaryButton(submit, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = ready) {

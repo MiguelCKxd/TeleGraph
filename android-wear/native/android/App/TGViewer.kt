@@ -476,7 +476,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                         // towards the edge closes even when short, one back towards the middle does not.
                         release = velocity
                         val toward = velocity == 0f || (velocity > 0) == (drag > 0)
-                        if (abs(drag) > with(density) { 140.dp.toPx() } && toward || abs(velocity) > 2400f && toward) leave()
+                        if (abs(drag) > with(density) { 140.dp.toPx() } * theme.presentation.swipeScale && toward || abs(velocity) > 2400f && toward) leave()
                         else animate(drag, 0f, velocity, theme.spring()) { value, _ -> drag = value }
                     },
                 ),
@@ -543,7 +543,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                             TGModernMaterial {
                                 DropdownMenu(asking, { asking = false }, containerColor = theme.fill(theme.panel)) {
                                     listOf("Replace it in the message" to true, "Send it as a new photo" to false).forEach { (label, inPlace) ->
-                                        DropdownMenuItem({ Text(store.t(label), style = theme.style(TGTextStyle.BODY, color = theme.control)) },
+                                        DropdownMenuItem({ Text(store.t(label), style = theme.style(TGTextStyle.BODY, color = theme.control, brush = theme.controlBrush)) },
                                             { asking = false; replacing = inPlace; editing = photo })
                                     }
                                 }
@@ -556,7 +556,7 @@ private fun TGViewerContent(store: TGStore, request: TGViewerRequest, modern: Bo
                             TGModernMaterial {
                                 DropdownMenu(saving, { saving = false }, containerColor = theme.fill(theme.panel)) {
                                     listOf("Guardar en archivos" to "save", "Guardar en galería" to "save_gallery").forEach { (label, action) ->
-                                        DropdownMenuItem({ Text(store.t(label), style = theme.style(TGTextStyle.BODY, color = theme.control)) },
+                                        DropdownMenuItem({ Text(store.t(label), style = theme.style(TGTextStyle.BODY, color = theme.control, brush = theme.controlBrush)) },
                                             { saving = false; export(action) })
                                     }
                                 }

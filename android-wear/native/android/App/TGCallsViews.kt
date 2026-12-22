@@ -5,6 +5,19 @@
 // volume, inviting and a conference) rise over any screen. The model is TGCalls.kt; as native/ios/App/TGCallsViews.swift.
 package org.tgas.nativeui
 
+import android.content.Intent
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -143,7 +156,7 @@ internal fun TGCallLayer(store: TGStore, modern: Boolean) {
  *  5.1: decoded during composition on the main thread, and collected by the whole call screen. Now only this
  *  picture follows its camera's bytes, decodes them away from the main thread and keeps the last frame meanwhile. */
 @Composable
-private fun rememberFrame(picture: TGCallPicture?): ImageBitmap? =
+internal fun rememberFrame(picture: TGCallPicture?): ImageBitmap? =
     androidx.compose.runtime.produceState(picture?.decoded as? ImageBitmap, picture) {
         picture?.bytes?.collect { bytes ->
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -383,7 +396,7 @@ private fun TGClassicGroupCall(store: TGStore, calls: TGCalls, group: TGCall, de
                                 .padding(horizontal = theme.emDp(0.4f)), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
                                 TGChatAvatar(store, TGChat(id = person.id, name = person.name), 30.dp)
-                                Text(store.personLine(person), style = theme.small(0.95f, theme.text), maxLines = 1,
+                                Text(store.personLine(person), style = theme.small(0.95f, theme.text, brush = theme.textBrush), maxLines = 1,
                                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 Text(store.marks(person), style = theme.small(0.85f, theme.muted))
                             }
@@ -692,7 +705,7 @@ private fun TGCallVolumeSheet(store: TGStore, calls: TGCalls, person: TGCallPers
     }
     if (!modern) {
         TGSheet(gone, sheet, name) {
-            Text(store.t("Volume (%)") + ": ${value.roundToInt()}", style = theme.small(1f, theme.text),
+            Text(store.t("Volume (%)") + ": ${value.roundToInt()}", style = theme.small(1f, theme.text, brush = theme.textBrush),
                 modifier = Modifier.padding(horizontal = theme.emDp(0.4f)))
             slider(Modifier.padding(horizontal = theme.emDp(0.4f)))
             TGSheetItem(store.t("Save")) { then(true) }
@@ -700,10 +713,10 @@ private fun TGCallVolumeSheet(store: TGStore, calls: TGCalls, person: TGCallPers
         }
     } else {
         TGToolModernSheet(sheet, name, store.t("Cancelar"), { then(false) }, gone, trailing = {
-            TextButton({ then(true) }) { Text(store.t("Save"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong)) }
+            TextButton({ then(true) }) { Text(store.t("Save"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
         }) {
             Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp, top = 8.dp)) {
-                Text(store.t("Volume (%)"), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                Text(store.t("Volume (%)"), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     slider(Modifier.weight(1f))
                     Text("${value.roundToInt()}", style = theme.style(TGTextStyle.BODY), textAlign = TextAlign.End,
@@ -759,7 +772,7 @@ private fun TGCallInviteSheet(store: TGStore, calls: TGCalls, people: List<TGCal
                         .padding(horizontal = 4.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TGModernChatAvatar(store, TGChat(id = person.id, name = person.name), 36.dp)
-                        Text(person.name, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong), maxLines = 1,
+                        Text(person.name, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush), maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -770,146 +783,304 @@ private fun TGCallInviteSheet(store: TGStore, calls: TGCalls, people: List<TGCal
 
 // ---- the history
 
-private val HISTORY_TABS = listOf("all" to "All", "missed" to "Missed")
+private val HISTORY_TABS = listOf("all" to "All calls", "missed" to "Missed calls")
 
-/** «Calls»: [openChat] goes to a call's chat, [close] back to the list of chats. */
+private data class TGRemoveCalls(val rows: List<TGCallRecord> = emptyList(), val clear: Boolean = false)
+
+/** Keep the tab's history, but scope selections and destructive confirmations to this visible screen. */
 @Composable
-internal fun TGCallsScreen(store: TGStore, modern: Boolean, openChat: (TGChat) -> Unit, close: () -> Unit) {
-    // 5.1: only the account (the whole shell recomposed the history on every toast or busy change).
-    val account by store.rememberShell { it.account }
-    // Another account has other calls: the history starts again.
-    // 5.1: as a bottom tab its model lives in the store (TGStore.tabModel): going to another tab and back no longer
-    // loads the history from nothing.
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun TGCallsScreen(store: TGStore, modern: Boolean, openChat: (TGChat) -> Unit, close: () -> Unit,
+                           openProfile: (TGChat) -> Unit) {
+    val owner by store.rememberShell { it.account to it.revision }
     val root = LocalTGTabRoot.current
-    val history = remember(account, root) { if (root) store.tabModel("calls") { TGCallHistory(store) } else TGCallHistory(store) }
+    val history = remember(owner, root) { if (root) store.tabModel("calls") { TGCallHistory(store) } else TGCallHistory(store) }
     val state by history.state.collectAsState()
     val calls by store.calls.state.collectAsState()
-    // 5.1: a kept tab shows its list at once and brings it up to date in place (new calls since it was last shown).
     LaunchedEffect(history) { if (history.state.value.tried) history.load() else history.appear() }
-    // A conference opens its invitation (while you can join it); any other call opens its chat.
+    var editing by remember(history, state.missed) { mutableStateOf(false) }
+    var selected by remember(history, editing) { mutableStateOf(emptySet<String>()) }
+    var details by remember(history) { mutableStateOf<TGCallGroup?>(null) }
+    var remove by remember(history) { mutableStateOf<TGRemoveCalls?>(null) }
+    var invitation by remember(history) { mutableStateOf<TGCreatedCallLink?>(null) }
+    val groups = remember(state.items) { TGCallGroup.from(state.items) }
+    val chosen = remember(state.items, selected) { state.items.filter { it.id in selected } }
+    val theme = LocalTGTheme.current
+    val canDial = store.calls.featureOn
+    val canEdit = store.calls.historyOn && !state.busy && !state.loading
+    val pick = { history.picking(true) }
     val open: (TGCallRecord) -> Unit = { record ->
-        if (record.conference && calls.groupAvailable && store.calls.featureOn) {
-            store.launch { store.calls.openConference(record.peer, record.message) }
+        if (record.conference && calls.groupAvailable && canDial) {
+            store.launch { if (history.current()) store.calls.openConference(record.peer, record.message) }
         } else openChat(history.chat(record))
     }
-    if (modern) TGModernCallHistory(store, history, state, open, close) else TGClassicCallHistory(store, history, state, open, close)
-}
+    BackHandler(enabled = editing && remove == null) { editing = false }
 
-@Composable
-private fun TGClassicCallHistory(store: TGStore, history: TGCallHistory, state: TGCallHistory.State, open: (TGCallRecord) -> Unit,
-                                 close: () -> Unit) {
-    val theme = LocalTGTheme.current
-    Box(Modifier.fillMaxSize()) {
-        TGBackdrop(store)
-        Column(Modifier.fillMaxSize()) {
-            TGBar {
-                // 4.0.1: a bottom tab's base has no way back.
-                if (!LocalTGTabRoot.current) TGSymbolButton("<", store.t("Volver"), close)
-                TGBarTitle(store.t("Calls"))
-            }
-            TGTabs(store, HISTORY_TABS, { (it == "missed") == state.missed }) { store.launch { history.choose(it == "missed") } }
-            key(state.missed) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = theme.emDp(2f))) {
-                    itemsIndexed(state.items, key = { _, record -> record.id }) { _, record ->
-                        Row(Modifier.fillMaxWidth().tgSeparator(theme, "dashed", color = theme.line).clickable(role = Role.Button) { open(record) }
-                            .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f)),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f))) {
-                            TGChatAvatar(store, history.chat(record), 40.dp)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
-                                    Text(record.name, style = theme.small(1f, if (record.missed) theme.danger else theme.strong, bold = true),
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Text(history.date(record), style = theme.small(0.8f, theme.muted), maxLines = 1)
-                                }
-                                Text(history.detail(record), style = theme.small(0.9f, theme.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
+    val list: @Composable () -> Unit = {
+        key(state.missed) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 8.dp, bottom = 40.dp)) {
+                if (editing) item {
+                    val clear = chosen.isEmpty()
+                    TGComposeButton(if (clear) store.t("Clear call history") else store.t("Eliminar") + " (${chosen.size})",
+                        modern, { remove = TGRemoveCalls(chosen, clear) }, danger = true, enabled = canEdit,
+                        modifier = Modifier.padding(vertical = 8.dp))
+                } else if (canDial) item {
+                    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = pick)
+                        .padding(vertical = 12.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Box(Modifier.size(42.dp).clip(CircleShape).background(theme.controlStrong.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center) { TGNewCallIcon(null) }
+                        Text(store.t("New call"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong,
+                            brush = theme.controlStrongBrush))
                     }
-                    item {
-                        Column(Modifier.fillMaxWidth().padding(vertical = theme.emDp(0.8f)), horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
-                            when {
-                                state.loading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
-                                    Text(store.t("Cargando..."), style = theme.small(0.9f, theme.muted))
-                                    TGSpinner(theme.muted)
-                                }
-                                state.status.isNotEmpty() -> Text(state.status, style = theme.small(0.9f, theme.danger), textAlign = TextAlign.Center)
-                                state.tried && state.items.isEmpty() -> Text(store.t("Sin resultados."), style = theme.small(0.9f, theme.muted))
+                }
+                item {
+                    Text(store.t("Recent calls"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title,
+                        brush = theme.titleBrush), modifier = Modifier.tgHeading().padding(start = 6.dp, top = 14.dp, bottom = 6.dp))
+                }
+                itemsIndexed(groups, key = { _, group -> group.key }) { index, group ->
+                    if (index > 0 && modern) HorizontalDivider(Modifier.padding(start = 68.dp), color = theme.line)
+                    val checked = editing && group.rows.all { it.id in selected }
+                    TGCallHistoryRow(store, history, modern, group, editing, checked, {
+                        if (editing) {
+                            val ids = group.rows.mapTo(HashSet()) { it.id }
+                            selected = if (checked) selected - ids else selected + ids
+                        } else open(group.first)
+                    }, { details = group })
+                }
+                item {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        when {
+                            state.loading || state.busy -> Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (modern) CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)) else TGSpinner(theme.muted)
+                                Text(store.t("Cargando..."), style = theme.small(0.9f, theme.muted))
                             }
-                            if (state.more && !state.loading) TGButton(store.t("More"), { store.launch { history.load(page = true) } })
+                            state.status.isNotEmpty() -> {
+                                Text(state.status, style = theme.small(0.9f, theme.danger), textAlign = TextAlign.Center)
+                                TGComposeButton(store.t("Reintentar"), modern, { store.launch { history.load() } })
+                            }
+                            state.tried && state.items.isEmpty() -> Text(store.t("Sin resultados."), style = theme.small(0.9f, theme.muted))
                         }
+                        if (state.more && !state.loading && !state.busy) TGComposeButton(store.t("More"), modern,
+                            { store.launch { history.load(page = true) } })
                     }
                 }
             }
         }
+    }
+    val edit = if (editing) store.t("Listo") else store.t("Editar")
+    val toggle = { editing = !editing }
+    val filter: (String) -> Unit = { store.launch { history.choose(it == "missed") } }
+    if (!modern) Box(Modifier.fillMaxSize()) {
+        TGBackdrop(store)
+        Column(Modifier.fillMaxSize()) {
+            TGBar {
+                if (!root) TGSymbolButton("<", store.t("Volver"), close)
+                TGBarTitle(store.t("Calls"))
+                TGComposeButton(edit, false, toggle, enabled = canEdit || editing)
+                if (canDial && !editing) TGSymbolButton("+", store.t("New call"), pick)
+            }
+            TGTabs(store, HISTORY_TABS, { (it == "missed") == state.missed }, filter)
+            list()
+        }
+    } else TGModernMaterial {
+        val scope = rememberCoroutineScope()
+        var refreshing by remember { mutableStateOf(false) }
+        Column(Modifier.fillMaxSize().tgBackground(theme)) {
+            val tabs: @Composable (Modifier) -> Unit = { mod ->
+                SingleChoiceSegmentedButtonRow(mod) {
+                    HISTORY_TABS.forEachIndexed { index, (value, label) ->
+                        SegmentedButton((value == "missed") == state.missed, { filter(value) },
+                            SegmentedButtonDefaults.itemShape(index, HISTORY_TABS.size), icon = {},
+                            colors = SegmentedButtonDefaults.colors(activeContainerColor = theme.strong.copy(alpha = 0.18f),
+                                activeContentColor = theme.strong, inactiveContainerColor = Color.Transparent,
+                                inactiveContentColor = theme.text, activeBorderColor = theme.line, inactiveBorderColor = theme.line)) {
+                            Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE), textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().tgPanel(theme, theme.fill(theme.bar))) {
+                val stacked = maxWidth < (if (root) 340.dp else 400.dp) || LocalDensity.current.fontScale > 1.15f
+                Column {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!root) IconButton(close) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong)
+                        }
+                        TGComposeButton(edit, true, toggle, enabled = canEdit || editing,
+                            modifier = Modifier.widthIn(max = this@BoxWithConstraints.maxWidth * 0.32f))
+                        if (stacked) Text(store.t("Calls"), modifier = Modifier.weight(1f).tgHeading(), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                            style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush))
+                        else tabs(Modifier.weight(1f))
+                        if (canDial && !editing) IconButton(pick) { TGNewCallIcon(store.t("New call")) }
+                        else Spacer(Modifier.size(48.dp))
+                    }
+                    if (stacked) tabs(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+                }
+            }
+            PullToRefreshBox(refreshing, {
+                if (!editing) scope.launch { refreshing = true; try { history.load() } finally { refreshing = false } }
+            }, Modifier.fillMaxSize()) { list() }
+        }
+    }
+    val deleting = remove
+    val group = details
+    val created = invitation
+    when {
+        deleting != null -> TGCallDeleteSheet(store, modern, deleting, { remove = null }) { everyone ->
+            remove = null
+            editing = false
+            store.launch { history.delete(deleting.rows, everyone, deleting.clear) }
+        }
+        group != null -> TGCallDetailsSheet(store, history, group, modern, { details = null }, { rows ->
+            details = null
+            remove = TGRemoveCalls(rows)
+        }, openChat, openProfile, open)
+        created != null -> TGCallLinkSheet(store, history, created, modern) { invitation = null }
+        state.picking -> TGNewCallSheet(store, history, modern, { history.picking(false) }) { entry ->
+            history.picking(false)
+            invitation = entry
+        }
+    }
+}
+
+@Composable
+private fun TGCallChoice(checked: Boolean, modifier: Modifier = Modifier) {
+    val theme = LocalTGTheme.current
+    Checkbox(checked, null, modifier = modifier, colors = CheckboxDefaults.colors(checkedColor = theme.controlStrong,
+        checkmarkColor = theme.background, uncheckedColor = theme.secondary))
+}
+
+@Composable
+private fun TGNewCallIcon(description: String?) {
+    val tint = LocalTGTheme.current.controlStrong
+    Box(Modifier.size(26.dp)) {
+        Icon(TGModernIcons.Call, description, Modifier.size(20.dp).align(Alignment.BottomStart), tint = tint)
+        Icon(Icons.Filled.Add, null, Modifier.size(15.dp).align(Alignment.TopEnd), tint = tint)
+    }
+}
+
+@Composable
+private fun TGCallHistoryRow(store: TGStore, history: TGCallHistory, modern: Boolean, group: TGCallGroup,
+                              editing: Boolean, checked: Boolean, open: () -> Unit, details: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val first = group.first
+    val contact = history.chat(first)
+    val tone = if (first.missed) theme.missedCall else theme.title
+    val brush = if (first.missed) theme.brush("p:missed_call_color") else theme.titleBrush
+    val count = if (group.rows.size > 1) " (${group.rows.size})" else ""
+    val action = if (editing) Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = { open() })
+        else Modifier.clickable(role = Role.Button, onClick = open)
+    Row(Modifier.fillMaxWidth().then(if (modern) Modifier else Modifier.tgSeparator(theme, "dashed", color = theme.line))
+        .then(action).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (editing) TGCallChoice(checked, Modifier.padding(end = 4.dp))
+        if (first.outgoing) Icon(TGModernIcons.CallMade, null, Modifier.size(16.dp), tint = theme.muted)
+        else Spacer(Modifier.width(16.dp))
+        if (modern) TGModernChatAvatar(store, contact, 44.dp) else TGChatAvatar(store, contact, 40.dp)
+        Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(first.name.ifEmpty { contact.name } + count, style = theme.style(TGTextStyle.BODY,
+                color = tone, bold = true, brush = brush), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (first.video) Icon(TGModernIcons.Videocam, null, Modifier.size(16.dp), tint = theme.secondary)
+                Text(history.summary(group), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary,
+                    brush = theme.secondaryBrush), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Text(TGChatTime.short(first.date.toLong(), LocalTGSeconds.current), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary,
+            brush = theme.secondaryBrush), maxLines = 1)
+        if (!editing) IconButton(details) { Icon(Icons.Filled.Info, store.t("Call details"), tint = theme.controlStrong) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TGModernCallHistory(store: TGStore, history: TGCallHistory, state: TGCallHistory.State, open: (TGCallRecord) -> Unit,
-                                close: () -> Unit) {
+private fun TGHistorySheet(store: TGStore, modern: Boolean, title: String, dismiss: () -> Unit,
+                           collapseOnIme: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    if (modern) TGToolModernSheet(sheet, title, store.t("Cancelar"), dismiss, dismiss, collapseOnIme = collapseOnIme,
+        content = content)
+    else TGSheet(dismiss, sheet, if (collapseOnIme) null else title) {
+        val typing = collapseOnIme && tgKeyboardUp()
+        if (collapseOnIme && !typing) TGSheetTitle(title)
+        content()
+        if (!typing) TGSheetItem(store.t("Cancelar")) { dismiss() }
+    }
+}
+
+@Composable
+private fun TGHistoryAction(text: String, modern: Boolean, icon: ImageVector? = null, danger: Boolean = false, go: () -> Unit) {
+    if (modern) TGModernSheetAction(text, icon, danger, action = go) else TGSheetItem(text, danger, go)
+}
+
+@Composable
+private fun TGCallDeleteSheet(store: TGStore, modern: Boolean, target: TGRemoveCalls, cancel: () -> Unit,
+                              delete: (Boolean) -> Unit) {
     val theme = LocalTGTheme.current
-    val scope = rememberCoroutineScope()
-    var refreshing by remember { mutableStateOf(false) }
-    TGModernMaterial {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                // 4.0.1: a bottom tab's base has no way back.
-                if (!LocalTGTabRoot.current) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
-                else androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 12.dp))
-                Text(store.t("Calls"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(),
-                    modifier = Modifier.tgHeading().weight(1f))
-            }
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)) {
-                HISTORY_TABS.forEachIndexed { index, (value, label) ->
-                    val chosen = (value == "missed") == state.missed
-                    SegmentedButton(chosen, { store.launch { history.choose(value == "missed") } },
-                        SegmentedButtonDefaults.itemShape(index, HISTORY_TABS.size),
-                        colors = SegmentedButtonDefaults.colors(activeContainerColor = theme.strong.copy(alpha = 0.18f),
-                            activeContentColor = theme.strong, inactiveContainerColor = Color.Transparent,
-                            inactiveContentColor = theme.text, activeBorderColor = theme.line, inactiveBorderColor = theme.line)) {
-                        Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE), maxLines = 1)
+    TGHistorySheet(store, modern, store.t("Eliminar"), cancel) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).tgSheetCap(0.7f).verticalScroll(rememberScrollState()).padding(12.dp)) {
+            val label = if (target.clear) store.t("Delete the entire call history and its service messages?")
+                else store.t("Delete these call entries and their service messages?") + " (${target.rows.size})"
+            Text(label, style = theme.style(TGTextStyle.BODY, bold = true), modifier = Modifier.padding(8.dp))
+            TGHistoryAction(store.t("Delete for me"), modern, danger = true) { delete(false) }
+            TGHistoryAction(store.t("Delete for everyone"), modern, danger = true) { delete(true) }
+        }
+    }
+}
+
+@Composable
+private fun TGCallDetailsSheet(store: TGStore, history: TGCallHistory, group: TGCallGroup, modern: Boolean,
+                               dismiss: () -> Unit, remove: (List<TGCallRecord>) -> Unit, openChat: (TGChat) -> Unit,
+                               openProfile: (TGChat) -> Unit, open: (TGCallRecord) -> Unit) {
+    val theme = LocalTGTheme.current
+    val calls by store.calls.state.collectAsState()
+    val state by history.state.collectAsState()
+    val first = group.first
+    val chat = history.chat(first)
+    val canDelete = store.calls.historyOn && !state.loading && !state.busy
+    TGHistorySheet(store, modern, store.t("Call details"), dismiss) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).tgSheetCap(0.7f), contentPadding = PaddingValues(12.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = store.t("Profile")) {
+                    dismiss(); openProfile(chat)
+                }.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (modern) TGModernChatAvatar(store, chat, 50.dp) else TGChatAvatar(store, chat, 48.dp)
+                    Text(chat.name, style = theme.style(TGTextStyle.HEADLINE, color = theme.title, brush = theme.titleBrush, bold = true))
+                }
+                TGHistoryAction(store.t("Profile"), modern, Icons.Filled.Person) { dismiss(); openProfile(chat) }
+                TGHistoryAction(store.t("Abrir chat"), modern) { dismiss(); openChat(chat) }
+                if (store.calls.featureOn && calls.call == null && calls.group == null) {
+                    if (first.conference && calls.groupAvailable)
+                        TGHistoryAction(store.t("Join call"), modern, TGModernIcons.Group) { dismiss(); open(first) }
+                    if (store.calls.dials(chat)) {
+                        TGHistoryAction(store.t("Call"), modern, TGModernIcons.Call) {
+                            dismiss(); store.launch { history.dial(listOf(chat), false) }
+                        }
+                        TGHistoryAction(store.t("Video call"), modern, TGModernIcons.Videocam) {
+                            dismiss(); store.launch { history.dial(listOf(chat), true) }
+                        }
                     }
                 }
             }
-            // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
-            PullToRefreshBox(refreshing, { scope.launch { refreshing = true; try { history.load() } finally { refreshing = false } } }, Modifier.fillMaxSize()) {
-                key(state.missed) {
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp)) {
-                        val last = state.items.lastIndex
-                        itemsIndexed(state.items, key = { _, record -> record.id }) { index, record ->
-                            val shape = RoundedCornerShape(topStart = if (index == 0) 14.dp else 0.dp, topEnd = if (index == 0) 14.dp else 0.dp,
-                                bottomStart = if (index == last) 14.dp else 0.dp, bottomEnd = if (index == last) 14.dp else 0.dp)
-                            Column(Modifier.fillMaxWidth().clip(shape).background(theme.panel)) {
-                                if (index > 0) HorizontalDivider(Modifier.padding(start = 66.dp), color = theme.line)
-                                TGModernCallRow(store, history, record) { open(record) }
-                            }
-                        }
-                        item {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                when {
-                                    state.loading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                                        Text(store.t("Cargando..."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
-                                    }
-                                    state.status.isNotEmpty() -> Text(state.status, style = theme.style(TGTextStyle.BODY, color = theme.danger),
-                                        textAlign = TextAlign.Center)
-                                    state.tried && state.items.isEmpty() ->
-                                        Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
-                                }
-                                if (state.more && !state.loading) {
-                                    FilledTonalButton({ store.launch { history.load(page = true) } },
-                                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = theme.strong.copy(alpha = 0.16f),
-                                            contentColor = theme.strong)) {
-                                        Text(store.t("More"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.strong))
-                                    }
-                                }
-                            }
-                        }
+            itemsIndexed(group.rows, key = { _, row -> row.id }) { _, row ->
+                HorizontalDivider(color = theme.line)
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(history.date(row, LocalTGSeconds.current), style = theme.style(TGTextStyle.SUBHEADLINE, bold = true))
+                        Text(history.detail(row), style = theme.small(0.92f, theme.secondary, brush = theme.secondaryBrush))
                     }
+                    if (canDelete && group.rows.size > 1) IconButton({ remove(listOf(row)) }) {
+                        Icon(Icons.Filled.Delete, store.t("Eliminar"), tint = theme.danger)
+                    }
+                }
+            }
+            if (canDelete) item {
+                TGHistoryAction(store.t("Eliminar") + " (${group.rows.size})", modern, Icons.Filled.Delete, danger = true) {
+                    remove(group.rows)
                 }
             }
         }
@@ -917,29 +1088,139 @@ private fun TGModernCallHistory(store: TGStore, history: TGCallHistory, state: T
 }
 
 @Composable
-private fun TGModernCallRow(store: TGStore, history: TGCallHistory, record: TGCallRecord, open: () -> Unit) {
+private fun TGNewCallSheet(store: TGStore, history: TGCallHistory, modern: Boolean, dismiss: () -> Unit,
+                           showLink: (TGCreatedCallLink) -> Unit) {
     val theme = LocalTGTheme.current
-    val tone = if (record.missed) theme.danger else theme.secondary
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        TGModernChatAvatar(store, history.chat(record), 40.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            // The date shares the name's line (as in «Clásico»), so the detail keeps the whole width.
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(record.name, style = theme.style(TGTextStyle.BODY, bold = true, color = if (record.missed) theme.danger else theme.strong),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Text(history.date(record), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary), maxLines = 1)
+    val calls by store.calls.state.collectAsState()
+    val state by history.state.collectAsState()
+    val contacts by store.contacts.state.collectAsState()
+    val chats by store.chats.state.collectAsState()
+    val canDial = store.calls.featureOn && (calls.available || calls.groupAvailable) && calls.call == null && calls.group == null
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(emptyList<Long>()) }
+    var camera by remember { mutableStateOf(false) }
+    val people = remember(contacts.items, chats.chats) {
+        contacts.items.orEmpty().filter { person ->
+            val known = chats.chat(person.id)
+            person.id > 0 && (known == null || !known.isSelf && known.kind == "user")
+        }.associateBy { it.id }
+    }
+    val shown = remember(people, query) { people.values.filter { it.matches(query) } }
+    val picked = selected.mapNotNull { id -> people[id]?.let { chats.chat(id) ?: it.chat } }
+    LaunchedEffect(history, canDial) { if (canDial && contacts.items == null) store.contacts.load() }
+    val short = LocalConfiguration.current.screenHeightDp < 540 || LocalDensity.current.fontScale > 1.3f
+    TGHistorySheet(store, modern, store.t("New call"), dismiss, collapseOnIme = short) {
+        // With a landscape keyboard, keep the same focused field in composition and reclaim
+        // the space taken by the header, call buttons and the bottom bar until typing ends.
+        val keyboard = LocalSoftwareKeyboardController.current
+        val focus = LocalFocusManager.current
+        val typing = short && tgKeyboardUp()
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).tgSheetCap(0.65f),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+            item {
+                if (state.busy) TGSpinner(theme.muted)
+                else if (!typing) TGHistoryAction(store.t(if (history.link == null) "Create call link" else "Call link"), modern,
+                    TGModernIcons.Call) {
+                    focus.clearFocus()
+                    keyboard?.hide()
+                    store.launch {
+                        if (history.changeLink() && history.state.value.picking) history.link?.let(showLink)
+                    }
+                }
+                if (canDial) {
+                    if (!typing) TGComposeToggle(store.t("Join with camera on"), camera, { camera = it }, modern)
+                    Box(Modifier.padding(vertical = 8.dp)) {
+                        TGComposeField(store.t("Search contacts"), query, { query = it }, modern,
+                            prompt = store.t("Search contacts"), capitalize = false)
+                    }
+                    when {
+                        contacts.failed != null -> TGComposeButton(store.t("Reintentar"), modern,
+                            { store.launch { store.contacts.load() } })
+                        contacts.items == null -> TGSpinner(theme.muted)
+                        shown.isEmpty() -> Text(store.t("Sin resultados."), style = theme.small(0.9f, theme.muted))
+                    }
+                } else Text(store.t("Calls are unavailable on this device."), style = theme.small(0.9f, theme.muted), modifier = Modifier.padding(8.dp))
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(if (record.outgoing) TGModernIcons.CallMade else TGModernIcons.CallReceived, null, tint = tone, modifier = Modifier.size(14.dp))
-                Text(history.detail(record), style = theme.style(TGTextStyle.FOOTNOTE, color = tone), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (canDial) itemsIndexed(shown, key = { _, person -> person.id }) { _, person ->
+                val chat = chats.chat(person.id) ?: person.chat
+                val checked = person.id in selected
+                Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = { on ->
+                    selected = when {
+                        !on -> selected - person.id
+                        !calls.groupAvailable -> listOf(person.id)
+                        else -> selected + person.id
+                    }
+                    focus.clearFocus()
+                    keyboard?.hide()
+                }).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (modern) TGModernChatAvatar(store, chat, 40.dp) else TGChatAvatar(store, chat, 40.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(person.name, style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (person.detail.isNotEmpty()) Text(person.detail, style = theme.small(0.85f, theme.muted),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    TGCallChoice(checked)
+                }
             }
         }
-        Icon(when {
-            record.conference -> TGModernIcons.Group
-            record.video -> TGModernIcons.Videocam
-            else -> TGModernIcons.Call
-        }, null, tint = theme.controlStrong, modifier = Modifier.size(22.dp))
+        if (canDial && !typing) Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+            TGComposeButton(store.t("Call") + " (${picked.size})", modern, { store.launch { history.dial(picked, camera) } },
+                primary = true, enabled = !state.busy && picked.size == selected.size &&
+                    (picked.size == 1 && calls.available || picked.size > 1 && calls.groupAvailable))
+        }
+    }
+}
+
+/** Only the public URL can leave the phone, by an explicit copy or share action. */
+@Composable
+private fun TGCallLinkSheet(store: TGStore, history: TGCallHistory, entry: TGCreatedCallLink, modern: Boolean,
+                            dismiss: () -> Unit) {
+    val theme = LocalTGTheme.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val state by history.state.collectAsState()
+    val matrix = remember(entry) { tgPanelMatrix(entry.data) }
+    var qr by remember(entry) { mutableStateOf(false) }
+    var confirm by remember(entry) { mutableStateOf(false) }
+    TGHistorySheet(store, modern, store.t("Call link"), dismiss) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).tgSheetCap(0.7f).verticalScroll(rememberScrollState())
+            .padding(12.dp)) {
+            Text(entry.url, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title, brush = theme.titleBrush),
+                modifier = Modifier.padding(8.dp))
+            Text(store.t(if (confirm) "Revoke the link and end the call for everyone?" else "Anyone with this link can join the call."),
+                style = theme.style(TGTextStyle.SUBHEADLINE, color = if (confirm) theme.danger else theme.secondary),
+                modifier = Modifier.padding(8.dp))
+            when {
+                state.busy -> TGSpinner(theme.muted)
+                confirm -> {
+                    TGHistoryAction(store.t("Revoke call link"), modern, danger = true) {
+                        store.launch { if (history.changeLink(entry)) dismiss() }
+                    }
+                    TGHistoryAction(store.t("Cancelar"), modern) { confirm = false }
+                }
+                else -> {
+                    TGHistoryAction(store.t("Open call"), modern, TGModernIcons.Call) {
+                        store.launch { if (history.joinLink(entry)) dismiss() }
+                    }
+                    TGHistoryAction(store.t("Copiar"), modern) {
+                        clipboard.setText(AnnotatedString(entry.url))
+                        store.showToast(store.t("Copiado."))
+                    }
+                    TGHistoryAction(store.t("Compartir"), modern) {
+                        val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, entry.url)
+                        runCatching { context.startActivity(Intent.createChooser(intent, store.t("Compartir"))) }
+                            .onFailure { store.showToast(store.t("No disponible")) }
+                    }
+                    if (matrix.isNotEmpty()) {
+                        TGHistoryAction(store.t("Get QR code"), modern) { qr = !qr }
+                        if (qr) TGQRCode(matrix, Modifier.align(Alignment.CenterHorizontally).widthIn(max = 300.dp)
+                            .fillMaxWidth().background(Color.White).padding(24.dp))
+                    }
+                    TGHistoryAction(store.t("Revoke call link"), modern, danger = true) { confirm = true }
+                }
+            }
+        }
     }
 }
 

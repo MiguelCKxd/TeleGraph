@@ -1,4 +1,5 @@
 """Desktop controls for accounts, contacts, profile, folders and media."""
+from .action_menus import action_text, arrange
 from . import APP_NAME
 from pathlib import Path
 import tempfile
@@ -122,12 +123,15 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         from .preload import stop as stop_preload
         stop_preload(self)
         old = self.ui_account
+        from .desktop_story_session import suspend_live
+        suspend_live(self)
         from .desktop_downloads import stop
         stop(self)
         for popup in self.popups:
             if popup.winfo_exists():
                 popup.destroy()
         self.popups = []
+        self._split_return = None
         self._switching_account = True
         from .desktop_cloud import refresh_posts_access
         refresh_posts_access(self)
@@ -274,16 +278,25 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         from .app_dialogs import popup_menu
         from .desktop_cloud import posts_available, show, title
         more=ttk.Button(sidebar,text=tr('More')+' ▾')
-        more.configure(command=lambda:popup_menu(self.root,[
-            # 1.5.5: archived chats have their own list (Telegram's Archive).
-            (tr('Todos los chats'),self.show_main_chats) if getattr(self,'archive_view',False) else (tr('Archived chats'),self.show_archived_chats),
-            (tr('Contactos'),self.open_contacts),
-            *([(title('posts'), lambda: show(self, 'posts', prefill=self.search.get().strip()))]
-              if posts_available(self) else []),
-            *([(title('home'), lambda: show(self, 'home'))] if not self.demo else []),
-            (tr('Downloads'),lambda:__import__('tg_ascii.desktop_downloads',fromlist=['center']).center(self).show()),
-            (tr('Nuevo chat'),self.new_chat),(tr('Nuevo chat secreto'),self.new_secret_chat),(tr('New channel'),self.new_channel),(tr('Nuevo grupo'),self.new_supergroup),(tr('Carpetas'),self.folder_dialog),
-            (tr('Saved Messages'),self.saved_messages)],anchor=more))
+        def chats_menu():
+            archived = getattr(self, 'archive_view', False)
+            rows = [
+                (action_text('archived', tr('Todos los chats') if archived else tr('Archived chats')),
+                 self.show_main_chats if archived else self.show_archived_chats),
+                (action_text('contacts'), self.open_contacts),
+            ]
+            if posts_available(self):
+                rows.append((action_text('posts', title('posts')),
+                             lambda: show(self, 'posts', prefill=self.search.get().strip())))
+            if not self.demo:
+                rows.append((action_text('home', title('home')), lambda: show(self, 'home')))
+            from .desktop_downloads import center
+            rows.extend([(action_text('downloads'), lambda: center(self).show()),
+                         (action_text('new_chat'), self.new_chat), (action_text('new_secret'), self.new_secret_chat),
+                         (action_text('channel'), self.new_channel), (action_text('group'), self.new_supergroup),
+                         (action_text('folders'), self.folder_dialog), (action_text('saved'), self.saved_messages)])
+            popup_menu(self.root, arrange(self.preferences.values, 'menu_chats', rows), anchor=more)
+        more.configure(command=chats_menu)
         more.pack(fill='x',pady=3)
         self.drop_available = enable_drop(self.root, [self.editor, self.history], self.dropped_files)
         self.setup_actions(sidebar, conversation)
@@ -379,6 +392,7 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
                 from .interface_windows import navigate_from_chat_window
                 navigate_from_chat_window(self, chat=chat)
             return
+        self._split_return = None
         if not any(c.id == chat.id for c in self.chats):
             self.chats.append(chat)
         self.notebook.select(self.chat_page)
@@ -404,6 +418,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
             if (account, backend) != (self.ui_account, self.service.backend):
                 return
             window, frame = self.dialog('Contactos', '560x660')
+            if getattr(self, '_split', None):
+                self._split.contact_window(window)
             # 1.4.0.1: search box. Filters by name, @username or phone; the
             # selection of hidden contacts is kept while the query changes.
             from .contact_search import contact_matches
@@ -471,8 +487,12 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
                 people = selected_people()
                 if self.busy or not people: return
                 person = people[0]
+                self._split_return = None
                 window.destroy()
-                self.call(self.service.backend.resolve_chat(person.id), self.open_resolved, tr('Cargando...'))
+                def resolved(chat):
+                    if account == self.ui_account and backend is self.service.backend:
+                        self.open_resolved(chat)
+                self.call(backend.resolve_chat(person.id), resolved, tr('Cargando...'))
             def group():
                 if self.busy: return
                 selected = [person.id for person in selected_people()]
@@ -667,7 +687,7 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         self.call(fetch(), ready, tr('Cargando...'))
 
     def media_dialog(self, media, filename='', kind='file', caption='', size=0, story=None,*,message=None,peer=None,
-                     story_item=None, viewed=None):
+                     story_item=None, viewed=None, story_name=None, story_portrait=None):
         backend,account = self.service.backend,self.ui_account
         window, frame = self.dialog('Visor de archivos', '560x340')
         from .contact_profile import ProfileRequests
@@ -686,7 +706,11 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         current_lease=[None];viewer_window=[None]
         window.bind('<Destroy>',lambda event:requests.close() if event.widget is window else None,add='+')
         def valid():return requests.valid()
-        ttk.Label(frame, text=filename or tr('Archivo adjunto'), wraplength=510).pack(anchor='w', pady=12)
+        if story_name is not None:
+            from .desktop_stories import story_author_button
+            story_author_button(frame, requests, peer, story_name, story_portrait)
+        else:
+            ttk.Label(frame, text=filename or tr('Archivo adjunto'), wraplength=510).pack(anchor='w', pady=12)
         ttk.Label(frame, text=caption[:500], wraplength=510).pack(anchor='w')
         if size: ttk.Label(frame, text=f'{size:,} bytes', style='Muted.TLabel').pack(anchor='w', pady=8)
         from .desktop_composition import gif
@@ -721,6 +745,8 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
                     viewer = show_image(window, path, caption[:300], thumbnail, name=filename or None,
                                         on_error=lambda error:self.worker.events.put((self.show_error,error)))
                     viewer_window[0]=viewer;lease.attach(viewer);lease.viewed()
+                    if story_name is not None:
+                        story_author_button(viewer, requests, peer, story_name, story_portrait)
                     if lease.export_blocked:viewer._open_native=lambda:self.show_error(PermissionError(tr('Protected content')))
                     if window.winfo_exists(): window.grab_release()
                     self.popups.append(viewer)

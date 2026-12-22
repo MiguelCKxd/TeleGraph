@@ -139,7 +139,7 @@ struct TGProfileHeaderAvatar: View {
                 if card.text("accent").isEmpty {
                     let colors = TGChat.palette[chat.paletteIndex]
                     LinearGradient(colors: [Color(hex: colors.0), Color(hex: colors.1)], startPoint: .top, endPoint: .bottom)
-                } else { Color(hex: card.text("accent")) }
+                } else { Rectangle().fill(card.style("accent", fallback: theme.strong)) }
                 Text(chat.initials).font(.system(size: card.avatar * 0.36, weight: .semibold)).foregroundStyle(.white)
                 if (profile?.hasPhoto ?? (chat.photo != nil)), let account = model.account {
                     // 5.1: from the shared picture cache; `AsyncImage` showed the initials again on every visit.
@@ -385,7 +385,7 @@ struct TGProfileTab: View {
                 HStack(spacing: theme.emLength(0.6)) {
                     TGChatAvatar(store: store, chat: chat, size: 40)
                     VStack(alignment: .leading) {
-                        Text(chat.name).font(theme.ems(1)).foregroundStyle(theme.text)
+                        Text(chat.name).font(theme.ems(1)).foregroundStyle(theme.textStyle)
                         Text(store.t(row["member"]?.bool == true ? "Joined" : "Channel")).font(theme.ems(0.84)).foregroundStyle(theme.muted)
                     }
                 }
@@ -399,7 +399,7 @@ struct TGProfileTab: View {
                     TGStickerImage(store: store, id: sticker, emoji: "🎁", side: 40, api: model.api)
                 }
                 VStack(alignment: .leading) {
-                    Text(label(row)).font(theme.ems(1)).foregroundStyle(theme.text)
+                    Text(label(row)).font(theme.ems(1)).foregroundStyle(theme.textStyle)
                     if let stamp = row["date"]?.int {
                         Text(TGProfile.dateText(stamp, language: store.language)).font(theme.ems(0.84)).foregroundStyle(theme.muted)
                     }

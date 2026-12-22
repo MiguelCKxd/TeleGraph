@@ -6,7 +6,7 @@ reverses strings, which would corrupt Telegram entities, searches and drafts.
 """
 import sys
 import tkinter as tk
-from tkinter import font as tkfont
+from tkinter import font as tkfont, ttk
 
 RTL_LANGUAGES = frozenset(('ar', 'ur', 'he'))
 TEXT_TAG = '_tg_ui_direction'
@@ -57,11 +57,12 @@ def ui_font_family(root, requested, language=None):
 
 def align_text(widget):
     """A display-only tag leaves the Text contents and entity indices intact."""
-    if not rtl_language():
+    alignment = getattr(widget, '_tg_alignment', None)
+    if not alignment and not rtl_language():
         if getattr(widget, '_tg_direction_tag', False):
             widget.tag_remove(TEXT_TAG, '1.0', 'end')
         return
-    widget.tag_configure(TEXT_TAG, justify='right')
+    widget.tag_configure(TEXT_TAG, justify=alignment or 'right')
     widget.tag_add(TEXT_TAG, '1.0', 'end')
     # Other formatting tags can still control colors, links, size and selection.
     widget.tag_lower(TEXT_TAG)
@@ -84,6 +85,12 @@ def align_message(widget, start, end, text):
     """Align one message by the direction it is written in: Arabic or Hebrew
     text on the right in any interface, Latin text on the left in an RTL one.
     Display-only, like align_text: the text and its indices are untouched."""
+    fixed = getattr(widget, '_tg_message_alignment', None)
+    if fixed in ('left', 'center', 'right'):
+        tag = '_tg_message_fixed'
+        widget.tag_configure(tag, justify=fixed)
+        widget.tag_add(tag, start, end)
+        return
     direction = text_direction(text)
     rtl_ui = rtl_language()
     if direction is None or (direction == 'rtl') == rtl_ui:
@@ -98,15 +105,20 @@ def align_message(widget, start, end, text):
 
 def apply_widget(widget):
     """Apply one mapped widget once; no periodic traversal or text mutation."""
-    if not hasattr(widget, 'winfo_class'):
+    if not hasattr(widget, 'winfo_class') or getattr(widget, '_tg_fixed_anchor', False):
         return
     rtl = rtl_language()
     if getattr(widget, '_tg_direction_applied', None) is rtl:
         return
     widget._tg_direction_applied = rtl
-    if not rtl and not hasattr(widget, '_tg_direction_original'):
-        return
     try:
+        if isinstance(widget, (tk.LabelFrame, ttk.LabelFrame)):
+            from .desktop_alignment import local_setting
+            alignment = local_setting(widget, 'align_sheet')
+            if alignment and str(widget.cget('labelanchor')) in ('nw', 'n', 'ne'):
+                widget.configure(labelanchor={'left': 'nw', 'center': 'n', 'right': 'ne'}[alignment])
+        if not rtl and not hasattr(widget, '_tg_direction_original'):
+            return
         kind = widget.winfo_class()
         options = set(widget.keys())
         saved = getattr(widget, '_tg_direction_original', None)

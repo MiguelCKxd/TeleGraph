@@ -1,7 +1,4 @@
-from .timestamps import date_text
 """Explicit membership actions, timed mute and lazy call history."""
-import asyncio
-import tkinter as tk
 from tkinter import ttk
 from .app_dialogs import Choice, messagebox
 from .i18n import tr
@@ -14,8 +11,13 @@ class DesktopPeerTools:
         if getattr(self, '_chat_only', False):
             self._linked_owner.complex_settings()
             return
-        self._settings_category = 7
+        from .desktop_settings import SETTINGS_CATEGORIES
+        self._settings_category = SETTINGS_CATEGORIES.index('Funciones complejas')
         self.open_fixed_settings()
+        picker = getattr(self, '_settings_picker', None)
+        if picker is not None and picker.winfo_exists():
+            picker.current(self._settings_category)
+            self._settings_choose()
         if hasattr(self, 'settings_page'):
             self.notebook.select(self.settings_page)
         picker=getattr(self,'_settings_picker',None)
@@ -137,84 +139,12 @@ class DesktopPeerTools:
             (tr('Duración personalizada…'), custom)])
 
     def build_call_history_tab(self):
-        page = ttk.Frame(self.notebook, padding=12)
-        self.call_page = page
+        page = self.call_page = ttk.Frame(self.notebook, padding=12)
         self.notebook.insert(1, page, text=tr('Llamadas'))
         if not feature_enabled(self, 'call_history'):
-            ttk.Label(page, text=tr('El registro de llamadas está desactivado. Puedes activarlo en Funciones complejas.'), wraplength=520).pack(fill='x', pady=20)
+            text = tr('El registro de llamadas está desactivado. Puedes activarlo en Funciones complejas.')
+            ttk.Label(page, text=text, wraplength=520).pack(fill='x', pady=20)
             ttk.Button(page, text=tr('Funciones complejas'), command=self.complex_settings).pack(anchor='w')
             return
-        ttk.Label(page, text=tr('Registro de llamadas de Telegram. Las llamadas de voz y vídeo requieren un motor de llamadas compatible.'), wraplength=600).pack(fill='x', pady=8)
-        missed = tk.BooleanVar(master=page)
-        rows, state = [], {'cursor': None, 'more': True, 'loaded': False, 'future': None, 'serial': 0}
-        backend, account = self.service.backend, self.ui_account
-        listing = ttk.Treeview(page, columns=('date', 'kind', 'duration'), show='tree headings')
-        for key, title in [('#0', 'Contacto'), ('date', 'Fecha'), ('kind', 'Tipo'), ('duration', 'Duración')]:
-            listing.heading(key, text=tr(title))
-            listing.column(key, width=150 if key in ('#0', 'date') else 100)
-        listing.pack(fill='both', expand=True)
-        status = ttk.Label(page); status.pack(fill='x')
-        controls = ttk.Frame(page); controls.pack(fill='x', pady=8)
-        def valid():
-            return page.winfo_exists() and account == self.ui_account and backend is self.service.backend and feature_enabled(self, 'call_history')
-        def fetch(more=False):
-            if not valid() or self.demo or state['future'] is not None or more and not state['more']:
-                return
-            state['serial'] += 1
-            serial = state['serial']; cursor = state['cursor'] if more else None
-            status.configure(text=tr('Cargando...'))
-            def ready(result):
-                state['future'] = None
-                if not valid() or serial != state['serial']:
-                    return
-                # A filter click during the request must not leave the table
-                # showing the previous filter under the new checkbox value.
-                if missed.get() != missed_value:
-                    fetch()
-                    return
-                if not more:
-                    rows.clear(); listing.delete(*listing.get_children())
-                seen = {(item['peer'], item['id']) for item in rows}
-                for item in result['items']:
-                    if (item['peer'], item['id']) in seen:
-                        continue
-                    key = str(len(rows)); rows.append(item)
-                    kind = tr('Perdida') if item['missed'] else tr('Saliente' if item['outgoing'] else 'Entrante')
-                    from .call_outcomes import LABELS
-                    if item.get('outcome') and item['outcome']!='ended':kind=tr(LABELS[item['outcome']])+' · '+kind
-                    if item['video']: kind += ' · ' + tr('Vídeo')
-                    listing.insert('', 'end', iid=key, text=item['name'], values=(date_text(item['date'],self.preferences.values), kind, str(item['duration'] or 0) + ' s'))
-                state.update(cursor=result['next'], more=result['more'], loaded=True)
-                status.configure(text=str(len(rows)) if rows else tr('No results.'))
-            def failed(exc):
-                state['future'] = None
-                if valid():
-                    if missed.get() != missed_value: fetch()
-                    else: status.configure(text=str(exc))
-            # Read Tk variables on its thread before submitting the coroutine.
-            missed_value = missed.get()
-            async def safe_request():
-                return await asyncio.wait_for(backend.call_history(cursor, missed_value), 30)
-            state['future'] = self.worker.submit(safe_request(), ready, failed)
-        def open_chat(_=None):
-            if not valid() or self.busy or not listing.selection(): return
-            item = rows[int(listing.selection()[0])]
-            self.call(backend.resolve_chat(item['peer']), self.open_resolved, tr('Cargando...'))
-        ttk.Checkbutton(controls, text=tr('Solo perdidas'), variable=missed, command=fetch).pack(side='left')
-        ttk.Button(controls, text=tr('Actualizar'), command=fetch).pack(side='left')
-        ttk.Button(controls, text=tr('More'), command=lambda: fetch(True)).pack(side='left')
-        ttk.Button(controls, text=tr('Abrir chat'), command=open_chat).pack(side='right')
-        def open_record(event=None):
-            if not valid() or not listing.selection():return
-            item=rows[int(listing.selection()[0])]
-            if item.get('conference') and feature_enabled(self,'calls'):
-                from .desktop_conference import open_invitation
-                open_invitation(self,item['peer'],item['id'])
-            else:open_chat()
-        listing.bind('<Double-Button-1>', open_record)
-        def selected(_=None):
-            if valid() and self.notebook.select() == str(page) and not state['loaded']: fetch()
-        self.notebook.bind('<<NotebookTabChanged>>', selected, add='+')
-        def closed(event):
-            if event.widget is page and state['future'] is not None: state['future'].cancel()
-        page.bind('<Destroy>', closed, add='+')
+        from .desktop_call_history import CallHistory
+        self.call_history_tab = CallHistory(self, page)

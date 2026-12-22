@@ -12,7 +12,7 @@ from .i18n import tr
 from .transitions import Tween, motion_allowed
 
 
-async def story_index(client):
+async def story_index(client, *, live=False):
     """Keep skipped stories as IDs. Only a deliberate tap requests a StoryItem."""
     from telethon import functions, types, utils
     me = await client.get_peer_id('me')
@@ -25,8 +25,16 @@ async def story_index(client):
             person = by_peer.get(peer)
             if not person or getattr(person, 'stories_hidden', False):
                 continue
-            stories = [dict(id=story.id, expires=story.expire_date.timestamp() if story.expire_date else None)
-                       for story in batch.stories if isinstance(story, (types.StoryItem, types.StoryItemSkipped))]
+            stories = []
+            for story in batch.stories:
+                if not isinstance(story, (types.StoryItem, types.StoryItemSkipped)):
+                    continue
+                entry = dict(id=story.id, expires=story.expire_date.timestamp() if story.expire_date else None)
+                if isinstance(getattr(story, 'media', None), types.MessageMediaVideoStream):
+                    if not live or not isinstance(story.media.call, types.InputGroupCall):
+                        continue
+                    entry['kind'] = 'live'
+                stories.append(entry)
             if stories:
                 portrait = getattr(getattr(person, 'photo', None), 'stripped_thumb', None)
                 groups[peer] = dict(peer=peer, name=utils.get_display_name(person) or str(peer), stories=stories,
@@ -112,14 +120,17 @@ class StoryShelf:
             if groups is not None and self.valid():
                 self.show(groups)
         self.loaded = time.monotonic()
+        from .desktop_stories import can_watch_live
+        live = can_watch_live(self.app)
         async def fetch():
-            return await asyncio.wait_for(story_index(self.backend.client), 25)
+            return await asyncio.wait_for(story_index(self.backend.client, live=live), 25)
         self.pending = self.app.worker.submit(fetch(), ready, lambda _: ready(None))
 
     def show(self, groups):
         if not self.valid():
             return
-        self.groups = active_groups(groups)
+        from .desktop_stories import supported_stories
+        self.groups = active_groups(supported_stories(self.app, groups))
         self.icons.clear()
         if self.expiry:
             self.tree.after_cancel(self.expiry)
@@ -148,7 +159,9 @@ class StoryShelf:
         if not live:
             self.show(self.groups.values())
             return
-        story = next((s for s in live['stories'] if s['id'] > live['read_max']), live['stories'][0])
+        story = next((s for s in live['stories'] if s.get('kind') == 'live'), None)
+        if story is None:
+            story = next((s for s in live['stories'] if s['id'] > live['read_max']), live['stories'][0])
         self.app.stories_tab.view_item(live, story)
 
     def ring(self, peer, photo, size, *, compact=False):
@@ -237,8 +250,17 @@ class StoryShelf:
                 btn.pack(side='left' if direction<0 else 'right', fill='y')
                 if not enabled:
                     btn.state(['disabled'])
+        # Give spare width to the margins, without moving or reversing the
+        # paging buttons. Keep the existing layout for overflowing pages.
+        row = self.strip
+        if len(peers) <= count:
+            alignment = self.app.preferences.values.get('story_alignment')
+            row = ttk.Frame(self.strip)
+            row.pack(anchor={'left': 'w', 'right': 'e'}.get(alignment, 'center'), fill='y', expand=True)
         for peer in peers[self.start:self.start+count]:
             label = self.app.text_display(self.groups[peer]['name'], True)
-            button = ttk.Button(self.strip, text=label, width=6, image=icon(peer, 38), compound='top',
+            if any(item.get('kind') == 'live' for item in self.groups[peer]['stories']):
+                label = tr('Live')
+            button = ttk.Button(row, text=label, width=6, image=icon(peer, 38), compound='top',
                                 command=lambda peer=peer: self.open(peer))
             button.pack(side='left', fill='both', expand=True)

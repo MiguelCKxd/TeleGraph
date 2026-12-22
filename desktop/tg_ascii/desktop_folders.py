@@ -25,6 +25,8 @@ class FolderLabel:
     def build_menu(self,parent,command,enabled=True):
         title=self.folder.title if self.folder else types.TextWithEntities(tr('Todos los chats'),[])
         widget=RichPreview(parent,self.app,title.text,title.entities,prefix=self.prefix,command=command if enabled else None,takefocus=enabled)
+        from .desktop_alignment import explicit
+        widget.alignment = explicit(self.app.preferences.values, 'align_menu')
         widget.accent=FOLDER_COLORS.get(getattr(self.folder,'color',None))
         widget.configure(width=280)
         widget.invoke=command if enabled else lambda:None

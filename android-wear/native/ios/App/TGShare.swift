@@ -380,7 +380,7 @@ struct TGShareSheet: View {
                     if theme.presentation.listAvatars { TGChatAvatar(store: store, chat: chat, size: theme.emLength(2)) }
                     TGInlineLabel(store: store, text: name(chat), emoji: chat.nameEmoji, status: chat.emojiStatus,
                                   prefix: Text(theme.decorated && !theme.presentation.listAvatars ? "> " : "").foregroundStyle(theme.muted))
-                        .foregroundStyle(theme.control)
+                        .foregroundStyle(theme.controlStyle)
                         .font(theme.ems(1)).lineLimit(1)
                     Spacer(minLength: 0)
                     if chat.forum { Text("#").font(theme.ems(0.9)).foregroundStyle(theme.muted) }
@@ -419,19 +419,20 @@ struct TGShareSheet: View {
             HStack(spacing: 10) {
                 if sharing.forum != nil {
                     Button { sharing.leaveForum() } label: { Image(systemName: "chevron.backward") }
-                        .foregroundStyle(theme.controlStrong)
+                        .foregroundStyle(theme.controlStrongStyle)
                         .accessibilityLabel(store.t("Volver"))
                 }
-                Text(heading).font(theme.font(.title3, bold: true)).foregroundStyle(theme.strong).lineLimit(1)
-                Spacer()
+                Text(heading).font(theme.font(.title3, bold: true)).foregroundStyle(theme.accentFill(theme.strong)).lineLimit(1)
+                    .tgTextAlignment(theme, .sheet)
+                if theme.presentation.placement(.sheet) == .auto { Spacer() }
                 if sharing.busy { ProgressView() }
-                Button(store.t("Cancelar")) { sharing.cancel() }.foregroundStyle(theme.controlStrong)
+                Button(store.t("Cancelar")) { sharing.cancel() }.foregroundStyle(theme.controlStrongStyle)
             }
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(theme.secondary)
-                TextField("", text: $sharing.query, prompt: Text(prompt).foregroundStyle(theme.secondary))
+                Image(systemName: "magnifyingglass").foregroundStyle(theme.secondaryStyle)
+                TextField("", text: $sharing.query, prompt: Text(prompt).foregroundStyle(theme.secondaryStyle))
                     .focused($focused)
-                    .font(theme.font(.body)).foregroundStyle(theme.text)
+                    .font(theme.font(.body)).foregroundStyle(theme.textStyle)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
@@ -463,9 +464,9 @@ struct TGShareSheet: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 lead()
-                TGInlineLabel(store: store, text: text, emoji: chat?.nameEmoji ?? [], status: chat?.emojiStatus).font(theme.font(.body)).foregroundStyle(theme.title).lineLimit(1)
+                TGInlineLabel(store: store, text: text, emoji: chat?.nameEmoji ?? [], status: chat?.emojiStatus).font(theme.font(.body)).foregroundStyle(theme.titleStyle).lineLimit(1)
                 Spacer(minLength: 0)
-                if disclosure { Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(theme.secondary) }
+                if disclosure { Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(theme.secondaryStyle) }
             }
             .padding(.vertical, 8)
             .contentShape(Rectangle())
@@ -480,7 +481,7 @@ struct TGShareSheet: View {
         recent
         let rows = sharing.candidates(chats)
         if rows.isEmpty {
-            Text(store.t(chats.loaded ? "Sin resultados." : "Cargando...")).font(theme.font(.subheadline)).foregroundStyle(theme.secondary)
+            Text(store.t(chats.loaded ? "Sin resultados." : "Cargando...")).font(theme.font(.subheadline)).foregroundStyle(theme.secondaryStyle)
                 .frame(maxWidth: .infinity, minHeight: 100)
         }
         ForEach(rows) { chat in
@@ -494,7 +495,7 @@ struct TGShareSheet: View {
     private var modernTopics: some View {
         if let topics = sharing.topics {
             if topics.isEmpty {
-                Text(store.t("Sin resultados.")).font(theme.font(.subheadline)).foregroundStyle(theme.secondary)
+                Text(store.t("Sin resultados.")).font(theme.font(.subheadline)).foregroundStyle(theme.secondaryStyle)
                     .frame(maxWidth: .infinity, minHeight: 100)
             }
             ForEach(topics) { topic in
@@ -504,7 +505,7 @@ struct TGShareSheet: View {
             }
             if sharing.moreTopics {
                 Button(store.t("Cargar más")) { Task { await sharing.loadTopics() } }
-                    .foregroundStyle(theme.controlStrong).padding(.vertical, 12).disabled(sharing.busy)
+                    .foregroundStyle(theme.controlStrongStyle).padding(.vertical, 12).disabled(sharing.busy)
             }
         } else {
             ProgressView().frame(maxWidth: .infinity, minHeight: 100)

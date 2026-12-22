@@ -9,6 +9,51 @@ from .news_feed import news_ad_event, news_page
 from .preferences import shows_preview
 
 
+def translation_controls(parent, values, previous, change):
+    """News has a server-side switch. Never send a change just for displaying a target."""
+    from .desktop_tools import configured_target
+    from .i18n import LANGUAGES
+    from .message_translation import watch_language
+    selected = configured_target(values)
+    enabled = tk.BooleanVar(parent, value=bool(previous))
+    label = tr('Traducir')
+    if previous:
+        label += ' · ' + LANGUAGES.get(previous, previous)
+    toggle = ttk.Checkbutton(parent, text=label, variable=enabled)
+    toggle.pack(anchor='w', pady=(8, 0))
+
+    if selected:
+        target = watch_language(selected)
+        ttk.Label(parent, text=tr('Translation language') + ' · ' + LANGUAGES.get(target, LANGUAGES[selected]),
+                  wraplength=390).pack(anchor='w')
+        def read():
+            return target
+    else:
+        # Keep support for manually entered Telegram language codes outside
+        # the list of desktop interface translations.
+        codes = list(LANGUAGES)
+        choice = ttk.Combobox(parent, values=list(LANGUAGES.values()))
+        default = previous or values.get('language', 'en')
+        if default in LANGUAGES:
+            choice.current(codes.index(default))
+        else:
+            choice.set(default)
+        choice.pack(fill='x')
+        def active():
+            choice.configure(state='normal' if enabled.get() else 'disabled')
+        toggle.configure(command=active)
+        active()
+        def read():
+            index = choice.current()
+            return watch_language(codes[index]) if index >= 0 else choice.get().strip()
+
+    def save():
+        value = read() if enabled.get() else ''
+        if value != previous:
+            change({'translate_to': value})
+    ttk.Button(parent, text=tr('Guardar'), command=save).pack(pady=5)
+
+
 class NewsTab:
     def __init__(self, app):
         self.app = app
@@ -46,7 +91,12 @@ class NewsTab:
         self.status.pack(fill='x', pady=4)
         frame = ttk.Frame(self.page)
         frame.pack(fill='both', expand=True)
+        from .desktop_alignment import explicit
+        alignment = explicit(getattr(getattr(self.app, 'preferences', None), 'values', {}), 'align_news')
         self.listing = tk.Listbox(frame, exportselection=False)
+        if alignment and 'justify' in self.listing.keys():
+            self.listing._tg_fixed_anchor = True
+            self.listing.configure(justify=alignment)
         self.listing.pack(side='left', fill='both', expand=True)
         scroll = ttk.Scrollbar(frame, command=self.listing.yview)
         scroll.pack(side='right', fill='y')
@@ -58,6 +108,7 @@ class NewsTab:
 
         self.listing.configure(yscrollcommand=scrolled)
         self.detail = tk.Text(self.page, height=4, wrap='word', state='disabled')
+        self.detail._tg_alignment = alignment
         self.detail.configure(yscrollcommand=lambda *_: self.schedule_impression())
         self.detail.pack(fill='x', pady=4)
         self.listing.bind('<<ListboxSelect>>', self.describe)
@@ -163,10 +214,7 @@ class NewsTab:
             for key, label in [('added', 'Añadidos'), ('for_you', 'Para ti')]:
                 ttk.Radiobutton(body, text=tr(label), variable=section, value=key,
                                 command=lambda: change({'section': section.get()})).pack(anchor='w')
-            language = tk.StringVar(master=window, value=settings['translate_to'])
-            ttk.Label(body, text=tr('Traducir') + ' · es, en, fr…').pack(anchor='w', pady=(10, 0))
-            ttk.Entry(body, textvariable=language).pack(fill='x')
-            ttk.Button(body, text=tr('Guardar'), command=lambda: change({'translate_to': language.get().strip()})).pack(pady=5)
+            translation_controls(body, self.app.preferences.values, settings['translate_to'], change)
 
             def interests(data):
                 if not current():
@@ -315,6 +363,9 @@ class NewsTab:
             if 'peer' not in row:
                 label = row.get('button') or tr('Abrir enlace externo')
         self.open_button.configure(text=label, state='normal' if row else 'disabled')
+        if getattr(self.detail, '_tg_alignment', None):
+            from .rtl_ui import align_text
+            align_text(self.detail)
         self.detail.configure(state='disabled')
         self.schedule_impression()
 

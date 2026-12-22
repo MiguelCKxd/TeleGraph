@@ -35,7 +35,7 @@ internal fun TGJoinBar(store: TGStore, conversation: TGConversationState, modern
     val hint = store.t("Unirse al grupo o canal")
     val join = { store.conversation.join() }
     if (modern) {
-        Box(Modifier.fillMaxWidth().background(theme.fill(theme.bar)).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Box(Modifier.fillMaxWidth().tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 16.dp, vertical = 8.dp)) {
             TGModernMaterial {
                 Button(join, Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .semantics { onClick(label = hint) { join(); true } },
@@ -49,7 +49,7 @@ internal fun TGJoinBar(store: TGStore, conversation: TGConversationState, modern
             }
         }
     } else {
-        TGButton(label, join, Modifier.fillMaxWidth().background(theme.bar).tgTopLine(theme.line)
+        TGButton(label, join, Modifier.fillMaxWidth().tgPanel(theme).tgTopLine(theme.line)
             .padding(horizontal = theme.emDp(0.8f), vertical = theme.emDp(0.6f)),
             primary = true, enabled = !conversation.joining, label = hint)
     }
@@ -67,30 +67,30 @@ internal fun TGReadOnlyBar(store: TGStore, chat: TGChat, reason: String, modern:
         val title = store.t(if (chat.muted) "Activar sonido" else "Silenciar")
         val toggle = { store.launch { store.chats.mute(chat, !chat.muted) }; Unit }
         if (modern) {
-            Row(Modifier.fillMaxWidth().background(theme.fill(theme.bar))
+            Row(Modifier.fillMaxWidth().tgPanel(theme, theme.fill(theme.bar))
                 .clickable(role = Role.Button, onClick = toggle).heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (chat.muted) TGModernIcons.Sound else TGModernIcons.Muted, null, tint = theme.strong, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines())
+                Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = tgReadableLines())
             }
         } else {
-            TGButton(title, toggle, Modifier.fillMaxWidth().background(theme.bar).tgTopLine(theme.line)
+            TGButton(title, toggle, Modifier.fillMaxWidth().tgPanel(theme).tgTopLine(theme.line)
                 .padding(horizontal = theme.emDp(0.8f), vertical = theme.emDp(0.6f)))
         }
         return
     }
     val text = store.t(reason.ifEmpty { "You cannot send messages to this chat." })
     if (modern) {
-        Row(Modifier.fillMaxWidth().background(theme.fill(theme.bar)).padding(horizontal = 16.dp, vertical = 14.dp),
+        Row(Modifier.fillMaxWidth().tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Lock, null, tint = theme.secondary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-            Text(text, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary), textAlign = TextAlign.Center)
+            Text(text, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush), textAlign = TextAlign.Center)
         }
     } else {
         Text(text, style = theme.small(0.9f, theme.muted), textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().background(theme.bar).tgTopLine(theme.line)
+            modifier = Modifier.fillMaxWidth().tgPanel(theme).tgTopLine(theme.line)
                 .padding(horizontal = theme.emDp(0.8f), vertical = theme.emDp(0.8f)))
     }
 }

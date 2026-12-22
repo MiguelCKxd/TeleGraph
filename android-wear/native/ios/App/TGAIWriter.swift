@@ -245,7 +245,7 @@ struct TGAIWriterAccess: ViewModifier {
             } label: {
                 Text(verbatim: modern || !theme.decorated ? "Ai" : "[Ai]")
                     .font(modern ? .system(size: 19, weight: .semibold) : theme.ems(0.9, bold: true))
-                    .foregroundStyle(theme.controlStrong)
+                    .foregroundStyle(theme.controlStrongStyle)
                     .frame(width: modern && !theme.glassChat ? 40 : 44, height: 44)
                     .minimumScaleFactor(0.55).lineLimit(1)
                     .contentShape(Rectangle())
@@ -392,7 +392,7 @@ private struct TGAIWriterPage<Content: View>: View {
             TGSheet(title: title) {
                 VStack(alignment: .leading, spacing: theme.emLength(0.6)) { content() }
                     .padding(.horizontal, theme.emLength(0.4))
-                    .font(theme.ems(1)).foregroundStyle(theme.text)
+                    .font(theme.ems(1)).foregroundStyle(theme.textStyle)
                 TGSheetItem(cancel) { dismiss() }
             }
         }
@@ -670,7 +670,10 @@ private struct TGAIWriter: View {
                     choose(created)
                 }
             case .languages:
-                TGAIWriterLanguagePicker(store: store, languages: languages, selected: binding(\.language))
+                TGAIWriterLanguagePicker(store: store, languages: languages, selected: Binding(
+                    get: { selection.tab == .translate ? selection.language : "" },
+                    set: { activateTranslation($0) }
+                ))
             }
         }
         .task(id: loading) { if loading { await load() } }
@@ -683,8 +686,31 @@ private struct TGAIWriter: View {
         .task(id: request) { if let request { await generate(request) } }
     }
 
+    private func activateTranslation(_ language: String) {
+        guard current, !busy else { return }
+        if selection.tab == .translate, selection.language == language, request != nil || result != nil { return }
+        selection.tab = .translate
+        selection.language = language
+        changed()
+    }
+
+    private var tabSelection: Binding<TGAIWriterSelection.Tab> {
+        Binding(get: { selection.tab }, set: { tab in
+            guard tab != selection.tab, current, !busy else { return }
+            if tab == .translate {
+                // In Ask mode do not generate or save an AI preference until
+                // the user has chosen the destination. Cancel leaves the old tab.
+                if let language = conversation.preferredTranslation { activateTranslation(language) }
+                else { sheet = .languages }
+                return
+            }
+            selection.tab = tab
+            changed()
+        })
+    }
+
     private var tabs: some View {
-        Picker(store.t("AI editor"), selection: binding(\.tab)) {
+        Picker(store.t("AI editor"), selection: tabSelection) {
             ForEach(TGAIWriterSelection.Tab.allCases, id: \.self) { tab in
                 Text(store.t(tab.rawValue)).tag(tab)
             }
@@ -830,7 +856,7 @@ private struct TGAIWriter: View {
                 if !input.formats.contains(where: { $0.style == "spoiler" }),
                    !result.formats.contains(where: { $0.style == "spoiler" }), let changes = changes(result.diff) {
                     DisclosureGroup(store.t("Proofread")) {
-                        Text(changes).font(theme.font(.body)).foregroundStyle(theme.text)
+                        Text(changes).font(theme.font(.body)).foregroundStyle(theme.textStyle)
                     }
                 }
             } else if request != nil {
@@ -1027,8 +1053,9 @@ private struct TGAIWriter: View {
         _ = await (tones, preference)
         guard !Task.isCancelled, current else { return }
         if !interacted {
-            selection.language = conversation.interfaceLanguage == "en" ? "es" : "en"
             if let saved { selection.restore(saved, tones: catalog) }
+            // Preselect the new target without writing an existing chat style.
+            if let target = conversation.preferredTranslation { selection.language = target }
         }
         loading = false
     }
@@ -1216,7 +1243,7 @@ private struct TGAIToneBrowser: View {
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selected?.id == tone.id ? .isSelected : [])
                         if selected?.id == tone.id {
-                            Image(systemName: "checkmark").foregroundStyle(theme.controlStrong)
+                            Image(systemName: "checkmark").foregroundStyle(theme.controlStrongStyle)
                         }
                         if !tone.builtIn {
                             Menu { actions(tone) } label: {

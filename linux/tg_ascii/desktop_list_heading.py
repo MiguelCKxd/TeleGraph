@@ -86,8 +86,8 @@ class ListHeading:
         if not self.row.winfo_exists():
             return
         title, document, until, backend = heading_info(self.app)
-        from .appearance import app_palette
-        accent = app_palette(self.app.preferences.values)['strong']
+        from .appearance import status_accent
+        accent = status_accent(self.app.preferences.values)
         key = self.app.ui_account, title, document, until, id(backend), accent
         if self.key == key:
             return

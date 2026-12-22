@@ -191,7 +191,7 @@ struct TGMiniAppMenu: View {
                 } label: {
                     Label(text, systemImage: "square.grid.2x2.fill")
                         .font(theme.modern ? theme.font(.subheadline, bold: true) : theme.ems(0.9, bold: true))
-                        .lineLimit(1).foregroundStyle(theme.controlStrong)
+                        .lineLimit(1).foregroundStyle(theme.controlStrongStyle)
                         .padding(.horizontal, 16).frame(minHeight: 44)
                         .background(theme.controlStrong.opacity(0.12),
                                     in: RoundedRectangle(cornerRadius: theme.modern ? 22 : theme.buttonRadius))
@@ -941,7 +941,7 @@ private struct TGMiniAppSheet: View {
                     HStack(spacing: 4) {
                         Text(app.title).font(theme.modern ? .headline : theme.ems(1, bold: true))
                             .accessibilityAddTraits(.isHeader)
-                        if app.verified { Image(systemName: "checkmark.seal.fill").foregroundStyle(theme.controlStrong) }
+                        if app.verified { Image(systemName: "checkmark.seal.fill").foregroundStyle(theme.controlStrongStyle) }
                     }
                     if theme.modern { Text(store.t("Mini app")).font(.caption).opacity(0.8) }
                     else if !app.bot.isEmpty {
@@ -982,10 +982,10 @@ private struct TGMiniAppSheet: View {
         .foregroundStyle(ink)
         .padding(.horizontal, 8)
         .background(app.fullscreen ? Color.clear : heading.map(Color.init(hex:)) ?? theme.bar)
-        .simultaneousGesture(DragGesture(minimumDistance: 14).onEnded { value in
+        .simultaneousGesture(DragGesture(minimumDistance: theme.presentation.gestures.drag(14)).onEnded { value in
             guard app.swipe && !app.fullscreen && !app.sending else { return }
-            if value.translation.height < -40 { app.detent = .large }
-            if value.translation.height > 55 {
+            if value.translation.height < -theme.presentation.gestures.swipe(40) { app.detent = .large }
+            if value.translation.height > theme.presentation.gestures.swipe(55) {
                 if app.detent == .large { app.detent = .medium } else { close() }
             }
         })
@@ -994,12 +994,12 @@ private struct TGMiniAppSheet: View {
     private var question: some View {
         ScrollView {
             VStack(spacing: 16) {
-                Image(systemName: "square.grid.2x2.fill").font(.largeTitle).foregroundStyle(theme.controlStrong)
+                Image(systemName: "square.grid.2x2.fill").font(.largeTitle).foregroundStyle(theme.controlStrongStyle)
                     .accessibilityHidden(true)
                 Text(store.t("Open mini app?")).font(theme.modern ? .title3.bold() : theme.ems(1.1, bold: true))
                 Text(app.title).font(theme.modern ? .headline : theme.ems(1)).textSelection(.enabled)
                 if let link = app.link {
-                    Text(link.absoluteString).font(.footnote).foregroundStyle(theme.secondary)
+                    Text(link.absoluteString).font(.footnote).foregroundStyle(theme.secondaryStyle)
                         .lineLimit(3).truncationMode(.middle)
                 }
                 Button { app.opened = true } label: {
@@ -1009,7 +1009,7 @@ private struct TGMiniAppSheet: View {
                 }
                 Button(store.t("Cancelar")) { app.close() }.frame(minHeight: 44)
             }.padding(24).frame(maxWidth: 450).frame(maxWidth: .infinity)
-        }.multilineTextAlignment(.center).foregroundStyle(theme.text).background(theme.background)
+        }.multilineTextAlignment(.center).foregroundStyle(theme.textStyle).background(theme.backgroundStyle)
     }
 
     private func button(_ data: JSONValue, event: String) -> some View {
@@ -1063,7 +1063,7 @@ private struct TGMiniAppSheet: View {
                         .background(theme.controlStrong, in: RoundedRectangle(cornerRadius: theme.modern ? 22 : theme.buttonRadius))
                 }.buttonStyle(.plain)
                 Button(store.t("Close")) { app.close() }.frame(minHeight: 44)
-            }.padding(24).foregroundStyle(theme.text).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.padding(24).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let page = app.page {
             GeometryReader { proxy in
                 TGMiniBrowser(app: app, page: page, color: canvas)

@@ -467,6 +467,50 @@ sealed class TGMessageTool {
     }
 }
 
+/** Shared by settings, single messages, chat windows, AI composition and news.
+ *  Decoding a preference never starts translation. A missing or malformed target asks instead. */
+internal class TGTranslationTarget(private val presentation: Any?) {
+    private fun field(key: String) = when (presentation) {
+        is JSONObject -> presentation.optString(key)
+        is Map<*, *> -> presentation[key] as? String
+        else -> null
+    }
+    val language = code(field("translation_language")).orEmpty()
+    val direction = field("translation_scope")?.takeIf { it == "sent" || it == "received" } ?: "all"
+    val mode = when (field("translation_mode")) {
+        "auto" -> "auto"
+        "fixed" -> if (language.isNotEmpty()) "fixed" else "ask"
+        else -> "ask"
+    }
+
+    fun resolve(appLanguage: String): String? = when (mode) {
+        "fixed" -> language
+        "auto" -> code(appLanguage) ?: "en"
+        else -> null
+    }
+
+    companion object {
+        fun code(language: String?): String? {
+            val base = language?.trim()?.substringBefore('-')?.substringBefore('_')?.lowercase() ?: return null
+            if (base == "de" || base.length !in 2..3 || base.any { it !in 'a'..'z' }) return null
+            return when (base) { "oc" -> "ca"; "an" -> "es"; else -> base }
+        }
+    }
+}
+
+/** Telegram's outgoing flag is authoritative, also for channels, anonymous authors and comments. */
+internal fun TGMessage.matchesTranslation(direction: String): Boolean = when (direction) {
+    "sent" -> out
+    "received" -> !out
+    else -> true
+}
+
+internal fun Map<Long, TGTranslation>.eligibleTranslations(messages: List<TGMessage>, direction: String): Map<Long, TGTranslation> {
+    if (isEmpty() || direction == "all") return this
+    val eligible = messages.asSequence().filter { it.matchesTranslation(direction) }.map { it.id }.toHashSet()
+    return filterKeys { it in eligible }
+}
+
 /** Phase 3l: a message as the chat's automatic translation says it (Core.display_translation). An empty
  *  [text] means there is none: the message shows as it is. */
 data class TGTranslation(val text: String, val formats: List<TGFormat> = emptyList()) {
@@ -724,18 +768,26 @@ class TGConversation(
     private val api get() = store.client.api
     // Changing the message being edited must not invalidate an in-flight history page.
     private var composeSession = 0L
-    private var chatSession = 0L
+    internal var chatSession = 0L
+        private set
     /** Play an effect once for an actual arrival, never for a page of history or on a redraw. */
     private val arrivals = linkedSetOf<Long>()
     internal fun takeArrival(peer: Long, id: Long): Boolean =
         mutable.value.peer == peer && synchronized(arrivals) { arrivals.remove(id) }
     private var loading: Job? = null
     private var openingConnection: Any? = null
+    private var firstPageWait: Job? = null
+    private var cacheRead: Job? = null
+    private val previewActions = Mutex()
     // A server move can interrupt the reply even before the first outbox event arrives.
     private var sendingOn: Any? = null
     // close(peer) clears the core's active peer. Only reopening a peer whose
     // final draft and close are still in flight needs to wait for them.
     private val closing = java.util.concurrent.ConcurrentHashMap<Long, Job>()
+    // A section transition releases the *main* pane, including an unresolved discussion, so even
+    // opening a different peer must wait for that release. Auxiliary windows keep their own peers.
+    private var sectionRelease: Job? = null
+    private var typingJob: Job? = null
     // A long outage can exhaust the local HTTP retries after leaving the chat.
     // Keep only draft fields in memory, scoped to this unlocked account and thread.
     private data class DraftKey(val account: String, val peer: Long, val root: Long?)
@@ -927,7 +979,11 @@ class TGConversation(
         val peer = old.peer ?: return
         if (old.editing == null && old.uploading == 0 && draftJob?.isCompleted == true) saveDraftSoon()
         val connection = store.client.connectionKey
-        if (openingConnection === connection) return
+        if (openingConnection === connection) {
+            // A dropped SSE subscription does not change the local server's port or token.
+            if (firstPageWait != null) recoverFirstPage()
+            return
+        }
         val discussion = old.discussion
         // 5.1: an opening that failed (the server moved while it was asked) is asked again too.
         if (old.loading || old.openFailed) {
@@ -1006,14 +1062,25 @@ class TGConversation(
         val now = mutable.value
         val peer = now.peer ?: return
         if (!now.preview) return
-        val account = now.account
+        val owner = now.account ?: return
+        val session = chatSession
+        fun valid() = chatSession == session && current(peer, owner, null) && mutable.value.preview &&
+            !store.state.value.locked && store.state.value.stage == TGStage.READY
         scope.launch {
-            try {
-                api.read(peer = peer)
-                if (current(peer, account)) mutable.update { it.copy(preview = false) }
-            } catch (error: Exception) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
-                if (current(peer, account)) store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+            if (now.loading) state.first { session != chatSession || !it.loading }
+            previewActions.withLock {
+                if (!valid()) return@withLock
+                try {
+                    // A read belongs only to the owner's currently open preview. Never replay it
+                    // after an ambiguous response, or dismiss the strip if the core declined.
+                    val accepted = store.client.forAccount(owner).callOnce("read", params("peer" to peer))
+                    if (!valid()) return@withLock
+                    if (accepted == true || accepted is JSONObject) mutable.update { it.copy(preview = false) }
+                    else store.showToast(store.t("Error"))
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    if (valid()) store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
+                }
             }
         }
     }
@@ -1039,12 +1106,17 @@ class TGConversation(
 
     private fun loadChat(peer: Long, topic: TGForumTopic?, account: String?, previewing: Boolean) {
         val connection = store.client.connectionKey
+        cancelRecovery()
         openingConnection = connection
         val previous = closing[peer]
         val session = chatSession
+        val release = sectionRelease
         loading = scope.launch {
+            release?.join()
             previous?.join()
-            if (session != chatSession || connection !== store.client.connectionKey) return@launch
+            if (session != chatSession || connection !== store.client.connectionKey || account == null ||
+                store.state.value.account != account || store.state.value.locked) return@launch
+            val api = store.client.forAccount(account).api
             val answer = if (topic != null) {
                 // A topic's messages come with its answer; no `history` follows.
                 try {
@@ -1058,15 +1130,13 @@ class TGConversation(
                     return@launch
                 }
             } else try {
-                api.open(peer = peer, read = if (previewing) false else Unset) as? JSONObject
+                api.open(peer = peer, read = if (previewing) false else Unset, account = account) as? JSONObject
             } catch (error: Exception) {
                 // 5.1: a cancelled opening ends here (runCatching went on with it as a failure).
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 null
             }
             if (connection !== store.client.connectionKey || session != chatSession || !current(peer, account, topic?.id)) return@launch
-            // The chat's own translation (a topic's is not asked for here).
-            if (topic == null) mutable.update { adoptTranslation(it, answer, fresh = true) }
             if (answer == null) {
                 // 5.1: with nothing to show, «Retry» instead of «No messages» (a `history` event still fills it).
                 mutable.update { it.copy(loading = false, openFailed = it.messages.isEmpty()) }
@@ -1098,6 +1168,18 @@ class TGConversation(
                     // A header that came meanwhile is newer than the opening's answer.
                     sendBlocked = if (topic == null && !it.headed) answer.sendBlocked(it.sendBlocked) else it.sendBlocked)
                     .openingData(answer, topic?.id)
+                    // Match cached translations to the actual messages, including history already received.
+                    .let { merged -> if (topic == null && !it.historyConfirmed) adoptTranslation(merged, answer, fresh = true) else merged }
+            }
+            if (topic == null && waitingForHistory() && !mutable.value.openFailed) {
+                // A cold open returns before the core publishes history. If the event was
+                // lost, recover the in-memory page once. Only a deliberate Retry reopens.
+                firstPageWait = scope.launch {
+                    delay(3_000)
+                    recoverFirstPage()
+                    delay(3_000)
+                    if (session == chatSession && waitingForHistory()) mutable.update { it.copy(openFailed = true) }
+                }
             }
             translatePending()
             runCatching { api.defaultReactionChoices() as? JSONObject }.getOrNull()?.let { data ->
@@ -1133,9 +1215,13 @@ class TGConversation(
         openingConnection = connection
         val previous = closing[source]
         val session = chatSession
+        val release = sectionRelease
         loading = scope.launch {
+            release?.join()
             previous?.join()
-            if (session != chatSession || connection !== store.client.connectionKey) return@launch
+            if (session != chatSession || connection !== store.client.connectionKey || account == null ||
+                store.state.value.account != account || store.state.value.locked) return@launch
+            val api = store.client.forAccount(account).api
             val answer = try {
                 api.comments(peer = source, id = post) as? JSONObject
             } catch (error: Exception) {
@@ -1197,16 +1283,47 @@ class TGConversation(
             detached = false, reachedStart = true) }
     }
 
-    /** 5.1: «Retry» where opening failed: the same chat, topic or comments are asked for again. */
-    fun missingHistory(retry: Boolean) {
-        val old = mutable.value
-        val peer = old.peer ?: return
-        if (old.historyConfirmed || old.messages.isNotEmpty() || old.threadRoot != null || old.loading ||
-            old.openFailed || store.state.value.account != old.account) return
-        if (retry) loadChat(peer, old.topic, old.account, old.preview)
-        else mutable.update { it.copy(openFailed = true) }
+    private fun cancelRecovery() {
+        firstPageWait?.cancel()
+        firstPageWait = null
+        cacheRead?.cancel()
+        cacheRead = null
     }
 
+    private fun waitingForHistory(): Boolean {
+        val page = mutable.value
+        val shell = store.state.value
+        return page.peer != null && page.account != null && page.account == shell.account &&
+            shell.stage == TGStage.READY && !shell.locked && !page.loading && !page.detached &&
+            page.topic == null && page.discussion == null && !page.historyConfirmed && page.messages.isEmpty()
+    }
+
+    /** Restore only the current ordinary page, including a non-reading preview. The cached
+     * response must never replace a newer history already being parsed on Dispatchers.Default. */
+    private fun recoverFirstPage() {
+        if (!waitingForHistory() || cacheRead?.isActive == true) return
+        val peer = mutable.value.peer ?: return
+        val owner = mutable.value.account ?: return
+        val session = chatSession
+        val serial = historySerial
+        val connection = store.client.connectionKey
+        fun valid() = session == chatSession && serial == historySerial && connection === store.client.connectionKey &&
+            current(peer, owner, null) && waitingForHistory()
+        cacheRead = scope.launch {
+            if (!valid()) return@launch
+            val data = try {
+                store.client.forAccount(owner).api.historyCached(account = owner, peer = peer) as? JSONObject
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                null
+            } ?: return@launch
+            if (!valid() || data.optLong("peer") != peer || data.optJSONArray("messages") == null) return@launch
+            cacheRead = null
+            receive(TGEvent("history", data, owner))
+        }
+    }
+
+    /** 5.1: «Retry» where opening failed: the same chat, topic or comments are asked for again. */
     fun retryOpen() {
         val old = mutable.value
         val peer = old.peer ?: return
@@ -1223,7 +1340,15 @@ class TGConversation(
     }
 
     /** Leaves the chat: the composer's text stays as its draft. */
-    fun close() {
+    fun close() = close(releaseSection = false)
+
+    internal fun closeForSection() {
+        previewNext = null
+        scheduledNext = null
+        close(releaseSection = true)
+    }
+
+    private fun close(releaseSection: Boolean) {
         discardStaleDrafts()
         // 5.1.1: a search belongs to the chat it began in.
         finder.end()
@@ -1231,17 +1356,19 @@ class TGConversation(
         settle()
         val old = mutable.value
         val peer = old.peer ?: return
+        cancelRecovery()
         chatSession++
         composeSession++
         synchronized(arrivals) { arrivals.clear() }
         sendingOn = null
         loading?.cancel()
+        typingJob?.cancel()
+        typingJob = null
         draftJob?.cancel()
         draftJob = null
         receivedDraft = false
         receivedOutbox = false
-        translating?.cancel()
-        translating = null
+        cancelTranslationBatch()
         synchronized(echoes) { echoes.clear() }
         wantsLatest = false
         // What the composer holds and the core has not saved yet (typed or attached a moment ago)
@@ -1265,12 +1392,24 @@ class TGConversation(
         mutable.value = TGConversationState()
         val peers = setOfNotNull(peer, old.discussion?.source)
         val previous = peers.mapNotNull { closing[it] }.distinct()
+        val release = if (!releaseSection) null else {
+            // Do not wait for an outstanding draft, attachment or send to release read activity.
+            // A null peer advances the core's revision even before a discussion resolves its group.
+            val prior = sectionRelease
+            scope.launch {
+                prior?.join()
+                val owner = old.account ?: return@launch
+                val current = store.state.value
+                if (current.account == owner && current.revision == shell.revision && !current.locked)
+                    runCatching { store.client.forAccount(owner).api.close(account = owner) }
+            }.also { sectionRelease = it }
+        }
         val task = scope.launch {
             previous.forEach { it.join() }
             // Neither a delayed write nor close may target this peer in a newly selected account.
             val original = store.client.forAccount(old.account ?: return@launch).api
             if (finalDraft != null) writes.withLock { writeClosingDraft(finalDraft, original) }
-            runCatching { original.close(peer = peer) }
+            if (release == null) runCatching { original.close(peer = peer, account = old.account) } else release.join()
         }
         peers.forEach { closing[it] = task }
         task.invokeOnCompletion { peers.forEach { closing.remove(it, task) } }
@@ -1503,7 +1642,13 @@ class TGConversation(
         val now = System.currentTimeMillis()
         if (text.isNotBlank() && now - typingSent > 5000) {
             typingSent = now
-            scope.launch { runCatching { api.typing(peer = peer) } }
+            val session = chatSession
+            val owner = old.account
+            typingJob?.cancel()
+            typingJob = scope.launch {
+                if (owner != null && session == chatSession && current(peer, owner))
+                    runCatching { store.client.forAccount(owner).api.typing(peer = peer) }
+            }
         }
         draftJob?.cancel()
         draftJob = scope.launch {
@@ -2233,6 +2378,24 @@ class TGConversation(
 
     /** The batch of messages being translated (one at a time), started a moment after what asked for it. */
     private var translating: Job? = null
+    private var translationRound = 0L
+
+    private fun cancelTranslationBatch() {
+        translationRound++
+        translating?.cancel()
+        translating = null
+    }
+
+    /** Do not change the chat's translation language, nor cancel a manual translation. */
+    internal fun translationScopeChanged() {
+        cancelTranslationBatch()
+        val direction = store.translationScope
+        mutable.update { old ->
+            val keep = old.translated.eligibleTranslations(old.messages, direction)
+            old.copy(translated = keep, originals = old.originals.intersect(keep.keys))
+        }
+        translatePending()
+    }
 
     /** «Traducción automática (Premium)» is offered here: in a chat or a post's comments, never a secret chat's
      *  (a topic's is not: its menu is the topic's). */
@@ -2248,14 +2411,17 @@ class TGConversation(
         if (data == null || !data.has("translate")) return state
         val language = data.optString("translate").takeIf { !data.isNull("translate") && it.isNotEmpty() }
         val found = TGTranslation.map(data.opt("translated"))
-        return if (fresh || language != state.translate) state.copy(translate = language, translated = found, originals = emptySet())
-        else state.copy(translated = state.translated + found)
+        val reset = fresh || language != state.translate
+        val merged = if (reset) found else state.translated + found
+        val keep = if (language == null) emptyMap() else merged.eligibleTranslations(state.messages, store.translationScope)
+        return state.copy(translate = language, translated = keep,
+            originals = if (reset) emptySet() else state.originals.intersect(keep.keys))
     }
 
     /** The translations of [fresh] messages that no longer say the same go (they are asked for again). */
     private fun retranslate(state: TGConversationState, fresh: List<TGMessage>): TGConversationState {
         if (state.translate == null) return state
-        val changed = fresh.filter { new -> state.message(new.id)?.let { it.body != new.body } == true }.map { it.id }.toSet()
+        val changed = fresh.filter { new -> state.message(new.id)?.let { it.body != new.body || it.out != new.out } == true }.map { it.id }.toSet()
         return if (changed.isEmpty()) state else state.copy(translated = state.translated - changed)
     }
 
@@ -2268,37 +2434,48 @@ class TGConversation(
         val state = mutable.value
         val language = state.translate ?: return
         val peer = state.peer ?: return
-        if (state.topic != null || state.awaitingThread || translating?.isActive == true) return
+        if (!offersTranslation || translating?.isActive == true) return
+        val direction = store.translationScope
+        val round = translationRound
+        val session = chatSession
         val account = state.account
         val spot = place(state)
         val root = state.discussion?.root
+        fun stillHere() = round == translationRound && session == chatSession && current(peer, account, spot) &&
+            mutable.value.translate == language && !store.state.value.locked && store.state.value.stage == TGStage.READY &&
+            direction == store.translationScope && offersTranslation
         translating = scope.launch {
             delay(300)
             val now = mutable.value
-            if (!current(peer, account, spot) || now.translate != language) return@launch
-            val wanted = now.messages.filter { !it.service && it.body.isNotBlank() && it.id !in now.translated }.takeLast(60)
+            if (!stillHere()) return@launch
+            val wanted = now.messages.filter {
+                it.matchesTranslation(direction) && !it.service && it.body.isNotBlank() && it.id !in now.translated
+            }.takeLast(60)
             if (wanted.isEmpty()) return@launch
             val result = try {
                 api.translate(peer = peer, ids = JSONArray(wanted.map { it.id }), language = language, chat = true,
                     threadRoot = root ?: Unset) as? JSONObject
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                if (current(peer, account, spot) && mutable.value.translate == language)
+                if (stillHere())
                     store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
                 return@launch
             }
-            if (result == null || !current(peer, account, spot) || mutable.value.translate != language) return@launch
+            if (result == null || !stillHere()) return@launch
             mutable.update { latest ->
+                if (!stillHere()) return@update latest
                 // Only what still says the same as when it was asked for (the rest is asked for again).
                 val added = wanted.mapNotNull { asked ->
-                    latest.message(asked.id)?.takeIf { it.body == asked.body }?.let {
+                    latest.message(asked.id)?.takeIf { it.matchesTranslation(direction) && it.body == asked.body }?.let {
                         asked.id to (TGTranslation.from(result.opt(asked.id.toString())) ?: TGTranslation.NONE)
                     }
                 }
                 latest.copy(translated = latest.translated + added)
             }
-            translating = null
-            translatePending()
+            if (stillHere()) {
+                translating = null
+                translatePending()
+            }
         }
     }
 
@@ -2310,20 +2487,20 @@ class TGConversation(
         val old = mutable.value
         val peer = old.peer ?: return
         if (!offersTranslation) return
+        val session = chatSession
         val root = old.discussion?.root
         val result = answer(peer, old.account) {
             api.setChatTranslation(peer = peer, language = language ?: Unset, threadRoot = root ?: Unset)
         }
-        if (result === FAILED || !current(peer, old.account, place(old))) return
-        translating?.cancel()
-        translating = null
+        if (result === FAILED || session != chatSession || !current(peer, old.account, place(old))) return
+        cancelTranslationBatch()
         mutable.update { adoptTranslation(it, result as? JSONObject, fresh = true) }
         translatePending()
     }
 
     /** «Mostrar original» under a translated message, and «Traducción» to see the translation again. */
     fun toggleOriginal(id: Long) = mutable.update { old ->
-        if (old.translate == null) old else old.copy(originals = if (id in old.originals) old.originals - id else old.originals + id)
+        if (id !in old.translated || old.translate == null) old else old.copy(originals = if (id in old.originals) old.originals - id else old.originals + id)
     }
 
     /** «Reintentar» a message the outbox could not send; the `outbox` event shows it going. */
@@ -2351,10 +2528,29 @@ class TGConversation(
     /** The app's language as Telegram takes it (app.js interfaceLanguage): its base, Occitan as Catalan,
      *  Aragonese as Spanish. */
     val interfaceLanguage: String
-        get() {
-            val base = store.state.value.language.ifEmpty { "en" }.substringBefore('-')
-            return when (base) { "oc" -> "ca"; "an" -> "es"; else -> base }
+        get() = TGTranslationTarget.code(store.state.value.language) ?: "en"
+
+    internal val translationTarget: String?
+        get() = store.state.value.let { TGTranslationTarget(it.look["presentation"]).resolve(it.language) }
+
+    /** Recheck the lifted chat when its closing animation finishes. */
+    internal suspend fun requestTranslation(message: TGMessage, from: TGConversationState) {
+        val peer = from.peer ?: return
+        if (!current(peer, from.account, place(from)) || store.state.value.locked) return
+        val language = translationTarget
+        if (language == null) showTool(TGMessageTool.Languages(message)) else translate(message, language)
+    }
+
+    internal suspend fun toggleTranslation(from: TGConversationState) {
+        val peer = from.peer ?: return
+        if (!current(peer, from.account, place(from)) || store.state.value.locked || !offersTranslation) return
+        val language = translationTarget
+        when {
+            mutable.value.translate != null -> translateChat(null)
+            language == null -> showTool(TGMessageTool.ChatLanguages)
+            else -> translateChat(language)
         }
+    }
 
     /** The languages «Translation» offers, the app's own first. */
     val translationLanguages: List<Pair<String, String>>
@@ -2365,7 +2561,7 @@ class TGConversation(
         val old = mutable.value
         val peer = old.peer ?: return
         val result = answer(peer, old.account) { api.translate(peer = peer, ids = JSONArray().put(message.id), language = language) }
-        if (result === FAILED || !current(peer, old.account)) return
+        if (result === FAILED || !current(peer, old.account, place(old))) return
         val value = (result as? JSONObject)?.optJSONObject(message.id.toString())
         if (value == null) store.showToast(store.t("Sin resultados."))
         else showTool(TGMessageTool.Result(store.t("Translation"), value.optString("text")))
@@ -2896,17 +3092,28 @@ class TGConversation(
         }
         // The core answers with what it keeps (the messages around) and reads the newest again: its
         // `history` then replaces everything. It sends none when those messages already end at the newest.
-        wantsLatest = true
-        if (runCatching { api.open(peer = peer) }.isFailure) {
-            if (current(peer, old.account)) wantsLatest = false
-            return
-        }
-        if (!current(peer, old.account)) return
-        mutable.update { it.copy(detached = false, focus = null, focusRevision = it.focusRevision + 1) }
-        // No `history` came: those messages already ended at the newest. A later one is the usual kind again.
-        scope.launch {
-            delay(6000)
-            if (current(peer, old.account)) wantsLatest = false
+        val owner = old.account ?: return
+        val session = chatSession
+        fun valid() = session == chatSession && current(peer, owner, null) && !store.state.value.locked
+        // Returning from an older message must respect preview mode, even when the
+        // user taps «Mark as read» during the transition.
+        previewActions.withLock {
+            if (!valid() || !mutable.value.detached) return
+            wantsLatest = true
+            try {
+                store.client.forAccount(owner).api.open(peer = peer, read = !mutable.value.preview, account = owner)
+            } catch (error: Exception) {
+                if (valid()) wantsLatest = false
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                return
+            }
+            if (!valid()) return
+            mutable.update { it.copy(detached = false, focus = null, focusRevision = it.focusRevision + 1) }
+            // No `history` came: those messages already ended at the newest. A later one is the usual kind again.
+            scope.launch {
+                delay(6000)
+                if (valid()) wantsLatest = false
+            }
         }
     }
 
@@ -2956,11 +3163,13 @@ class TGConversation(
             data != null && data.optLong("peer") == state.peer
         when (event.type) {
             "history_error" -> if (mine && state.threadRoot == null && state.messages.isEmpty()) {
+                cancelRecovery()
                 mutable.update { it.copy(loading = false, openFailed = true) }
             }
             "history" -> if (mine) {
                 // A topic's messages, or a post's comments, never come this way: `history` is the chat's own.
                 if (state.threadRoot != null) return true
+                cancelRecovery()
                 // 5.1: up to 400 messages were parsed and compared on the UI thread, a long frame on every catch-up.
                 // They are now parsed and compared on Dispatchers.Default; the result is applied only if this is still
                 // the same chat and the newest history, keeping what other events changed meanwhile.
@@ -3083,6 +3292,7 @@ class TGConversation(
             "chat_translation" -> if (mine) {
                 val root = if (data!!.isNull("thread_root") || !data.has("thread_root")) null else data.optLong("thread_root")
                 if (state.topic != null || root != state.discussion?.root) return true
+                cancelTranslationBatch()
                 mutable.update { adoptTranslation(it, data, fresh = true) }
                 translatePending()
             }

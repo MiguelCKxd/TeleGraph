@@ -84,9 +84,27 @@ def canvas_text(canvas, x, y, **options):
                 offset = (available - length) / 2 if justify == 'center' else available - length if justify == 'right' else 0
                 left = bounds[0] + 1 + offset
                 baseline = top + index * line_height
-                decorated.append(canvas.create_line(left, baseline, left + length, baseline,
-                    fill=values.get('text_underline_color') or options.get('fill', '#000000'),
-                    width=underline, tags=options.get('tags', ())))
+                color = values.get('text_underline_color') or options.get('fill', '#000000')
+                shades = (color,)
+                if values.get('text_underline_end_color'):
+                    from .color_gradients import stops
+                    from .appearance import _bands
+                    primary = color if re.fullmatch(r'#[0-9a-fA-F]{6}', color) else '#000000'
+                    if ramp := stops(values, 'text_underline', primary):
+                        # Keep at most ten short segments per line on long messages.
+                        bands = _bands(*ramp)
+                        total = min(10, len(bands), max(2, length // 4))
+                        shades = tuple(bands[round(n*(len(bands)-1)/(total-1))] for n in range(total))
+                for i, shade in enumerate(shades):
+                    a, b = (left + round(length*n/len(shades)) for n in (i, i+1))
+                    if b > a:
+                        decorated.append(canvas.create_line(a, baseline, b, baseline,
+                            fill=shade, width=underline, tags=options.get('tags', ())))
+                        if len(shades) > 1:
+                            from .color_gradients import moving
+                            if moving(values, 'text_underline'):
+                                from .gradient_motion import band
+                                band(canvas, decorated[-1], shades, i)
     # Associate through a tag instead of a Python registry; deleting the canvas
     # items then releases all state without retaining message ids indefinitely.
     tag = f'_effect_text:{item}'
@@ -174,9 +192,12 @@ def apply_text_effects(root, values, colors=None):
 
 class EffectSettings:
     """Simple size-and-colour form, created only while settings are open."""
-    def __init__(self, parent, values):
+    def __init__(self, parent, values, motion=None):
         import tkinter as tk
-        from tkinter import ttk, colorchooser
+        from tkinter import ttk
+        from .app_dialogs import colorchooser
+        from .gradient_controls import GradientControls
+        from .scrolling import FlowFrame
         from .i18n import tr
         self.frame = ttk.Frame(parent)
         self.variables = {}
@@ -189,6 +210,7 @@ class EffectSettings:
             if group == 'text':
                 kinds.append(('underline', 'Underline', 'size'))
             for row, (kind, title, unit) in enumerate(kinds):
+                row *= 2
                 key = f'{group}_{kind}_{unit}'
                 color_key = f'{group}_{kind}_color'
                 size = self.variables[key] = tk.StringVar(master=parent, value=str(values.get(key, 0)))
@@ -202,6 +224,13 @@ class EffectSettings:
                 ttk.Button(section, text=tr('Color'), command=choose).grid(row=row, column=2, padx=2)
                 ttk.Entry(section, textvariable=color, width=9).grid(row=row, column=3, padx=2)
                 ttk.Button(section, text='↺', command=lambda variable=color: variable.set('')).grid(row=row, column=4)
+                if group != 'text' or kind == 'underline':
+                    gradient = FlowFrame(section)
+                    gradient.grid(row=row+1, column=0, columnspan=5, sticky='ew')
+                    def fallback(variable=color):
+                        value = variable.get()
+                        return value if re.fullmatch(r'#[0-9a-fA-F]{6}', value) else '#000000'
+                    GradientControls(gradient, self.variables, values, group + '_' + kind, fallback, motion=motion)
         ttk.Label(self.frame, text=tr('Zero disables the effect. Empty colors follow the theme. Text outlines and shadows apply to messages; controls keep their native interactions.'), wraplength=420).pack(fill='x', pady=6)
 
     def read_values(self):
@@ -221,5 +250,5 @@ class EffectSettings:
         return result
 
 
-def build_effect_settings(parent, values):
-    return EffectSettings(parent, values)
+def build_effect_settings(parent, values, motion=None):
+    return EffectSettings(parent, values, motion=motion)

@@ -270,7 +270,7 @@ internal fun TGMenuAccountLabel(store: TGStore, account: TGAccount, fullName: St
     val emoji = if (mode == "unicode") menuEmoji(store, account.emojiStatus) else ""
     val number = if (account.alias.isEmpty()) "" else " (" + account.label.ifEmpty { "…" } + ")"
     val style = theme.style(TGTextStyle.BODY, color = if (classic) theme.control else theme.text)
-    Column(modifier) {
+    Column(modifier, horizontalAlignment = theme.presentation.menuAlign.horizontal) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val prefix = if (classic && theme.decorated) "> " else ""
             Text(prefix + fullName.removeSuffix(number), style = style, maxLines = 1,
@@ -279,7 +279,7 @@ internal fun TGMenuAccountLabel(store: TGStore, account: TGAccount, fullName: St
                 maxLines = 1, matchEmojiSize = true)
             if (emoji.isNotEmpty()) Text(" $emoji", style = style, maxLines = 1)
         }
-        if (number.isNotEmpty()) Text(number.trim(), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary),
+        if (number.isNotEmpty()) Text(number.trim(), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary, brush = theme.secondaryBrush),
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -322,19 +322,22 @@ private fun TGTabItems(store: TGStore, tab: TGTab, choose: (TGTab) -> Unit, chos
             val state = store.chats.state.collectAsState().value
             item(t("Edit folders"), run = editFolders)
             divider()
-            item(t("Todos los chats"), on = state.folder == null) { go(TGTab.Chats); store.chats.selectFolder(null) }
             val badges = remember(state.folders, state.chats, state.archived) { tgFolderBadges(state) }
-            state.folders.forEach { folder ->
-                val count = badges[folder.id]?.count ?: 0
-                item(folder.title, on = state.folder == folder.id, note = count.takeIf { it > 0 }?.toString()) {
-                    go(TGTab.Chats); store.chats.selectFolder(folder.id)
+            state.folderIds.forEach { id ->
+                val folder = state.folders.firstOrNull { it.id == id }
+                val count = folder?.let { badges[it.id] }?.count ?: 0
+                item(folder?.title ?: t("Todos los chats"), on = state.folder == id, note = count.takeIf { it > 0 }?.toString()) {
+                    go(TGTab.Chats); store.chats.selectFolder(id)
                 }
             }
         }
         TGTab.Contacts -> item(t("Add contact")) {
             go(TGTab.Contacts); store.contacts.show(TGContactForm.Contact(null, "", "", "", adding = true))
         }
-        TGTab.Calls -> item(t("New call")) { go(TGTab.Contacts) }
+        TGTab.Calls -> if (store.calls.featureOn) item(t("New call")) {
+            store.tabModel("calls") { TGCallHistory(store) }.picking(true)
+            go(TGTab.Calls)
+        }
         TGTab.News -> {
             item(t("Actualizar")) { go(TGTab.News); tgNewsCommands.tryEmit("refresh") }
             divider()
@@ -381,6 +384,36 @@ private fun TGTabItems(store: TGStore, tab: TGTab, choose: (TGTab) -> Unit, chos
     }
 }
 
+/** Only the Chats tab owns this counter. Keep the two original layouts for Automatic. */
+@Composable
+private fun TGTabCounter(theme: TGTheme, count: String, modern: Boolean, modifier: Modifier) {
+    val ui = theme.presentation
+    val shape = ui.tabBadgeShape
+    val ink = ui.tabBadgeTextColor ?: if (shape == "number") theme.text else theme.background
+    val inkBrush = theme.brush("p:tab_badge_text_color")
+    val fill = ui.tabBadgeColor ?: if (modern) theme.modernBadge else theme.strong
+    val fillBrush = theme.brush("p:tab_badge_color")
+    val font = if (modern) theme.style(TGTextStyle.CAPTION, bold = true, color = ink, brush = inkBrush)
+        .copy(fontSize = 10.sp) else theme.small(.6f, ink, bold = true, brush = inkBrush)
+    val counter = when (shape) {
+        "number" -> modifier
+        "auto" -> if (modern) modifier.widthIn(min = 17.dp).clip(CircleShape)
+            .tgFill(fill, fillBrush).padding(horizontal = 4.dp)
+            else modifier.tgFill(fill, fillBrush).padding(horizontal = 3.dp)
+        else -> {
+            val bounds = modifier.widthIn(min = 16.dp).heightIn(min = 16.dp)
+            when (shape) {
+                "capsule" -> bounds.clip(CircleShape)
+                "rounded" -> bounds.clip(RoundedCornerShape(4.dp))
+                else -> bounds
+            }.tgFill(fill, fillBrush).padding(horizontal = if (shape == "capsule") 4.dp else 2.dp)
+        }
+    }
+    Box(counter, contentAlignment = if (shape == "auto") Alignment.TopStart else Alignment.Center) {
+        Text(count, style = font, maxLines = 1, softWrap = false)
+    }
+}
+
 @Composable
 fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, modern: Boolean,
              modifier: Modifier = Modifier, choose: (TGTab) -> Unit) {
@@ -390,6 +423,11 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
         "telegram" -> if (base.dark) Color(0xFF3C99FF) else Color(0xFF007AFF)
         "custom" -> look.tabColor ?: base.strong
         else -> base.strong
+    }
+    val chosenBrush = when {
+        look.tabStyle == "telegram" -> null
+        look.tabStyle == "custom" && look.tabColor != null -> base.brush("p:tab_color")
+        else -> base.accentPaint?.brush
     }
     val theme = if (tint == base.strong) base else base.copy(strong = tgReadable(tint, base.panel))
     val haptic = LocalHapticFeedback.current
@@ -442,7 +480,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                 .onSizeChanged { width = it.width; height = it.height }
                 // 5.1: restarted with the chosen tab too: it kept the one chosen when it began, so after a tap on another
                 // tab, sliding back to the first and letting go did nothing (it was still «the chosen one»).
-                .pointerInput(tabs, rtl, chosen) {
+                .pointerInput(tabs, rtl, chosen, look.longPressMs) {
                     // 4.0.2: the drop lifts when the finger slides along the bar, or when it holds a tab still for a
                     // quarter of a second (as iOS's own glass bar); from then on the bar keeps the finger, so the tab
                     // under it does not take the release as a tap.
@@ -450,7 +488,10 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val slop = viewConfiguration.touchSlop
                         var x = down.position.x
-                        val lifted = withTimeoutOrNull(250) {
+                        // Default: lift at 250 ms, menu at 450 ms. Keep both phases for a custom hold.
+                        val holdMillis = if (look.longPressMs == 0) 450L else viewConfiguration.longPressTimeoutMillis
+                        val lift = holdMillis * 5 / 9
+                        val lifted = withTimeoutOrNull(lift) {
                             while (true) {
                                 val change = awaitPointerEvent(PointerEventPass.Initial).changes
                                     .firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
@@ -468,7 +509,7 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                         // follows the finger.
                         if (abs(x - down.position.x) <= slop) {
                             var still = true
-                            val left = withTimeoutOrNull(200) {
+                            val left = withTimeoutOrNull(holdMillis - lift) {
                                 while (true) {
                                     val change = awaitPointerEvent(PointerEventPass.Initial).changes
                                         .firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
@@ -547,17 +588,16 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                                 TGAccountAvatar(store, 26.dp)
                             }
                         } else {
-                            Icon(tab.icon(), null, tint = if (selected) theme.strong else theme.text, modifier = Modifier.size(24.dp))
+                            Icon(tab.icon(), null, tint = if (selected) theme.strong else theme.text,
+                                modifier = Modifier.size(24.dp).tgGlyph(if (selected) chosenBrush else theme.textBrush))
                         }
                         count(tab)?.let {
-                            Text(it, style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.background).copy(fontSize = 10.sp),
-                                modifier = Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-5).dp)
-                                    .widthIn(min = 17.dp).clip(CircleShape).background(theme.modernBadge)
-                                    .padding(horizontal = 4.dp), maxLines = 1)
+                            TGTabCounter(theme, it, modern = true,
+                                modifier = Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-5).dp))
                         }
                     }
                     if (look.tabLabels) Text(store.t(tab.label), style = theme.style(TGTextStyle.CAPTION, bold = true,
-                        color = if (selected) theme.strong else theme.text).copy(fontSize = 10.sp),
+                        color = if (selected) theme.strong else theme.text, brush = if (selected) chosenBrush else theme.textBrush).copy(fontSize = 10.sp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } }
@@ -603,7 +643,10 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                         .drawBehind {
                             if (selected) {
                                 val inset = 12.dp.toPx()
-                                drawLine(theme.strong, Offset(inset, -6.dp.toPx()), Offset(size.width - inset, -6.dp.toPx()), 2.dp.toPx())
+                                val from = Offset(inset, -6.dp.toPx())
+                                val to = Offset(size.width - inset, -6.dp.toPx())
+                                if (chosenBrush != null) drawLine(chosenBrush.tgFrame(), from, to, 2.dp.toPx())
+                                else drawLine(theme.strong, from, to, 2.dp.toPx())
                             }
                         }
                         .combinedClickable(role = Role.Tab, onLongClick = { hold(tab) }) { tap(tab) }
@@ -616,15 +659,14 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box {
-                            Icon(tab.icon(), null, tint = tint, modifier = Modifier.size(22.dp))
+                            Icon(tab.icon(), null, tint = tint, modifier = Modifier.size(22.dp).tgGlyph(if (selected) chosenBrush else theme.secondaryBrush))
                             count(tab)?.let {
-                                Text(it, style = theme.small(0.6f, theme.background, bold = true),
-                                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-4).dp)
-                                        .background(theme.strong).padding(horizontal = 3.dp))
+                                TGTabCounter(theme, it, modern = false,
+                                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-4).dp))
                             }
                         }
                         Spacer(Modifier.size(5.dp))
-                        if (look.tabLabels) Text(store.t(tab.label), style = theme.small(0.68f, tint, bold = selected),
+                        if (look.tabLabels) Text(store.t(tab.label), style = theme.small(0.68f, tint, bold = selected, brush = if (selected) chosenBrush else theme.secondaryBrush),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TGTabMenu(store, tab, menu == tab, { menu = null }, choose, chosen, classic = true) { editing = true }

@@ -170,7 +170,9 @@ internal class TGFolderManager(val store: TGStore) {
         scope.launch { work() }.invokeOnCompletion { acting = false }
     }
     val account: Any? get() = owner ?: Unset
-    val current get() = store.state.value.account == owner
+    val current get() = owner != null && store.state.value.let {
+        it.account == owner && it.stage == TGStage.READY && !it.locked && !it.verifying
+    }
     fun t(key: String) = store.t(key)
 
     /** One call; null when it failed (Telegram's reason is shown) or the account changed meanwhile. */
@@ -197,6 +199,7 @@ internal class TGFolderManager(val store: TGStore) {
         if (value !is JSONArray) return
         folders.clear()
         folders.addAll(TGFolder.list(value))
+        allChats = folders.firstOrNull()?.allChats ?: 0
         store.chats.adoptFolders(value)
     }
 
@@ -205,6 +208,7 @@ internal class TGFolderManager(val store: TGStore) {
         if (!loaded || busy || list == folders.toList()) return
         folders.clear()
         folders.addAll(list)
+        allChats = list.firstOrNull()?.allChats ?: 0
     }
 
     suspend fun load() {
@@ -231,6 +235,33 @@ internal class TGFolderManager(val store: TGStore) {
         folders.clear()
         folders.addAll(order)
         adopt(run { api.reorderFolders(order = JSONArray(order.map { it.id }), account = account) })
+    }
+
+    suspend fun saveTabs(order: List<Long?>): Boolean {
+        val state = store.state.value
+        val list = store.chats.state.value
+        val premium = state.accounts.firstOrNull { it.key == owner }?.premium == true
+        val ids = list.orderForTelegram(order, premium)
+        if (!current || owner != list.account || ids == null) {
+            store.showToast(t("Folder changed. Refresh and try again."))
+            return false
+        }
+        if (order != list.folderIds) {
+            val result = run { api.reorderFolders(order = JSONArray(ids), account = account) } as? JSONArray ?: return false
+            adopt(result)
+        }
+        return true
+    }
+
+    suspend fun bulk(folder: TGFolder, action: String) {
+        val live = store.chats.state.value.folders.firstOrNull { it.id == folder.id }
+        if (live == null || live.chats != folder.chats || (action != "read" && !live.canMuteAll)) {
+            store.showToast(t("Folder changed. Refresh and try again."))
+            return
+        }
+        val result = run { api.folderBulk(folder = live.id, action = action, account = account) } as? JSONObject ?: return
+        adopt(result.optJSONArray("folders"))
+        store.showToast(t(if (result.optInt("failed") > 0) "Some chats could not be updated." else "Saved."))
     }
 
     suspend fun delete(folder: TGFolder, leave: List<Long> = emptyList()) {
@@ -263,7 +294,7 @@ private fun TGFolderBar(store: TGStore, title: String, close: () -> Unit, back: 
             if (back) Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, store.t("Back"), tint = theme.controlStrong)
             else Icon(Icons.Filled.Close, store.t("Cancelar"), tint = theme.controlStrong)
         }
-        Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), textAlign = TextAlign.Center,
+        Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), textAlign = theme.presentation.sheetAlign.orCentered,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).tgHeading())
         Box(Modifier.width(72.dp), contentAlignment = Alignment.CenterEnd) { trailing() }
     }
@@ -292,16 +323,16 @@ internal fun TGFoldersScreen(store: TGStore, modern: Boolean, onGone: () -> Unit
         if (folder.shared) scope.launch { leaving = manager.leaveSuggestions(folder); deleting = folder } else deleting = folder
     }
     Dialog(onGone, DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
+        Column(Modifier.fillMaxSize().tgBackground(theme)) {
             TGFolderBar(store, t("Folders"), onGone, back = false) {
                 TextButton({ editing = !editing }, enabled = manager.folders.isNotEmpty()) {
-                    Text(if (editing) t("Done") else t("Edit"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                    Text(if (editing) t("Done") else t("Edit"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                 }
             }
             if (!manager.loaded) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (manager.failed) TextButton({ attempt++ }) {
-                        Text(t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                        Text(t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     } else CircularProgressIndicator(color = theme.strong)
                 }
                 return@Column
@@ -326,7 +357,7 @@ internal fun TGFoldersScreen(store: TGStore, modern: Boolean, onGone: () -> Unit
                     TGFolderDragList(store, manager, modern, editing, open = { open = it.id }, delete = ask) { order ->
                         scope.launch { manager.reorder(order) }
                     }
-                    if (manager.allChats > 0) {
+                    if (manager.allChats > 0 && manager.allChats >= manager.folders.size) {
                         TGEditDivider(modern)
                         TGFolderPlainRow(t("Todos los chats"))
                     }
@@ -343,7 +374,7 @@ internal fun TGFoldersScreen(store: TGStore, modern: Boolean, onGone: () -> Unit
                                 }
                                 TextButton({ manager.once(scope) { manager.add(suggestion) } }, enabled = !manager.busy,
                                     modifier = Modifier.clip(RoundedCornerShape(50)).background(theme.controlStrong.copy(alpha = 0.18f))) {
-                                    Text(t("Add").uppercase(), style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.controlStrong))
+                                    Text(t("Add").uppercase(), style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
                                 }
                             }
                         }
@@ -363,22 +394,39 @@ internal fun TGFoldersScreen(store: TGStore, modern: Boolean, onGone: () -> Unit
         TGFolderForm(store, manager, id.takeIf { it >= 0 }, modern) { open = null }
     }
     deleting?.let { folder ->
-        val shared = folder.shared && leaving.isNotEmpty()
-        AlertDialog({ deleting = null },
-            title = { Text((if (folder.shared) t("Leave folder") else t("Eliminar carpeta")) + "?") },
-            text = { Text(if (shared) leaving.joinToString(", ") { it.name } else t("Eliminar esta carpeta de Telegram? Los chats se conservan.")) },
-            confirmButton = {
-                TextButton({ deleting = null; scope.launch { manager.delete(folder, if (shared) leaving.map { it.id } else emptyList()) } }) {
-                    Text(if (shared) t("Leave folder and its chats") else if (folder.shared) t("Leave folder") else t("Eliminar carpeta"), color = theme.danger)
-                }
-            },
-            dismissButton = {
-                Row {
-                    if (shared) TextButton({ deleting = null; scope.launch { manager.delete(folder) } }) { Text(t("Leave folder, keep the chats")) }
-                    TextButton({ deleting = null }) { Text(t("Cancelar")) }
-                }
-            })
+        TGDeleteFolder(store, manager, folder, leaving, scope) { deleting = null }
     }
+}
+
+@Composable
+internal fun TGDeleteFolder(store: TGStore, manager: TGFolderManager, folder: TGFolder, leaving: List<TGFolderPeer>,
+                            scope: kotlinx.coroutines.CoroutineScope, dismiss: () -> Unit) {
+    val t = store::t
+    val theme = LocalTGTheme.current
+    val shared = folder.shared && leaving.isNotEmpty()
+    fun remove(peers: List<Long>) {
+        dismiss()
+        manager.once(scope) { manager.delete(folder, peers) }
+    }
+    AlertDialog(dismiss,
+        title = { Text((if (folder.shared) t("Leave folder") else t("Eliminar carpeta")) + "?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(folder.title)
+                Text(if (shared) leaving.joinToString(", ") { it.name } else t("Eliminar esta carpeta de Telegram? Los chats se conservan."))
+            }
+        },
+        confirmButton = {
+            TextButton({ remove(if (shared) leaving.map { it.id } else emptyList()) }) {
+                Text(if (shared) t("Leave folder and its chats") else if (folder.shared) t("Leave folder") else t("Eliminar carpeta"), color = theme.danger)
+            }
+        },
+        dismissButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                if (shared) TextButton({ remove(emptyList()) }) { Text(t("Leave folder, keep the chats")) }
+                TextButton(dismiss) { Text(t("Cancelar")) }
+            }
+        })
 }
 
 /** The folders of the list; with «Edit», a red button deletes one and its handle drags it to its new place. */
@@ -400,6 +448,10 @@ private fun TGFolderDragList(store: TGStore, manager: TGFolderManager, modern: B
     val shown = (if (editing) order else null) ?: manager.folders.toList()
     shown.forEachIndexed { index, folder ->
         if (index > 0) TGEditDivider(modern)
+        if (index > 0 && index == manager.allChats) {
+            TGFolderPlainRow(store.t("Todos los chats"))
+            TGEditDivider(modern)
+        }
         val lifted = held == folder.id
         Row(Modifier.fillMaxWidth().heightIn(min = rowHeight)
             .onSizeChanged { if (it.height > 0) measuredStep = it.height.toFloat() }
@@ -507,7 +559,8 @@ private const val TG_FOLDER_FOLDED = 5
  *  invite links, and «Delete folder». The ✓ sends it all to Telegram. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?, modern: Boolean, close: () -> Unit) {
+internal fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?, modern: Boolean,
+                          addChats: Boolean = false, share: Boolean = false, close: () -> Unit) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val t = store::t
@@ -521,6 +574,14 @@ private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?
     val include = remember { mutableStateOf<List<TGFolderPeer>>(emptyList()) }
     val exclude = remember { mutableStateOf<List<TGFolderPeer>>(emptyList()) }
     var picking by remember { mutableStateOf<Boolean?>(null) }
+    val formScroll = rememberScrollState()
+    var focusLinks by remember { mutableStateOf(false) }
+    LaunchedEffect(focusLinks, formScroll.maxValue) {
+        if (focusLinks && formScroll.maxValue != Int.MAX_VALUE && formScroll.maxValue > 0) {
+            formScroll.scrollTo(formScroll.maxValue)
+            focusLinks = false
+        }
+    }
     var choosingIcon by remember { mutableStateOf(false) }
     var choosingEmoji by remember { mutableStateOf(false) }
     var unfolded by remember { mutableStateOf(setOf<Boolean>()) }
@@ -555,7 +616,9 @@ private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?
         include.value = TGFolderPeer.list(value.optJSONArray("include"))
         exclude.value = TGFolderPeer.list(value.optJSONArray("exclude"))
         if (folder != null) {
+            if (addChats) picking = true
             adoptLinks(manager.run { manager.api.folderLinks(folder = folder, account = manager.account) })
+            if (share) focusLinks = true
             if (value.optBoolean("shared")) updates = TGFolderPeer.list(manager.run { manager.api.folderUpdates(folder = folder, account = manager.account) })
         }
     }
@@ -582,7 +645,7 @@ private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?
     }
 
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
-        Column(Modifier.fillMaxSize().background(theme.background).imePadding()) {
+        Column(Modifier.fillMaxSize().tgBackground(theme).imePadding()) {
             TGFolderBar(store, if (folder == null) t("Nueva carpeta") else t("Edit folder"), close, back = true) {
                 if (manager.busy) CircularProgressIndicator(color = theme.strong, strokeWidth = 2.dp, modifier = Modifier.padding(14.dp).size(20.dp))
                 else IconButton({ save() }, enabled = details != null && canSave) { Icon(Icons.Filled.Check, t("Save"), tint = theme.controlStrong) }
@@ -591,11 +654,11 @@ private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = theme.strong) }
                 return@Column
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(formScroll).padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
                 TGFolderHeader(t("Folder name")) {
                     if (emoji.isNotEmpty()) {
                         Text(if (still) t("Enable animations") else t("Disable animations"),
-                            style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong),
+                            style = theme.style(TGTextStyle.FOOTNOTE, color = theme.controlStrong, brush = theme.controlStrongBrush),
                             modifier = Modifier.clickable(role = Role.Button) { still = !still })
                     }
                 }
@@ -742,7 +805,8 @@ private fun TGFolderForm(store: TGStore, manager: TGFolderManager, folder: Long?
         val label = if (shared) t("Leave folder") else t("Eliminar carpeta")
         val remove = {
             scope.launch {
-                manager.folders.firstOrNull { it.id == folder }?.let { manager.delete(it) }
+                val existing = store.chats.state.value.folders.firstOrNull { it.id == folder }
+                if (existing != null) manager.delete(existing)
                 close()
             }
             Unit
@@ -772,9 +836,9 @@ private fun TGFolderChatPicker(store: TGStore, included: Boolean, rules: android
     val chats = remember(list.chats, query) { list.chats.filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) } }
     val chosenIds = remember(chosen.value) { chosen.value.mapTo(HashSet()) { it.id } }
     Dialog(onGone, DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(theme.background).imePadding()) {
+        Column(Modifier.fillMaxSize().tgBackground(theme).imePadding()) {
             TGFolderBar(store, if (included) t("Included chats") else t("Excluded chats"), onGone, back = false) {
-                TextButton(onGone) { Text(t("Done"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                TextButton(onGone) { Text(t("Done"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
             }
             Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(theme.fill(theme.panel))
                 .padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -852,8 +916,8 @@ private fun TGFolderIconPicker(icons: List<String>, chosen: String, title: Strin
         }
     }
     Dialog({ done(null) }) {
-        Column(Modifier.clip(RoundedCornerShape(16.dp)).background(theme.background).padding(16.dp)) {
-            Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true), modifier = Modifier.padding(bottom = 12.dp).tgHeading())
+        Column(Modifier.clip(RoundedCornerShape(16.dp)).tgBackground(theme).padding(16.dp)) {
+            Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), modifier = Modifier.padding(bottom = 12.dp).tgHeading())
             grid()
         }
     }
@@ -872,7 +936,7 @@ private fun TGFolderLinkSheet(store: TGStore, manager: TGFolderManager, folder: 
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     Dialog(onGone, DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(theme.background).imePadding()) {
+        Column(Modifier.fillMaxSize().tgBackground(theme).imePadding()) {
             TGFolderBar(store, if (url == null) t("Create an invite link") else t("Invite link"), onGone, back = false) {
                 TextButton({
                     manager.once(scope) {
@@ -881,7 +945,7 @@ private fun TGFolderLinkSheet(store: TGStore, manager: TGFolderManager, folder: 
                         } ?: return@once
                         saved(value); onGone()
                     }
-                }, enabled = peers.isNotEmpty() && !manager.busy) { Text(t("Save"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                }, enabled = peers.isNotEmpty() && !manager.busy) { Text(t("Save"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                 if (url != null) {
@@ -940,7 +1004,7 @@ internal fun TGFolderJoinSheet(store: TGStore, url: String, modern: Boolean, onG
     val peers = remember(preview) { TGFolderPeer.list(preview?.optJSONArray("peers")) }
     val already = preview?.isNull("folder") == false
     Dialog(onGone, DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
+        Column(Modifier.fillMaxSize().tgBackground(theme)) {
             TGFolderBar(store, t("Join folder link"), onGone, back = false) {}
             if (preview == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = theme.strong) }

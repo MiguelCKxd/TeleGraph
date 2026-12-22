@@ -45,7 +45,27 @@ async def reset_settings(core, scope, account):
         core.prefs.save(values)
         keys = core.APPEARANCE if scope == 'all' else APPEARANCE_LOOK if scope == 'appearance' else CUSTOMIZATION_LOOK
         stored = core.stored_appearance()
+        # Accessibility, menus and the translation target are independent of appearance.
+        retained = {}
+        if scope == 'appearance':
+            from .presentation import INDEPENDENT_KEYS, validated
+            before = validated(stored.get('presentation'))
+            retained = {k: before[k] for k in INDEPENDENT_KEYS}
         stored.update({key: deepcopy(core.APPEARANCE[key]) for key in keys})
+        if scope == 'customization' and isinstance(stored.get('presentation'), dict):
+            from .presentation import MENU_KEYS
+            for key in MENU_KEYS:
+                stored['presentation'].pop(key, None)
+        if retained:
+            stored['presentation'].update(retained)
+        if scope != 'all' and isinstance(stored.get('color_stops'), dict):
+            prefixes = ('s:', 'p:') if scope == 'appearance' else ('e:', 'c:')
+            if scope == 'customization' and isinstance(stored.get('presentation'), dict):
+                from .color_stops import motion_exceptions, FIELDS
+                ui = stored['presentation']
+                ui['color_motion_exceptions'] = motion_exceptions(
+                    ui.get('color_motion_exceptions'), {k for k in FIELDS if not k.startswith(prefixes)})
+            stored['color_stops'] = {k: v for k, v in stored['color_stops'].items() if not k.startswith(prefixes)}
         if 'background' in keys:
             # 4.1: every account's own interface background goes too.
             stored.pop('backgrounds', None)

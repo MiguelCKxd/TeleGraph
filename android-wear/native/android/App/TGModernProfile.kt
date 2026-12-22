@@ -137,12 +137,12 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
     val ink = band.ink
 
     TGModernMaterial {
-        Box(Modifier.fillMaxSize().background(theme.background)) {
+        Box(Modifier.fillMaxSize().tgBackground(theme)) {
             AnimatedVisibility(colors.isNotEmpty(), Modifier.align(Alignment.TopCenter),
                 enter = fadeIn(theme.spring()), exit = fadeOut(theme.spring())) {
                 val avatar = profile?.card?.optInt("contact_avatar_size", 96) ?: 96
                 Box(Modifier.fillMaxWidth().height((264 + avatar.coerceIn(96, 192)).dp)
-                    .background(Brush.linearGradient(colors.ifEmpty { listOf(theme.background, theme.background) }))
+                    .tgBrush(band.gradient ?: Brush.linearGradient(colors.ifEmpty { listOf(theme.background, theme.background) }))
                     .background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to theme.background)))
             }
             Column(Modifier.fillMaxSize()) {
@@ -267,7 +267,7 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
                             }
                         } else model.failed?.let { failed ->
                             item("failed") {
-                                Text(failed, style = theme.style(TGTextStyle.BODY, color = theme.secondary),
+                                Text(failed, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush),
                                     modifier = Modifier.fillMaxWidth().clip(CardShape).background(theme.panel).padding(16.dp))
                             }
                         }
@@ -308,14 +308,14 @@ internal fun TGModernProfileScreen(store: TGStore, chats: TGChatsState, seed: TG
                 onDismissRequest = { question = null },
                 containerColor = theme.panel,
                 title = { Text(store.t(verb) + ": " + (profile?.name ?: name) + "?",
-                    style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong)) },
+                    style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush)) },
                 confirmButton = {
                     TextButton({
                         question = null
                         confirm()
                     }) { Text(store.t("Confirm"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.danger)) }
                 },
-                dismissButton = { TextButton({ question = null }) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) } },
+                dismissButton = { TextButton({ question = null }) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) } },
             )
         }
     }
@@ -352,7 +352,7 @@ private fun TGModernProfileInfo(store: TGStore, profile: TGProfile, copy: (Strin
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 TGInlineLabel(store, value, if (value == profile.about) profile.aboutEmoji else emptyList(), style = theme.style(TGTextStyle.BODY, color = if (copies) theme.controlStrong else theme.text))
-                Text(label, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                Text(label, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
             }
             if (index < rows.lastIndex) TGModernDivider()
         }
@@ -371,7 +371,7 @@ private fun TGModernProfileRow(text: String, icon: ImageVector, danger: Boolean 
         Icon(icon, null, tint = if (danger) theme.danger else theme.controlStrong, modifier = Modifier.size(22.dp))
         Spacer(Modifier.size(16.dp))
         Text(text, style = theme.style(TGTextStyle.BODY, color = if (danger) theme.danger else theme.text), modifier = Modifier.weight(1f))
-        if (value != null) Text(value, style = theme.style(TGTextStyle.BODY, color = theme.secondary), modifier = Modifier.padding(end = 4.dp))
+        if (value != null) Text(value, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush), modifier = Modifier.padding(end = 4.dp))
         if (chevron) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = theme.muted, modifier = Modifier.size(20.dp))
     }
 }
@@ -398,7 +398,7 @@ private fun TGModernCommonSheet(store: TGStore, chats: TGChatsState, list: List<
     }
     @Composable fun groups() {
         if (list.isEmpty()) {
-            Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary), modifier = Modifier.padding(8.dp))
+            Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush), modifier = Modifier.padding(8.dp))
         }
         list.forEach { group ->
             Row(
@@ -408,7 +408,7 @@ private fun TGModernCommonSheet(store: TGStore, chats: TGChatsState, list: List<
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 TGModernChatAvatar(store, chats.chat(group.id) ?: group, 40.dp)
-                Text(group.name, style = theme.style(TGTextStyle.BODY, color = theme.title), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(group.name, style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -416,9 +416,9 @@ private fun TGModernCommonSheet(store: TGStore, chats: TGChatsState, list: List<
         shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)) {
-                Text(store.t("Groups in common"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
+                Text(store.t("Groups in common"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
                     modifier = Modifier.tgHeading().weight(1f))
-                TextButton({ finish {} }) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                TextButton({ finish {} }) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
             }
             groups()
         }
@@ -445,7 +445,7 @@ private fun TGModernMuteSheet(store: TGStore, chat: TGChat, name: String, onDism
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = theme.fill(theme.panel),
         shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(store.t("Silenciar") + ": " + name, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
+            Text(store.t("Silenciar") + ": " + name, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp, bottom = 8.dp))
             durations.forEach { (label, seconds) ->
                 TGModernSheetAction(store.t(label), TGModernIcons.Muted) { finish { store.chats.mute(chat, true, seconds) } }
@@ -470,13 +470,13 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, ta
     viewer?.let { request -> TGViewer(store, request, modern = true) { viewer = null } }
     val selected = tabs.indexOfFirst { (it.first == model.kind) || (it.first == "photos" && model.visual) }.coerceAtLeast(0)
     TGModernMaterial {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
+        Column(Modifier.fillMaxSize().tgBackground(theme)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
                 Column(Modifier.weight(1f)) {
-                    Text(store.t("Shared media"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(), modifier = Modifier.tgHeading())
-                    Text(if (chat.isSelf) store.t("Saved Messages") else chat.name, style = theme.style(TGTextStyle.CAPTION, color = theme.secondary),
+                    Text(store.t("Shared media"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = tgReadableLines(), modifier = Modifier.tgHeading())
+                    Text(if (chat.isSelf) store.t("Saved Messages") else chat.name, style = theme.style(TGTextStyle.CAPTION, color = theme.secondary, brush = theme.secondaryBrush),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (chat.kind != "secret") IconButton({ store.openPanel("calendar", chat.id) }) {
@@ -497,7 +497,7 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, ta
                             scope.launch { model.select(kind) }
                         }
                     }, text = {
-                        Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.title else theme.secondary))
+                        Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.title else theme.secondary, brush = if (on) theme.titleBrush else theme.secondaryBrush))
                     })
                 }
             }
@@ -521,12 +521,12 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, ta
                     model.kind == "saved" -> TGSavedProfileHistory(store, chat.id, modern = true)
                     items == null -> CircularProgressIndicator(color = theme.muted, modifier = Modifier.align(Alignment.Center).size(36.dp))
                     items.isEmpty() && model.failed -> TextButton({ scope.launch { model.select(model.kind) } }, Modifier.align(Alignment.Center)) {
-                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                     items.isEmpty() -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(sharedIcon(model.kind), null, tint = theme.secondary, modifier = Modifier.size(48.dp))
-                        Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.secondary))
+                        Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.secondary, brush = theme.secondaryBrush))
                     }
                     model.grid -> LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -579,13 +579,13 @@ private fun TGModernSharedRow(kind: String, item: TGMessage, open: (() -> Unit)?
         }
         Spacer(Modifier.size(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(link?.let { runCatching { java.net.URI(it).host }.getOrNull() ?: it } ?: item.sharedTitle, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.text),
+            Text(link?.let { runCatching { java.net.URI(it).host }.getOrNull() ?: it } ?: item.sharedTitle, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.text, brush = theme.textBrush),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val second = if (link != null) item.sharedTitle else detail
-            if (second.isNotEmpty()) Text(second, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary), maxLines = 1,
+            if (second.isNotEmpty()) Text(second, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush), maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.size(8.dp))
-        Text(TGChatTime.short(item.date), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary))
+        Text(TGChatTime.short(item.date), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary, brush = theme.secondaryBrush))
     }
 }

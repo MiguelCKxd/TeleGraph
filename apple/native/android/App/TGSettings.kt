@@ -15,6 +15,18 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Per-role overrides are relative to the global preference, including contact card roles. */
+data class TGColorMotion(val global: Boolean = false, val csv: String = "") {
+    private val exceptions = csv.split(',').filter { it.isNotBlank() }.toSet()
+    fun on(key: String) = global xor (key in exceptions)
+    fun changing(key: String, on: Boolean): String =
+        (if (global == on) exceptions - key else exceptions + key).sorted().joinToString(",")
+
+    companion object {
+        fun read(source: JSONObject) = TGColorMotion(source.optBoolean("animate_color_stops"), source.optString("color_motion_exceptions"))
+    }
+}
+
 /** The sections of Settings (app.js SETTINGS_SECTIONS), in its order. */
 enum class TGSettingsTab(val key: String, val label: String) {
     APPEARANCE("appearance", "Apariencia"),
@@ -24,12 +36,23 @@ enum class TGSettingsTab(val key: String, val label: String) {
     ACCOUNT("account", "Cuenta"),
     PREMIUM("premium", "Telegram Premium"),
     LOGOS("logos", "App logos"),
+    ACCESSIBILITY("accessibility", "Accessibility"),
     ADVANCED("advanced", "Funciones complejas"),
     DATA("data", "App data"),
 }
 
 /** «Política de privacidad» of «Acerca de» (app.js opens the same page). */
 const val TG_PRIVACY_URL = "https://github.com/MiguelCKxd/TeleGraph/blob/main/PRIVACIDAD.md"
+
+/** Shared limits for both designs. Android already supplies the app's normal double tap and drag thresholds. */
+internal enum class TGGestureSetting(val key: String, val label: String, val unit: String, val range: IntRange, val system: Boolean = false) {
+    Double("double_tap_ms", "Double tap interval", "ms", 150..700),
+    Hold("long_press_ms", "Long press duration", "ms", 200..1500, system = true),
+    Drag("drag_threshold", "Drag detection distance", "dp", 2..48),
+    Swipe("swipe_threshold", "Swipe action distance", "%", 30..180);
+
+    fun value(raw: Int) = if (raw in range || raw == -1 && system) raw else 0
+}
 
 /** One choice of a list: the value it saves and what it says. */
 data class TGSettingOption(val value: String, val label: String)
@@ -66,6 +89,12 @@ sealed class TGSettingRow {
     /** A colour (#rrggbb) or "" for the theme's own, [fallback] (a TGTheme colour: text, bg, strong, panel...). */
     data class Colour(override val key: String, override val label: String, val value: String, val fallback: String) : TGSettingRow() {
         override val shown: String get() = value
+        // The compatibility rows open the same editor with its last stop selected.
+        val paletteKey: String get() = when (key) {
+            "s:accent_end_color", "s:bubble_in_end_color", "s:bubble_out_end_color" -> key.replace("_end_color", "_color")
+            else -> key
+        }
+        val end: Boolean get() = key != paletteKey
     }
 
     data class Field(override val key: String, override val label: String, val value: String, val placeholder: String,
@@ -185,6 +214,7 @@ sealed class TGSettingsSheet {
     data object News : TGSettingsSheet()
     data object TabOrder : TGSettingsSheet()
     data object ListHeader : TGSettingsSheet()
+    data class Menu(val field: String, val initial: String) : TGSettingsSheet()
 
     /** 4.3 (punto 21): a chat or person to add as an exception, with a search field. 5.1: cancelling it shows [back]
      *  again (the privacy form with the changes not saved yet, which were lost before), or nothing. */
@@ -236,9 +266,12 @@ private val FEATURES_OFF = setOf("keep_loaded", "preload_startup", "media_origin
 /** «Composición de la interfaz» (presentation.py DEFAULTS), for what the appearance file leaves out. */
 private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
     "controls" to "brackets", "navigation" to "menu", "header_alignment" to "left", "separators" to "dashed",
-    "list_title_mode" to "app", "list_status" to true, "header_stories" to false, "account_menu_status" to "badge",
+    "story_alignment" to "center", "chat_swipe_mode" to "actions",
+    "align_list_name" to "auto", "align_list_preview" to "auto", "align_message" to "auto", "align_composer" to "auto",
+    "align_chat_header" to "auto", "align_news" to "auto", "align_menu" to "auto", "align_sheet" to "auto",
+    "list_title_mode" to "app", "list_status" to true, "header_stories" to false, "story_open_profile" to false, "account_menu_status" to "badge",
     "separator_inset" to 0, "separator_intensity" to 10, "row_height" to 0, "avatar_size" to 0, "title_weight" to 700, "show_online" to true,
-    "private_sender_names" to true, "bubble_border" to true, "bubble_width" to 88, "list_title" to "",
+    "private_sender_names" to true, "bubble_border" to true, "bubble_tails" to false, "bubble_width" to 88, "list_title" to "",
     "primary_action" to "menu", "text_decoration" to true, "message_font_size" to 0, "header_font_size" to 0,
     "name_font_size" to 0, "preview_font_size" to 0, "metadata_font_size" to 0, "message_line_height" to 0,
     "message_gap" to 0, "message_padding_x" to 0, "message_padding_y" to 0, "button_height" to 44, "preview_lines" to 2,
@@ -248,7 +281,8 @@ private val PRESENTATION_DEFAULTS: Map<String, Any> = mapOf(
     "default_photo_quality" to "sd", "default_video_quality" to "original",
     "format_position" to "below", "format_visibility" to "selection",
     "chat_top_gradient" to false,
-    "top_gradient" to false, "pinned_background" to false, "telegram_blur" to false, "peer_colors" to true,
+    "top_gradient" to false, "pinned_background" to false, "telegram_blur" to false, "peer_colors" to true, "news_peer_colors" to true,
+    "tab_badge_shape" to "auto",
     "tab_style" to "current", "tab_search" to false, "tab_labels" to true, "tab_order" to "",
 )
 
@@ -406,11 +440,12 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     fun sections(tab: TGSettingsTab, searching: Boolean = false): List<TGSettingSection> = when (tab) {
         TGSettingsTab.APPEARANCE -> appearance()
         TGSettingsTab.CUSTOMIZATION -> customizationSections()
-        TGSettingsTab.CHATS -> listOf(TGSettingSection("", chats()))
+        TGSettingsTab.CHATS -> listOf(TGSettingSection("", chats()), translationSection())
         TGSettingsTab.NOTIFICATIONS -> listOf(TGSettingSection("", notifications())) + accountNotifications()
         TGSettingsTab.ACCOUNT -> accountSections()
         TGSettingsTab.PREMIUM -> premiumSections(searching)
         TGSettingsTab.LOGOS -> logoSections()
+        TGSettingsTab.ACCESSIBILITY -> listOf(gestureSection())
         TGSettingsTab.ADVANCED -> listOf(TGSettingSection("", advanced()))
         TGSettingsTab.DATA -> data(searching)
     }
@@ -428,6 +463,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         val font = (look("font") as? String).orEmpty()
         if (fonts.none { it.first == font }) (apple + android).firstOrNull { it.first == font }?.let { fonts += it }
         val colour = { key: String, label: String, fallback: String -> TGSettingRow.Colour("s:$key", t(label), text(key), fallback) }
+        val sections = TGSplitSections(presentation.optString("split_sections"))
         val main = TGSettingSection("", listOfNotNull(
             TGSettingRow.Choice("s:language", t("Idioma"), text("language"), mutable.value.languages),
             TGSettingRow.Field("s:app_display_name", t("Nombre visible de la app"), text("app_display_name"), "TeleGraph", 64),
@@ -435,6 +471,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             TGSettingRow.Choice("s:theme", t("Tema"), text("theme").ifEmpty { "dark" }, listOf(
                 TGSettingOption("dark", t("Oscuro")), TGSettingOption("light", t("Claro")), TGSettingOption("system", t("Sistema")))),
             TGSettingRow.Number("s:font_size", t("Tamaño de letra"), number("font_size", 10), number("font_min", 8), number("font_max", 40)),
+            TGSettingRow.Toggle("p:animate_color_stops", t("Animate custom gradients"), presentation.optBoolean("animate_color_stops")),
             colour("text_color", "Text color", "text"),
             colour("background_color", "Background color", "bg"),
             colour("accent_color", "Accent color", "strong"),
@@ -452,8 +489,12 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             toggle("bubbles", "Burbujas"),
             TGSettingRow.Choice("l:layout", t("View"), (look("layout") as? String) ?: "auto", listOf(
                 TGSettingOption("auto", t("Automatic")), TGSettingOption("single", t("Single view")), TGSettingOption("double", t("Double view")))),
-            TGSettingRow.Button("a:reset_panels", t("Reset panel sizes")),
-        ))
+            TGSettingRow.Choice("p:split_sections", t("Double view by section"), if (sections.all) "" else sections.custom(),
+                listOf(TGSettingOption("", t("All sections")), TGSettingOption(sections.custom(), t("Choose sections"))),
+                note = t("Chats always uses double view when it is on.")),
+        ) + (if (sections.all) emptyList() else TGSplitSections.optional.map { (id, label) ->
+            TGSettingRow.Toggle("split:$id", t(label), sections.allows(id))
+        }) + TGSettingRow.Button("a:reset_panels", t("Reset panel sizes")))
         return listOf(main) + composition() + TGSettingSection("", listOf(
             TGSettingRow.Button("a:reset:appearance", t("Restablecer ajustes de apariencia"))))
     }
@@ -473,6 +514,8 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         val colour = { key: String, label: String, fallback: String ->
             TGSettingRow.Colour("p:$key", t(label), (presentation.opt(key) as? String).orEmpty(), fallback)
         }
+        val positions = listOf("left" to "Left", "center" to "Centered", "right" to "Right")
+        val alignment = listOf("auto" to "Automatic") + positions
         return listOf(
             TGSettingSection(t("Composición de la interfaz") + " · " + t("Texto y legibilidad"), listOf(
                 TGSettingRow.Note("p:note_sizes", t("Cero hereda el tamaño general. Los tamaños independientes no cambian la fuente elegida.")),
@@ -483,6 +526,16 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 number("metadata_font_size", "Tamaño de metadatos (px)", 0, 40, 8),
                 number("message_line_height", "Interlineado de mensajes (%)", 0, 240, 100),
                 number("title_weight", "Grosor de títulos", 400, 800, 400),
+            )),
+            TGSettingSection(t("Text and element alignment"), listOf(
+                choose("align_list_name", "Chat names", alignment),
+                choose("align_list_preview", "Chat previews", alignment),
+                choose("align_message", "Message text", alignment),
+                choose("align_composer", "Message field", alignment),
+                choose("align_chat_header", "Conversation title", alignment),
+                choose("align_news", "News text", alignment),
+                choose("align_menu", "Menu items", alignment),
+                choose("align_sheet", "Panel titles", alignment),
             )),
             TGSettingSection(t("Navegación y controles"), listOf(
                 choose("controls", "Estilo de controles", listOf("brackets" to "Entre corchetes", "plain" to "Sin corchetes", "icons" to "Iconos")),
@@ -501,6 +554,8 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             ) else emptyList()) + listOf(
                 toggle("list_status", "Show my emoji status in the chat list header"),
                 toggle("header_stories", "Stories in the chat list header"),
+                choose("story_alignment", "Expanded story alignment", positions),
+                toggle("story_open_profile", "Open profile instead of chat when tapping a story author"),
                 TGSettingRow.Choice("p:account_menu_status", t("Cuentas") + " · " + t("Menú"), shown("account_menu_status")?.toString() ?: "badge", listOf(
                     TGSettingOption("badge", t("Foto") + " + " + t("Emoji status")),
                     TGSettingOption("unicode", t("Foto") + " + " + t("Emoji") + " (Unicode)"),
@@ -510,6 +565,12 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 number("button_height", "Altura mínima de botones (px)", 44, 80, 44),
                 toggle("show_online", "Mostrar estado en línea de la conexión"),
                 toggle("text_decoration", "Decoración de títulos y menús"),
+            )),
+            TGSettingSection(t("Chats tab counter"), listOf(
+                choose("tab_badge_shape", "Counter shape", listOf("auto" to "Automatic", "capsule" to "Pill",
+                    "rounded" to "Rounded square", "square" to "Square", "number" to "Number only")),
+                colour("tab_badge_color", "Counter background", "strong"),
+                colour("tab_badge_text_color", "Counter number", "bg"),
             )),
             TGSettingSection(t("Lista de chats"), listOf(
                 // 5.1.1 (2): the three that shape a row, together and first: chat size and photo size in percent of
@@ -531,6 +592,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 toggle("top_gradient", "Top gradient"),
                 toggle("telegram_blur", "Telegram blur"),
                 toggle("peer_colors", "Show peer colors"),
+                toggle("news_peer_colors", "Use channel colors in News"),
             )),
             TGSettingSection(t("Mensajes y burbujas"), listOf(
                 toggle("chat_top_gradient", "Chat header gradient"),
@@ -542,6 +604,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
                 number("message_padding_y", "Relleno vertical de mensajes (px)", 0, 32, 0),
                 toggle("private_sender_names", "Nombres de remitentes en chats privados"),
                 toggle("bubble_border", "Bordes de burbujas"),
+                toggle("bubble_tails", "Bubble tails"),
                 // 5.1.1: the search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
                 toggle("classic_chat_search", "Classic in-chat search"),
             )),
@@ -559,6 +622,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             )),
             TGSettingSection(t("Colores de interfaz y mensajes"), listOf(
                 colour("title_color", "Color de títulos", "strong"),
+                colour("missed_call_color", "Missed call color", "missedCall"),
                 colour("secondary_color", "Color secundario", "muted"),
                 colour("panel_color", "Color de paneles", "panel"),
                 colour("badge_color", "Color de contadores", "text"),
@@ -579,6 +643,52 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         "archive" to "Archivar o desarchivar", "mute" to "Silenciar", "pin" to "Fijar o desfijar", "folders" to "Add to folder",
         "profile" to "Profile", "none" to "Sin acción").map { TGSettingOption(it.first, t(it.second)) }
 
+    // Android owns the back edge. Its gesture area is intentionally absent from these app controls.
+    private fun gestureSection(): TGSettingSection {
+        val rows = buildList<TGSettingRow> {
+            for (item in TGGestureSetting.entries) {
+                val saved = item.value(presentation.optInt(item.key))
+                val mode = when (saved) { -1 -> "system"; 0 -> "app"; else -> "custom" }
+                add(TGSettingRow.Choice("gesture:" + item.key, t(item.label), mode, listOfNotNull(
+                    TGSettingOption("app", t("App default")),
+                    if (item.system) TGSettingOption("system", t("System default")) else null,
+                    TGSettingOption("custom", t("Custom")),
+                )))
+                if (saved > 0) add(TGSettingRow.Number("p:" + item.key, t(item.label) + " (" + item.unit + ")",
+                    saved, item.range.first, item.range.last))
+            }
+            add(TGSettingRow.Note("a:gesture_note", t("Applies to gestures handled by TeleGraph. System controls keep their own settings.")))
+            add(TGSettingRow.Button("a:reset_gestures", t("Reset gestures")))
+        }
+        return TGSettingSection(t("Gesture sensitivity"), rows)
+    }
+
+    private fun translationChoice(target: TGTranslationTarget): TGSettingRow.Choice {
+        val usual = store.conversation.translationLanguages.map { TGSettingOption(it.first, it.second) }
+        val choices = (usual + mutable.value.languages).mapNotNull { item ->
+            TGTranslationTarget.code(item.value)?.let { code -> TGSettingOption(code, item.label) }
+        }.distinctBy { it.value }
+        return TGSettingRow.Choice("p:translation_language", t("Idioma"),
+            target.language.takeIf { target.mode == "fixed" }.orEmpty(), choices)
+    }
+
+    private fun translationSection(): TGSettingSection {
+        val target = TGTranslationTarget(presentation)
+        return TGSettingSection(t("Translation"), listOfNotNull(
+            TGSettingRow.Choice("p:translation_mode", t("Translation language"), target.mode, listOf(
+                TGSettingOption("ask", t("Ask every time")),
+                TGSettingOption("auto", t("Automatic (app language)")),
+                TGSettingOption("fixed", t("Always translate to…")),
+            )),
+            if (target.mode == "fixed") translationChoice(target) else null,
+            TGSettingRow.Choice("p:translation_scope", t("Automatic translation"), target.direction, listOf(
+                TGSettingOption("all", t("Translate entire chat")),
+                TGSettingOption("sent", t("Translate sent messages only")),
+                TGSettingOption("received", t("Translate received messages only")),
+            )),
+        ))
+    }
+
     private fun chats(): List<TGSettingRow> = listOf(
         // 4.2: Telegram's folder editor, first, as Telegram's «Chat folders».
         TGSettingRow.Button("a:chat_folders", t("Folders"), ""),
@@ -593,6 +703,9 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             mutable.value.look.optJSONObject("native")?.optBoolean("close_picker", true) == false),
         toggle("inline_media", "Show media previews inside chats"),
         toggle("photo_previews", "Previsualizar las fotos"),
+        TGSettingRow.Choice("p:chat_swipe_mode", t("Swipe on the chat list"), shown("chat_swipe_mode") as? String ?: "actions",
+            listOf(TGSettingOption("actions", t("Chat actions")), TGSettingOption("folders", t("Switch folders")),
+                TGSettingOption("mixed", t("Mixed") + " (iOS)"), TGSettingOption("telegram_android", "Telegram (Android)"))),
         TGSettingRow.Choice("l:swipe_right", t("Al deslizar un chat hacia la derecha"), (look("swipe_right") as? String) ?: "read", swipes()),
         TGSettingRow.Choice("l:swipe_left", t("Al deslizar un chat hacia la izquierda"), (look("swipe_left") as? String) ?: "menu", swipes()),
         toggle("offline_copy", "Guardar una copia para usar sin conexion"),
@@ -680,7 +793,17 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             sections(tab, searching = true).mapNotNull { section ->
                 val rows = section.rows.filter { row ->
                     // The wording used before 4.2 (including «pegatina») still finds the switch.
-                    val alias = if (row.key == "n:keep_picker") t("Close picker after choosing an emoji or sticker") else ""
+                    val alias = when (row.key) {
+                        "n:keep_picker" -> t("Close picker after choosing an emoji or sticker")
+                        "p:translation_scope" -> (row as? TGSettingRow.Choice)?.options.orEmpty().joinToString(" ") { it.label }
+                        "p:translation_mode" -> row.let { (it as? TGSettingRow.Choice)?.options.orEmpty() }
+                            .joinToString(" ") { it.label } + " " + t("Idioma")
+                        "p:chat_swipe_mode" -> "deslizar carpetas acciones chats swipe folders gestures" + " " + t("Switch folders") + " " + t("Chat actions")
+                        "p:story_alignment" -> "alineación historias expandidas fila cabecera stories story row " + t("Stories")
+                        "p:story_open_profile" -> "historias autor perfil ficha contacto nombre foto avatar stories author contact profile chat " + t("Stories") + " " + t("Contact card")
+                        "a:home_icons" -> "icono personalizado foto imagen logo acceso directo inicio widget launcher shortcut photo home icon " + t("Image")
+                        else -> ""
+                    }
                     val haystack = tgSearchWords(listOf(tabLabel, section.title, row.label, row.note, row.shown, alias).joinToString(" ")).joinToString(" ")
                     words.all { it in haystack }
                 }
@@ -763,6 +886,13 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
 
     /** Saves [value] where [key] says. */
     suspend fun set(key: String, value: Any): Boolean {
+        if (key.startsWith("split:")) {
+            val section = key.substringAfter(':')
+            if (!current() || section !in TGSplitSections.optional || value !is Boolean) return false
+            // Each tap sees all outstanding edits through the same optimistic presentation key.
+            val sections = TGSplitSections(presentation.optString("split_sections"))
+            return set("p:split_sections", sections.custom(section, value))
+        }
         if (!optimistic(key, value)) return writes.withLock { write(key, value) }
         pending[key] = value
         mutable.update { it.copy(values = it.values.withPending(look = false), look = it.look.withPending(look = true)) }
@@ -851,7 +981,33 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
 
     /** A list's choice. */
     suspend fun choose(row: TGSettingRow.Choice, option: TGSettingOption) {
+        if (row.key.startsWith("gesture:")) {
+            if (!current()) return
+            val item = TGGestureSetting.entries.firstOrNull { it.key == row.key.substringAfter(':') } ?: return
+            when (option.value) {
+                "app" -> set("p:" + item.key, 0)
+                "system" -> if (item.system) set("p:" + item.key, -1)
+                "custom" -> {
+                    val saved = presentation.optInt(item.key)
+                    show(TGSettingsSheet.Prompt("p:" + item.key, t(item.label) + " (" + item.unit + ")",
+                        saved.takeIf { it in item.range }?.toString().orEmpty(), "", 4, numeric = true,
+                        min = item.range.first, max = item.range.last))
+                }
+            }
+            return
+        }
+        if (row.key == "p:translation_mode" && option.value == "fixed") {
+            // Cancel leaves the previous pair untouched, including when switching between fixed languages.
+            if (current()) show(TGSettingsSheet.Choose(translationChoice(TGTranslationTarget(presentation))))
+            return
+        }
         if (option.value == row.value) return
+        if (row.key == "p:translation_language") {
+            val code = TGTranslationTarget.code(option.value) ?: return
+            val change = JSONObject().put("translation_mode", "fixed").put("translation_language", code)
+            writes.withLock { if (current()) saveLook(JSONObject().put("presentation_changes", change)) }
+            return
+        }
         // 5.1: «2 GB» and «4 GB» (the sizes of «Guardar en la galería» and «Automatic media download») do not fit an
         // Int: toInt() threw and the whole app closed. Those go as a Long.
         val value: Any = if (row.numeric) option.value.toIntOrNull() ?: option.value.toLongOrNull() ?: return else option.value
@@ -897,18 +1053,72 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     private fun minimumOf(key: String): Int = composition().flatMap { it.rows }.filterIsInstance<TGSettingRow.Number>()
         .firstOrNull { it.key == key }?.nonzeroMin ?: 0
 
-    /** A colour chosen, or "" back at the theme's. */
+    internal fun colorMotion() = TGColorMotion.read(presentation)
+
+    internal fun colourStops(row: TGSettingRow.Colour): List<String> {
+        val key = row.paletteKey
+        val stops = state.value.look.optJSONObject("color_stops")?.optJSONArray(key)
+        if (stops != null && stops.length() in 2..4) {
+            val values = List(stops.length()) { stops.optString(it) }
+            if (values.all(TG_COLOR::matches)) return values
+        }
+        // Old two-colour preferences have no explicit stops.
+        if (key in setOf("s:accent_color", "s:bubble_in_color", "s:bubble_out_color")) {
+            val name = key.removePrefix("s:")
+            val first = text(name)
+            val last = text(name.replace("_color", "_end_color"))
+            if (TG_COLOR.matches(first)) return if (TG_COLOR.matches(last)) listOf(first, last) else listOf(first)
+        }
+        return listOfNotNull(row.value.takeIf { !row.end && TG_COLOR.matches(it) })
+    }
+
+    /** Save one complete palette. An empty array restores the theme. Do not send separate colour and end writes. */
+    suspend fun colours(row: TGSettingRow.Colour, stops: List<String>, animate: Boolean? = null): Boolean {
+        if (stops.size > 4 || !stops.all(TG_COLOR::matches)) return false
+        val key = row.paletteKey
+        val edits = JSONObject().put(key, JSONArray(stops.map { it.lowercase() }))
+        return writes.withLock {
+            val patch = JSONObject().put("color_stops", edits)
+            val motion = colorMotion()
+            val active = if (stops.size < 2) motion.global else animate ?: motion.on(key)
+            if (motion.on(key) != active) patch.put("presentation_changes", JSONObject()
+                .put("color_motion_exceptions", motion.changing(key, active)))
+            if (!current() || !saveLook(patch)) return@withLock false
+            if (key.startsWith("s:")) {
+                val fresh = call { api.settings() as? JSONObject }?.getOrNull() ?: return@withLock false
+                mutable.update { it.copy(values = fresh.withPending(look = false)) }
+            }
+            true
+        }
+    }
+
+    /** The row's reset action. Restoring a legacy end keeps the explicit start. */
     suspend fun colour(row: TGSettingRow.Colour, value: String): Boolean {
         val chosen = value.trim().lowercase()
         if (chosen.isNotEmpty() && !TG_COLOR.matches(chosen)) return false
-        return chosen == row.value.lowercase() || set(row.key, chosen)
+        if (row.end) {
+            val previous = colourStops(row)
+            if (chosen.isNotEmpty() && previous.isEmpty()) return set(row.key, chosen)
+            return colours(row, if (chosen.isEmpty()) previous.take(1) else previous.dropLast(1) + chosen)
+        }
+        return colours(row, listOfNotNull(chosen.ifEmpty { null }))
     }
 
     /** What a button does. */
     suspend fun act(key: String) {
+        if (key.startsWith("a:menu_")) {
+            val menu = TGActionMenu.entries.firstOrNull { key == "a:" + it.field } ?: return
+            if (current()) show(TGSettingsSheet.Menu(menu.field, presentation.optString(menu.field)))
+            return
+        }
         when (key) {
             "a:reset_name" -> save(JSONObject().put("app_display_name", ""))
             "a:reset_panels" -> saveLook(JSONObject().put("side_width", 0).put("windows", JSONArray()))
+            "a:reset_gestures" -> writes.withLock {
+                val patch = JSONObject()
+                TGGestureSetting.entries.forEach { patch.put(it.key, 0) }
+                if (current()) saveLook(JSONObject().put("presentation_changes", patch))
+            }
             "a:reset_presentation" -> saveLook(JSONObject().put("presentation", JSONObject()))
             "a:reset:appearance", "a:reset:customization", "a:reset:all" -> reset(key.substringAfterLast(':'))
             "a:default_reaction" -> reactions()

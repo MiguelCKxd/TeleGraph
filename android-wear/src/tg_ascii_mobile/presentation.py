@@ -1,13 +1,53 @@
 """Device-local presentation options exposed by Appearance/Personalization."""
 import re
 
+# 0 preserves each recognizer's existing behaviour. -1 selects the device
+# recognizer where a platform supports switching to a distinct system value.
+GESTURE_RANGES = {
+    'double_tap_ms': (150, 700), 'long_press_ms': (200, 1500),
+    'drag_threshold': (2, 48), 'swipe_threshold': (30, 180), 'edge_width': (8, 96),
+}
+
+MENU_KEYS = ('menu_chat', 'menu_message', 'menu_chats', 'menu_conversation',
+             'menu_chat_selection', 'menu_message_selection', 'menu_contact_selection',
+             'menu_news', 'menu_top_message', 'menu_top_news')
+INDEPENDENT_KEYS = (*GESTURE_RANGES, *MENU_KEYS, 'translation_mode', 'translation_language', 'translation_scope')
+
+
+def menu_order(value, featured=False):
+    """Keep unknown action IDs from other editions without trusting them as actions."""
+    if not isinstance(value, str) or len(value) > 6400:
+        return ''
+    disabled = featured and value.startswith('!')
+    ids = {}
+    for token in value[int(disabled):].split(','):
+        name = token if featured else token.removeprefix('-')
+        if re.fullmatch('[a-z][a-z0-9_]{0,47}', name):
+            ids.setdefault(name, token)
+            # Each renderer picks up to four supported highlights. Keep
+            # IDs it cannot show so edits also survive switching designs.
+            if len(ids) == 128:
+                break
+    return ('!' if disabled else '') + ','.join(ids.values())
+
+
+ALIGNMENTS = ('align_list_name', 'align_list_preview', 'align_message', 'align_composer',
+              'align_chat_header', 'align_news', 'align_menu', 'align_sheet')
+
 DEFAULTS = {
+    **dict.fromkeys(ALIGNMENTS, 'auto'),
+    'story_alignment': 'center', 'chat_swipe_mode': 'actions', 'animate_color_stops': False,
+    'color_motion_exceptions': '',
+    **dict.fromkeys(MENU_KEYS, ''),
+    'bubble_tails': False, 'split_sections': '', 'swap_panels': False, 'news_peer_colors': True, 'missed_call_color': '',
+    **dict.fromkeys(GESTURE_RANGES, 0),
     'controls': 'brackets', 'navigation': 'menu', 'header_alignment': 'left',
     'separators': 'dashed', 'separator_inset': 0, 'separator_intensity': 10, 'row_height': 0,
     'avatar_size': 0, 'title_weight': 700, 'title_color': '', 'secondary_color': '',
+    'tab_badge_color': '', 'tab_badge_text_color': '', 'tab_badge_shape': 'auto',
     'panel_color': '', 'separator_color': '', 'badge_color': '', 'control_color': '',
     'show_online': True, 'private_sender_names': True, 'bubble_border': True,
-    'list_title_mode': 'app', 'list_status': True, 'header_stories': False, 'account_menu_status':'badge',
+    'list_title_mode': 'app', 'list_status': True, 'header_stories': False, 'story_open_profile': False, 'account_menu_status':'badge',
     'bubble_width': 88, 'list_title': '', 'primary_action': 'menu', 'text_decoration': True,
     'message_font_size': 0, 'header_font_size': 0, 'name_font_size': 0,
     'preview_font_size': 0, 'metadata_font_size': 0, 'message_line_height': 0,
@@ -27,14 +67,19 @@ DEFAULTS = {
     'default_photo_quality': 'sd', 'default_video_quality': 'original',
     'format_position': 'below', 'format_visibility': 'selection',
     'large_emoji': True, 'suggest_animated_emoji': True, 'sticker_suggestions': 'all',
-    'dynamic_pack_order': False,
+    'dynamic_pack_order': False, 'translation_scope': 'all', 'translation_mode': 'ask', 'translation_language': '',
     'tab_style': 'current', 'tab_order': '', 'tab_search': False, 'tab_labels': True, 'tab_color': '',
     # 5.1.1: the in-chat search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
     'classic_chat_search': False,
     'incoming_text_color': '', 'outgoing_text_color': '',
     'incoming_metadata_color': '', 'outgoing_metadata_color': '',
 }
-CHOICES = {'controls': ('brackets', 'plain', 'icons'), 'navigation': ('menu', 'tabs'),
+CHOICES = {**dict.fromkeys(ALIGNMENTS, ('auto', 'left', 'center', 'right')),
+           'tab_badge_shape': ('auto', 'capsule', 'rounded', 'square', 'number'),
+           'story_alignment': ('left', 'center', 'right'),
+           'chat_swipe_mode': ('actions', 'folders', 'mixed', 'telegram_android'),
+           'translation_scope': ('all', 'sent', 'received'),
+           'translation_mode': ('ask', 'auto', 'fixed'), 'controls': ('brackets', 'plain', 'icons'), 'navigation': ('menu', 'tabs'),
            'header_alignment': ('left', 'center'), 'separators': ('dashed', 'solid', 'none'),
            'account_menu_status': ('badge','unicode','photo'),
            'list_title_mode': ('app', 'chats', 'account', 'custom'),
@@ -78,6 +123,17 @@ def list_size(source):
 TABS = ('chats', 'contacts', 'calls', 'stories', 'news', 'settings')
 
 
+def split_sections(value):
+    """Empty follows all tabs, including future ones. Explicit selection always includes Chats."""
+    if not isinstance(value, str) or not value or len(value) > 160:
+        return ''
+    tabs = set(value.split(',')).intersection(TABS)
+    if not tabs:
+        return ''
+    tabs.add('chats')
+    return ','.join(key for key in TABS if key in tabs)
+
+
 def tab_order(value):
     """Visible tabs, left to right. Empty retains each client's default, including legacy hidden tabs."""
     if not isinstance(value, str) or not value or len(value) > len(','.join(TABS)):
@@ -96,6 +152,11 @@ HEADER_ACTIONS = {'edit', 'stories', 'compose', 'search', 'saved', 'archive', 'c
 def validated(value):
     source = value if isinstance(value, dict) else {}
     result = DEFAULTS.copy()
+    for key in MENU_KEYS:
+        result[key] = menu_order(source.get(key), key.startswith('menu_top_'))
+    from .color_stops import motion_exceptions
+    result['color_motion_exceptions'] = motion_exceptions(source.get('color_motion_exceptions'))
+    result['split_sections'] = split_sections(source.get('split_sections'))
     result['tab_order'] = tab_order(source.get('tab_order'))
     used = set()
     for key in ('header_left', 'header_right'):
@@ -113,9 +174,18 @@ def validated(value):
     for key, choices in CHOICES.items():
         if source.get(key) in choices:
             result[key] = source[key]
+    language = source.get('translation_language')
+    if isinstance(language, str) and re.fullmatch('[a-z]{2,3}', language) and language != 'de':
+        result['translation_language'] = language
+    elif result['translation_mode'] == 'fixed':
+        result['translation_mode'] = 'ask'
     for key, (low, high) in RANGES.items():
         number = source.get(key)
         if type(number) is int and low <= number <= high:
+            result[key] = number
+    for key, (low, high) in GESTURE_RANGES.items():
+        number = source.get(key)
+        if type(number) is int and (number == -1 or low <= number <= high):
             result[key] = number
     for key, (low, high) in OPTIONAL_RANGES.items():
         number = source.get(key)

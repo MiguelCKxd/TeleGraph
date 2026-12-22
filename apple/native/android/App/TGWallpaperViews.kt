@@ -142,7 +142,7 @@ internal fun TGMessageBody(store: TGStore, message: TGMessage, style: TextStyle,
         return
     }
     val original = message.id in look.originals
-    Column {
+    Column(horizontalAlignment = theme.presentation.messageAlign.horizontal) {
         if (original) TGRichText(theme, message.body, message.formats, style, linkColor = linkColor, store = store, emoji = message.emoji, quoteStyle = quoteStyle, sourceMessage = message)
         else TGRichText(theme, translation.text, translation.formats, style, linkColor = linkColor, store = store, quoteStyle = quoteStyle)
         Text(if (original) store.t("Translation") else store.t("Translation") + " · " + store.t("Show original"),
@@ -220,7 +220,7 @@ internal fun TGChatThemeProvider(store: TGStore, peer: Long, content: @Composabl
 internal fun Modifier.tgChatBubble(theme: TGTheme, outgoing: Boolean, color: Color): Modifier {
     if (theme.bubbles && color != Color.Transparent) {
         if (!outgoing) LocalTGIncoming.current?.let { return tgIncomingBubble(it, theme.adaptiveFill, theme.incomingPaint?.brush) }
-        theme.bubblePaint(outgoing)?.let { return background(it.brush) }
+        theme.bubblePaint(outgoing)?.let { return tgBrush(it.brush) }
         if (!outgoing && LocalTGOpaqueIncoming.current) return background(color.copy(alpha = 1f))
     }
     val paint = theme.chatColors
@@ -746,7 +746,7 @@ private fun TGWallpaperGallery(store: TGStore, modern: Boolean, records: List<TG
             items(shown, key = { it.id }) { record ->
                 Column {
                     TGGalleryTile(store, record, modern) { choose(record) }
-                    if (record.name != record.id) Text(record.name, style = theme.small(0.82f, theme.secondary),
+                    if (record.name != record.id) Text(record.name, style = theme.small(0.82f, theme.secondary, brush = theme.secondaryBrush),
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
@@ -848,6 +848,7 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
         remember(editor.chat.target, theme.background) { TGIncomingLayer(theme.background) } else null
     val content: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(if (modern) 14.dp else theme.emDp(0.6f))) {
+            val bubble = sample.chatShape(false, modern, regularRadius = if (modern) 14 else sample.bubbleRadius)
             // The preview, as tall as a quarter of the screen (wallpapers.js .wallpaper-preview).
             Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.aspectRatio(0.75f).clip(RoundedCornerShape(if (modern) 12.dp else theme.buttonRadius.dp))
@@ -860,13 +861,13 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
                         if (layer != null) Text(store.t("Mensaje"),
                             style = sample.small(0.9f, sample.bubbleInk(false) ?: sample.text),
                             modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
-                                .clip(RoundedCornerShape(if (modern) 14.dp else sample.bubbleRadius.dp))
-                                .tgIncomingBubble(layer, sample.adaptiveFill, sample.incomingPaint?.brush)
+                                .clip(bubble)
+                                .tgIncomingBubble(layer, sample.adaptiveFill, sample.incomingPaint?.brush).tgTailInset(bubble)
                                 .padding(horizontal = 10.dp, vertical = 6.dp))
                     }
                     else if (editor.previewFailed) {
                         if (modern) TextButton({ store.wallpapers.retryPreview() }) {
-                            Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                            Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                         } else TGButton(store.t("Reintentar"), { store.wallpapers.retryPreview() })
                     }
                     else if (modern) CircularProgressIndicator(color = theme.strong, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
@@ -875,7 +876,7 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
             }
             TGIncomingControl(store, modern, editor.chat, enabled = !editor.busy && !applying)
             if (editor.editableColors) {
-                Text(store.t("Color"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+                Text(store.t("Color"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     editor.colors.forEachIndexed { index, value ->
                         TGColorSwatch(value, chosen = changing == index, label = store.t("Color") + " ${index + 1}") {
@@ -929,7 +930,7 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
                     store.wallpapers.change { it.copy(dimming = kotlin.math.round(value).toInt().coerceIn(0, 100)) }
                 }
             }
-            Text(store.t("Apply to"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+            Text(store.t("Apply to"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted))
             if (modern) {
                 Column(Modifier.clip(RoundedCornerShape(12.dp)).background(theme.text.copy(alpha = 0.06f))) {
                     editor.syncChoices.forEach { choice ->
@@ -937,7 +938,7 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
                             .semantics { selected = editor.sync == choice }.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(store.syncLabel(choice, editor.chat), style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                            if (editor.sync == choice) Text("✓", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                            if (editor.sync == choice) Text("✓", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
                         }
                     }
                 }
@@ -968,7 +969,7 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
         TGToolModernSheet(sheet, title, store.t("Cancelar"), close, { store.wallpapers.closeEditor() }, trailing = {
             if (editor.busy) CircularProgressIndicator(color = theme.strong, strokeWidth = 2.dp, modifier = Modifier.padding(horizontal = 20.dp).size(20.dp))
             else TextButton(apply) {
-                Text(store.t("Apply"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong), maxLines = 1)
+                Text(store.t("Apply"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush), maxLines = 1)
             }
         }) {
             Column(Modifier.weight(1f, fill = false).tgSheetCap(0.8f).verticalScroll(rememberScrollState())
@@ -998,7 +999,7 @@ internal fun TGWallpaperSlider(label: String, shown: String, value: Float, range
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                Text(shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                Text(shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
             }
             Slider(value, onChange, valueRange = range, steps = steps,
                 colors = SliderDefaults.colors(thumbColor = theme.controlStrong, activeTrackColor = theme.controlStrong,
@@ -1007,7 +1008,7 @@ internal fun TGWallpaperSlider(label: String, shown: String, value: Float, range
         }
     } else {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f))) {
-            Text(label, style = theme.small(0.9f, theme.text), modifier = Modifier.weight(1f))
+            Text(label, style = theme.small(0.9f, theme.text, brush = theme.textBrush), modifier = Modifier.weight(1f))
             TGButton("−", { onChange((value - step).coerceIn(range)) }, enabled = value > range.start, label = "$label −")
             Text(shown, style = theme.small(0.9f, theme.strong))
             TGButton("+", { onChange((value + step).coerceIn(range)) }, enabled = value < range.endInclusive, label = "$label +")
@@ -1025,7 +1026,7 @@ internal fun TGLocalPalette(store: TGStore, modern: Boolean, label: String, colo
         index = if (on) 0 else null
         update(if (on) initial.take(4).ifEmpty { listOf("#ffffff") } else emptyList())
     }, modern)
-    Text(store.t("Only on this device"), style = theme.small(0.85f, theme.secondary))
+    Text(store.t("Only on this device"), style = theme.small(0.85f, theme.secondary, brush = theme.secondaryBrush))
     if (colors.isEmpty()) return
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {

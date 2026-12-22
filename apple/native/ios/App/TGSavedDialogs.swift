@@ -180,7 +180,7 @@ struct TGSavedShelf: ViewModifier {
                 if visible {
                     TGSavedSources(store: store, modern: modern, select: mode.show)
                         .id(key)
-                        .background(theme.background.ignoresSafeArea(edges: .bottom))
+                        .background(theme.backdrop.ignoresSafeArea(edges: .bottom))
                 }
             }
             .task(id: key) { await mode.bind(store, key: key) }
@@ -292,7 +292,7 @@ private struct TGSavedSources: View {
             HStack {
                 Button { select(nil) } label: {
                     Label(store.t("Buscar"), systemImage: "magnifyingglass")
-                        .foregroundStyle(theme.secondary)
+                        .foregroundStyle(theme.secondaryStyle)
                         .frame(maxWidth: .infinity, minHeight: 36)
                         .background(theme.panel, in: Capsule())
                 }
@@ -332,13 +332,13 @@ private struct TGSavedSources: View {
                 if !page.failed, page.rows.isEmpty {
                     if page.loaded && page.next == nil {
                         ContentUnavailableView(store.t("Sin resultados."), systemImage: "bookmark")
-                            .foregroundStyle(theme.secondary)
+                            .foregroundStyle(theme.secondaryStyle)
                     } else { ProgressView() }
                 }
             }
             .refreshable { await load(first: true) }
         }
-        .background(theme.background)
+        .background(theme.backgroundStyle)
         .onReceive(store.savedChanges.debounce(for: .milliseconds(300), scheduler: RunLoop.main)) {
             if !writing { refresh &+= 1 }
         }
@@ -363,7 +363,7 @@ private struct TGSavedSources: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(name).lineLimit(1).font(modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true))
-                            .foregroundStyle(theme.title)
+                            .foregroundStyle(theme.titleStyle)
                         Spacer(minLength: 4)
                         if let date = source.date, date > 0 {
                             Text(TGChatTime.short(date))
@@ -373,7 +373,7 @@ private struct TGSavedSources: View {
                     }
                     HStack {
                         Text(source.preview).lineLimit(1).font(modern ? theme.font(.subheadline) : theme.ems(0.95))
-                            .foregroundStyle(theme.secondary)
+                            .foregroundStyle(theme.secondaryStyle)
                         Spacer(minLength: 4)
                         if source.pinned {
                             Image(systemName: "pin.fill").font(.caption).foregroundStyle(theme.muted)
@@ -549,13 +549,13 @@ struct TGSavedHistory: View {
                 }
             }
             .font(modern ? theme.font(.body) : theme.ems(1))
-            .foregroundStyle(theme.text).padding(.horizontal, 12).frame(minHeight: 40)
+            .foregroundStyle(theme.textStyle).padding(.horizontal, 12).frame(minHeight: 40)
             .background(theme.panel, in: Capsule())
             .padding(.horizontal, 14).padding(.vertical, 8)
             filters
             results
         }
-        .background(theme.background.ignoresSafeArea(edges: .bottom))
+        .background(theme.backdrop.ignoresSafeArea(edges: .bottom))
         .task(id: filter) {
             let request = filter
             if applied != request {
@@ -664,7 +664,7 @@ struct TGSavedHistory: View {
             if page.rows.isEmpty && !page.failed {
                 if page.loaded && page.next == nil {
                     ContentUnavailableView(store.t("Sin resultados."), systemImage: "bookmark")
-                        .foregroundStyle(theme.secondary)
+                        .foregroundStyle(theme.secondaryStyle)
                 } else { ProgressView() }
             }
         }
@@ -730,7 +730,7 @@ private struct TGSavedSummary: View {
                 }
                 Text(preview)
                     .lineLimit(4).multilineTextAlignment(.leading)
-                    .font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.text)
+                    .font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.textStyle)
                 if !message.savedTags.isEmpty {
                     TGSavedChips(store: store, values: message.savedTags, titles: titles, modern: modern)
                 }
@@ -760,7 +760,7 @@ struct TGSavedChips: View {
                             .font(modern ? theme.font(.footnote, bold: true) : theme.ems(0.85, bold: true))
                     }
                 }
-                .foregroundStyle(theme.controlStrong)
+                .foregroundStyle(theme.controlStrongStyle)
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(theme.panel, in: Capsule())
             }
@@ -791,7 +791,7 @@ struct TGSavedTagEditor: View {
             List {
                 if let failed {
                     Section {
-                        Text(failed).foregroundStyle(theme.secondary)
+                        Text(failed).foregroundStyle(theme.secondaryStyle)
                         Button(store.t("Retry")) { Task { await load() } }
                     }
                     .listRowBackground(theme.panel)
@@ -815,9 +815,9 @@ struct TGSavedTagEditor: View {
                 } else if failed == nil { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
             }
             .font(modern ? theme.font(.body) : theme.ems(1))
-            .foregroundStyle(theme.text)
+            .foregroundStyle(theme.textStyle)
             .scrollContentBackground(.hidden)
-            .background(theme.background)
+            .background(theme.backgroundStyle)
             .navigationTitle(store.t("Edit tags"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -859,7 +859,7 @@ struct TGSavedTagEditor: View {
                 HStack(spacing: 10) {
                     TGReactionEmoji(store: store, value: tag.value, font: .body, side: 24)
                     Text(tag.title).lineLimit(1)
-                    if tag.count > 0 { Text(String(tag.count)).foregroundStyle(theme.secondary) }
+                    if tag.count > 0 { Text(String(tag.count)).foregroundStyle(theme.secondaryStyle) }
                     Spacer(minLength: 0)
                     Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(checked ? theme.controlStrong : theme.muted)

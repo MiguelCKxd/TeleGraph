@@ -327,6 +327,17 @@ class IOSCallEngine:
             self.worker.shutdown(wait=False, cancel_futures=False)
 
 
+def _activate_call_audio(playback_only, get_session, configure_audio):
+    if playback_only:
+        session = get_session()
+        if not session.setCategory_error_('AVAudioSessionCategoryPlayback', None):
+            raise RuntimeError('Could not configure iOS playback')
+    else:
+        session = configure_audio()
+    if not session.setActive_error_(True, None):
+        raise RuntimeError('Could not activate iOS call audio')
+
+
 def install(app):
     from rubicon.objc import Block, ObjCClass
     from rubicon.objc.runtime import load_library as load_apple
@@ -354,10 +365,9 @@ def install(app):
             raise RuntimeError('Could not configure iOS call audio')
         return session
 
-    def audio_session(active):
+    def audio_session(active, *, playback_only=False):
         if active:
-            if not configure_audio().setActive_error_(True, None):
-                raise RuntimeError('Could not activate iOS call audio')
+            _activate_call_audio(playback_only, AVAudioSession.sharedInstance, configure_audio)
         else:
             session = AVAudioSession.sharedInstance()
             session.setActive_withOptions_error_(False, 1, None)

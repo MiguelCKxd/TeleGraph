@@ -12,6 +12,13 @@ from .i18n import tr
 ACCOUNT_RPC_TIMEOUT = 30
 
 
+def external_story_path(service):
+    """Private, per-session resume hint. No stream URL, access hash or credential."""
+    path = getattr(service, 'session_path', None)
+    if isinstance(path, Path):
+        return path.with_suffix('.external-story.json')
+
+
 class Accounts:
     def __init__(self, demo=False, root=None, factory=DesktopService):
         self.root = Path(root) if root else data_root()
@@ -309,6 +316,9 @@ class Accounts:
         await self._cancel_photos(key)
         await service.close()
         if not self.demo:
+            marker = external_story_path(service)
+            if marker is not None:
+                await asyncio.to_thread(marker.unlink, missing_ok=True)
             # Cached previews belong to the account that is leaving.
             from .media_cache import purge
             await asyncio.to_thread(purge, self.root, key)

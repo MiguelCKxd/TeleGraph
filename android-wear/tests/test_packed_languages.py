@@ -39,7 +39,7 @@ def stage(app):
         package = app / source.name
         shutil.copytree(source / 'locales', package / 'locales')
         for pattern in ('__init__.py', 'i18n.py', 'translations*.py', 'spanish_latam.py',
-                        'packed_languages.py', 'strings.py', 'languages.py', 'web_keys.json'):
+                        'home_icon_keys.py', 'packed_languages.py', 'strings.py', 'languages.py', 'web_keys.json'):
             for path in source.glob(pattern):
                 shutil.copyfile(path, package / path.name)
     return app / 'tg_ascii_mobile'

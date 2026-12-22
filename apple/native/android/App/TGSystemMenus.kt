@@ -71,7 +71,8 @@ internal fun BoxScope.TGPlainDropdown(open: Boolean, close: () -> Unit, entries:
                 if (option.dividerBefore && index > 0) HorizontalDivider(color = theme.muted.copy(alpha = 0.25f))
                 if (theme.modern) TGModernMenuItem(option.text, option.icon, option.danger, checked = option.checked == true,
                     enabled = option.enabled, iconSlot = icons, action = { close(); option.action() })
-                else DropdownMenuItem(text = { Text(option.text, color = if (option.danger) theme.danger else Color.Unspecified) },
+                else DropdownMenuItem(text = { Text(option.text, color = if (option.danger) theme.danger else Color.Unspecified,
+                    textAlign = theme.presentation.menuAlign.text, modifier = Modifier.tgAlignedWidth(theme.presentation.menuAlign)) },
                     enabled = option.enabled, onClick = { close(); option.action() },
                     trailingIcon = if (option.checked == true) ({ Icon(Icons.Filled.Check, null) }) else null)
             }

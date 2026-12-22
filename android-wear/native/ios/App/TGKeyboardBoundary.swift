@@ -8,6 +8,14 @@ import UIKit
     var editing: (UUID, Int, Int64)?
     private var pending: (Int, Int64, TimeInterval)?
 
+    /// During a section change a disappearing holder can still get an appearance callback.
+    var allowsTarget: ((String) -> Bool)?
+
+    func abandon() {
+        pending = nil
+        editing = nil
+    }
+
     func transfer() {
         layoutRevision &+= 1
         pending = editing.map { ($0.1, $0.2, ProcessInfo.processInfo.systemUptime) }

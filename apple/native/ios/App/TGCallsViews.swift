@@ -4,6 +4,7 @@
 // The history is a screen of its own («Todas» and «Perdidas»), and the sheets (a voice chat, a participant, the
 // volume, inviting and a conference) rise over any screen. The model is TGCalls.swift; as native/android/App/TGCallsViews.kt.
 import SwiftUI
+import Combine
 
 /// 5.1: the height of the window the app is in. Sheets and panels took a share of the whole screen's, which is
 /// wrong in an iPad's Split View, Slide Over or Stage Manager window (they grew past the window).
@@ -168,7 +169,7 @@ private struct TGPrivateCallView: View {
                 if call.active, calls.remote != nil || calls.local != nil {
                     TGCallPictures(remote: calls.remote, local: calls.local, modern: true).padding(.horizontal, 16)
                 } else {
-                    TGChatAvatar(store: store, chat: avatar, size: 112)
+                    TGModernChatAvatar(store: store, chat: avatar, size: 112)
                 }
                 Text(name).font(.title.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center)
                 Text(calls.status(call, group: false)).font(.body).foregroundStyle(.white.opacity(0.75))
@@ -358,7 +359,7 @@ private struct TGGroupCallView: View {
         Button { calls.sheet = .person(person) } label: {
             HStack(spacing: theme.emLength(0.5)) {
                 TGChatAvatar(store: store, chat: TGChat(id: person.id, name: person.name), size: 30)
-                Text(personLine(person)).font(theme.ems(0.95)).foregroundStyle(theme.text).lineLimit(1)
+                Text(personLine(person)).font(theme.ems(0.95)).foregroundStyle(theme.textStyle).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(marks(person)).font(theme.ems(0.85)).foregroundStyle(theme.muted)
             }
@@ -456,7 +457,7 @@ private struct TGGroupCallView: View {
     private func modernPerson(_ person: TGCallPerson) -> some View {
         Button { calls.sheet = .person(person) } label: {
             HStack(spacing: 12) {
-                TGChatAvatar(store: store, chat: TGChat(id: person.id, name: person.name), size: 36)
+                TGModernChatAvatar(store: store, chat: TGChat(id: person.id, name: person.name), size: 36)
                 Text(personLine(person)).font(.body).foregroundStyle(.white).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if person.raisedHand { Image(systemName: "hand.raised.fill").foregroundStyle(.yellow) }
@@ -659,7 +660,7 @@ private struct TGCallVolumeSheet: View {
             .presentationDetents([.medium, .large])
         } else {
             TGSheet(title: name) {
-                Text(store.t("Volume (%)") + ": \(Int(value))").font(theme.ems(1)).foregroundStyle(theme.text)
+                Text(store.t("Volume (%)") + ": \(Int(value))").font(theme.ems(1)).foregroundStyle(theme.textStyle)
                     .padding(.horizontal, theme.emLength(0.4))
                 Slider(value: $value, in: 0...200, step: 1).tint(theme.strong).padding(.horizontal, theme.emLength(0.4))
                     .accessibilityLabel(store.t("Volume (%)"))
@@ -692,8 +693,8 @@ private struct TGCallInviteSheet: View {
                 List(shown) { person in
                     Button { calls.then { await calls.invite(person) } } label: {
                         HStack(spacing: 12) {
-                            TGChatAvatar(store: store, chat: TGChat(id: person.id, name: person.name), size: 36)
-                            Text(person.name).foregroundStyle(theme.text)
+                            TGModernChatAvatar(store: store, chat: TGChat(id: person.id, name: person.name), size: 36)
+                            Text(person.name).foregroundStyle(theme.textStyle)
                         }
                     }
                 }
@@ -736,20 +737,22 @@ struct TGCallsScreen: View {
 @available(iOS 17.0, *)
 private struct TGCallHistoryView: View {
     @ObservedObject var store: TGStore
-    /// 5.1: observed before, so a call's pictures (published several times a second) re-rendered the whole history;
-    /// it is only read when a row is opened.
-    let calls: TGCalls
     let modern: Bool
     @StateObject private var history: TGCallHistory
     @Environment(\.tgTheme) private var theme
     @Environment(\.dismiss) private var dismiss
-    /// 4.0.1: a bottom tab's root has no «<».
     @Environment(\.tgTabRoot) private var tabRoot
     @Environment(\.tgNavigate) private var navigate
+    @Environment(\.dynamicTypeSize) private var size
+    @State private var editing = false
+    @State private var selected = Set<String>()
+    @State private var removal: TGCallRemoval?
+    @State private var details: TGRecentCalls?
+    @State private var followup: (() -> Void)?
+    @State private var narrow = false
 
     init(store: TGStore, modern: Bool) {
         self.store = store
-        calls = store.calls
         self.modern = modern
         _history = StateObject(wrappedValue: TGTabModels.shared(store) { TGCallHistory(store: store) })
     }
@@ -759,34 +762,132 @@ private struct TGCallHistoryView: View {
             if modern { modernBody } else { classicBody }
         }
         .task { await history.appear() }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 375 } action: { small in
+            narrow = small
+        }
+        .sheet(isPresented: $history.choosing, onDismiss: history.selectorClosed) {
+            TGNewCallSheet(store: store, history: history, contacts: store.contacts, modern: modern)
+        }
+        .sheet(item: $details, onDismiss: {
+            let action = followup
+            followup = nil
+            if history.current() { action?() }
+        }) { calls in
+            detailSheet(calls)
+        }
+        .alert(store.t(removal?.confirmation ?? "Delete"), isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }), presenting: removal) { request in
+            Button(store.t("Delete for me"), role: .destructive) { erase(request, everyone: false) }
+            Button(store.t("Delete for everyone"), role: .destructive) { erase(request, everyone: true) }
+            Button(store.t("Cancelar"), role: .cancel) {}
+        }
     }
 
-    /// A conference opens its invitation (while you can join it); any other call opens its chat.
-    private func open(_ record: TGCallRecord) {
-        if record.conference, calls.groupAvailable, calls.featureOn {
-            Task { await calls.openConference(peer: record.peer, message: record.message) }
+    private func erase(_ request: TGCallRemoval, everyone: Bool) {
+        editing = false
+        selected.removeAll()
+        Task { await history.remove(request, everyone: everyone) }
+    }
+
+    private func open(_ group: TGRecentCalls) {
+        guard history.current() else { return }
+        if editing {
+            if !selected.insert(group.id).inserted { selected.remove(group.id) }
+            return
+        }
+        let record = group.first
+        if record.conference, store.calls.groupAvailable, store.calls.featureOn {
+            Task { if history.current() { await store.calls.openConference(peer: record.peer, message: record.message) } }
         } else {
             navigate(.chat(history.chat(record)))
         }
     }
 
-    private var tabs: [(Bool, String)] { [(false, "All"), (true, "Missed")] }
+    private var tabs: [(Bool, String)] { [(false, "All calls"), (true, "Missed calls")] }
+    private var compact: Bool { narrow || !tabRoot || size >= .xLarge }
+    private var canStart: Bool { store.calls.featureOn }
 
-    // MARK: «Clásico»
+    private func changeFilter(_ missed: Bool) {
+        guard history.missed != missed, !history.deleting else { return }
+        selected.removeAll()
+        Task { await history.choose(missed: missed) }
+    }
+
+    private var editButton: some View {
+        Button {
+            editing.toggle()
+            selected.removeAll()
+        } label: {
+            let title = store.t(editing ? "Done" : "Editar")
+            if compact {
+                Image(systemName: editing ? "checkmark" : "pencil").accessibilityLabel(title)
+            } else {
+                Text(title)
+            }
+        }
+        .accessibilityIdentifier("TG.calls.edit")
+        .disabled(history.deleting)
+    }
+
+    @ViewBuilder private var trailingButton: some View {
+        if editing {
+            Button(role: .destructive) {
+                if selected.isEmpty {
+                    removal = .entireHistory
+                } else {
+                    let records = history.groups.filter { selected.contains($0.id) }.flatMap(\.records)
+                    if !records.isEmpty { removal = .entries(records) }
+                }
+            } label: {
+                Label(store.t(selected.isEmpty ? "Clear call history" : "Delete"), systemImage: "trash")
+            }
+            .labelStyle(.iconOnly)
+            .accessibilityIdentifier("TG.calls.remove")
+        } else if canStart {
+            Button(store.t("New call"), systemImage: "phone.badge.plus") { history.choosing = true }
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("TG.calls.add")
+        }
+    }
+
+    @ViewBuilder private var firstRow: some View {
+        if editing && selected.isEmpty {
+            Button(role: .destructive) { removal = .entireHistory } label: {
+                Label(store.t("Clear call history"), systemImage: "trash")
+            }
+        } else if editing {
+            Button(role: .destructive) {
+                let records = history.groups.filter { selected.contains($0.id) }.flatMap(\.records)
+                if !records.isEmpty { removal = .entries(records) }
+            } label: {
+                Label(store.t("Delete") + " (\(selected.count))", systemImage: "trash")
+            }
+        } else if canStart {
+            Button { history.choosing = true } label: {
+                Label(store.t("New call"), systemImage: "phone.badge.plus")
+                    .foregroundStyle(theme.controlStrongStyle)
+            }
+            .accessibilityIdentifier("TG.calls.new")
+        }
+    }
+
+    // MARK: Clásico
 
     private var classicBody: some View {
         ZStack {
-            theme.background.ignoresSafeArea()
+            theme.backdrop.ignoresSafeArea()
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
                     if !tabRoot { TGSymbolButton("<", label: store.t("Volver")) { dismiss() } }
+                    editButton
                     TGBarTitle(store.t("Calls"))
+                    trailingButton
                 }
                 HStack(spacing: theme.emLength(0.2)) {
                     ForEach(tabs, id: \.0) { missed, label in
                         let selected = history.missed == missed
-                        Button { Task { await history.choose(missed: missed) } } label: {
+                        Button { changeFilter(missed) } label: {
                             Text(store.t(label)).font(theme.ems(1, bold: selected))
                                 .foregroundStyle(selected ? theme.strong : theme.muted)
                                 .padding(.horizontal, theme.emLength(0.6))
@@ -804,138 +905,420 @@ private struct TGCallHistoryView: View {
                 .tgSeparator(theme, style: "solid", color: theme.line)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(history.items) { record in classicRow(record) }
-                        classicFooter
+                        firstRow.padding(.horizontal, 12).frame(minHeight: 44)
+                        Text(store.t("Recent calls")).font(theme.ems(0.9)).foregroundStyle(theme.secondaryStyle)
+                            .padding(.horizontal, 12)
+                        ForEach(history.groups) { group in classicRow(group) }
+                        footer
                     }
                     .padding(.bottom, theme.emLength(2))
                 }
                 .id(history.missed)
+                .refreshable { if !editing { await history.load() } }
             }
         }
         .toolbar(.hidden, for: .navigationBar)
     }
 
-    private func classicRow(_ record: TGCallRecord) -> some View {
-        Button { open(record) } label: {
-            HStack(spacing: theme.emLength(0.6)) {
-                TGChatAvatar(store: store, chat: history.chat(record), size: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(record.name).font(theme.ems(1, bold: true)).foregroundStyle(record.missed ? theme.danger : theme.strong)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                        Text(history.date(record)).font(theme.ems(0.8)).foregroundStyle(theme.muted).lineLimit(1)
-                    }
-                    Text(history.detail(record)).font(theme.ems(0.9)).foregroundStyle(theme.secondary).lineLimit(1)
-                }
-            }
-            .padding(.horizontal, theme.emLength(0.6))
-            .padding(.vertical, theme.emLength(0.5))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+    private func classicRow(_ group: TGRecentCalls) -> some View {
+        let record = group.first
+        return row(group) {
+            TGChatAvatar(store: store, chat: history.chat(record), size: 40)
         }
-        .buttonStyle(TGItemPressStyle())
+        .padding(.horizontal, theme.emLength(0.6))
+        .padding(.vertical, theme.emLength(0.45))
         .tgSeparator(theme, style: "dashed", color: theme.line)
-        .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private var classicFooter: some View {
-        VStack(spacing: theme.emLength(0.5)) {
-            if history.loading {
-                HStack(spacing: theme.emLength(0.4)) {
-                    Text(store.t("Cargando...")).font(theme.ems(0.9)).foregroundStyle(theme.muted)
-                    TGSpinner(color: theme.muted)
-                }
-            } else if !history.status.isEmpty {
-                Text(history.status).font(theme.ems(0.9)).foregroundStyle(theme.danger).multilineTextAlignment(.center)
-            } else if history.tried, history.items.isEmpty {
-                Text(store.t("Sin resultados.")).font(theme.ems(0.9)).foregroundStyle(theme.muted)
-            }
-            if history.more, !history.loading {
-                TGButton(store.t("More")) { Task { await history.load(page: true) } }
-            }
+    // MARK: Moderno
+
+    private var filter: some View {
+        Picker(store.t("Calls"), selection: Binding(get: { history.missed }, set: changeFilter)) {
+            ForEach(tabs, id: \.0) { missed, label in Text(store.t(label)).tag(missed) }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, theme.emLength(0.8))
+        .pickerStyle(.segmented)
+        .disabled(history.deleting)
     }
-
-    // MARK: «Moderno»
 
     private var modernBody: some View {
         List {
-            Section {
-                Picker(store.t("Calls"), selection: Binding(get: { history.missed }, set: { value in
-                    Task { await history.choose(missed: value) }
-                })) {
-                    ForEach(tabs, id: \.0) { missed, label in Text(store.t(label)).tag(missed) }
-                }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+            if compact {
+                filter.listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
-            Section {
-                ForEach(history.items) { record in modernRow(record) }
-            } footer: {
-                modernFooter
+            if canStart || editing {
+                firstRow
+                    .frame(minHeight: 36)
+                    .listRowBackground(Color.clear)
+                    .padding(.leading, 5)
+            }
+            Text(store.t("Recent calls")).textCase(.uppercase)
+                .font(theme.font(.subheadline)).foregroundStyle(theme.secondaryStyle)
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            ForEach(history.groups) { group in modernRow(group) }
+            if history.loading || history.deleting || !history.status.isEmpty || history.items.isEmpty || history.more {
+                footer.listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(theme.background.ignoresSafeArea())
-        .refreshable { await history.load() }
+        .background(theme.backdrop.ignoresSafeArea())
+        .refreshable { if !editing { await history.load() } }
         .navigationTitle(store.t("Calls"))
         .navigationBarTitleDisplayMode(.inline)
         .tgBarBackground(theme)
-    }
-
-    private func modernRow(_ record: TGCallRecord) -> some View {
-        Button { open(record) } label: {
-            HStack(spacing: 12) {
-                TGChatAvatar(store: store, chat: history.chat(record), size: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    // The date shares the name's line (as in «Clásico»), so the detail keeps the whole width.
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(record.name).font(theme.font(.body, bold: true))
-                            .foregroundStyle(record.missed ? theme.danger : theme.strong).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Text(history.date(record)).font(theme.font(.caption)).foregroundStyle(theme.secondary)
-                            .lineLimit(1).fixedSize()
-                    }
-                    HStack(spacing: 4) {
-                        Image(systemName: record.outgoing ? "arrow.up.right" : "arrow.down.left").font(.caption.weight(.semibold))
-                        Text(history.detail(record)).lineLimit(1)
-                    }
-                    .font(theme.font(.footnote)).foregroundStyle(record.missed ? theme.danger : theme.secondary)
-                }
-                Image(systemName: record.conference ? "person.3" : record.video ? "video" : "phone")
-                    .foregroundStyle(theme.controlStrong)
-            }
-            .contentShape(Rectangle())
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) { editButton }
+            if !compact { ToolbarItem(placement: .principal) { filter.frame(maxWidth: 190) } }
+            ToolbarItem(placement: .topBarTrailing) { trailingButton }
         }
-        .buttonStyle(.plain)
-        .listRowBackground(theme.panel)
-        .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private var modernFooter: some View {
-        VStack(spacing: 10) {
-            if history.loading {
-                HStack(spacing: 10) {
-                    ProgressView().tint(theme.secondary)
-                    Text(store.t("Cargando...")).foregroundStyle(theme.secondary)
+    private func modernRow(_ group: TGRecentCalls) -> some View {
+        let record = group.first
+        return row(group) {
+            TGModernChatAvatar(store: store, chat: history.chat(record), size: 34)
+        }
+        .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 12))
+        .listRowBackground(Color.clear)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !editing {
+                Button(role: .destructive) { removal = .entries(group.records) } label: {
+                    Label(store.t("Delete"), systemImage: "trash")
                 }
+            }
+        }
+    }
+
+    private func row<Photo: View>(_ group: TGRecentCalls, @ViewBuilder photo: () -> Photo) -> some View {
+        let record = group.first
+        let text = modern ? theme.font(.body) : theme.ems(1, bold: true)
+        let secondary = modern ? theme.font(.subheadline) : theme.ems(0.9)
+        return HStack(spacing: 4) {
+            Button { open(group) } label: {
+                HStack(spacing: modern ? 8 : theme.emLength(0.5)) {
+                    if editing {
+                        Image(systemName: selected.contains(group.id) ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(theme.controlStrongStyle)
+                    } else if modern {
+                        Image(systemName: record.video ? "video.fill" : "phone.arrow.up.right.fill")
+                            .font(.caption).foregroundStyle(theme.secondaryStyle)
+                            .opacity(record.outgoing ? 0.8 : 0)
+                            .frame(width: 14)
+                            .accessibilityHidden(true)
+                    }
+                    photo()
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(record.name.isEmpty ? history.chat(record).name : record.name)
+                            .font(text).fontWeight(.medium)
+                            .foregroundStyle(record.missed ? theme.missedCallStyle : theme.titleStyle)
+                            .lineLimit(size.isAccessibilitySize ? nil : 1)
+                        Text(group.directions.map(store.t).joined(separator: ", "))
+                            .font(secondary).foregroundStyle(theme.secondaryStyle)
+                            .lineLimit(size.isAccessibilitySize ? nil : 1)
+                    }
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                    Spacer(minLength: 0)
+                    Text(history.shortDate(record))
+                        .font(secondary).foregroundStyle(theme.secondaryStyle)
+                        .lineLimit(1).minimumScaleFactor(0.72)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(editing && selected.contains(group.id) ? .isSelected : [])
+            .accessibilityIdentifier("TG.calls.entry." + group.id)
+            .contextMenu {
+                if !editing {
+                    Button(store.t("Open chat"), systemImage: "bubble.left") { navigate(.chat(history.chat(record))) }
+                    Button(store.t("Profile"), systemImage: "person") { navigate(.profile(history.chat(record))) }
+                    Button(store.t("Delete"), systemImage: "trash", role: .destructive) { removal = .entries(group.records) }
+                }
+            }
+            if !editing {
+                Button { details = group } label: {
+                    Image(systemName: "info.circle").font(.title2)
+                        .foregroundStyle(theme.controlStrongStyle).frame(minWidth: 40, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.t("Call details"))
+                .accessibilityIdentifier("TG.calls.info." + group.id)
+            }
+        }
+        .disabled(history.deleting)
+    }
+
+    @ViewBuilder private var footer: some View {
+        VStack(spacing: 10) {
+            if history.loading || history.deleting {
+                ProgressView().tint(theme.secondary)
+                Text(store.t("Cargando...")).foregroundStyle(theme.secondaryStyle)
             } else if !history.status.isEmpty {
                 Text(history.status).foregroundStyle(theme.danger).multilineTextAlignment(.center)
+                Button(store.t("Reintentar")) { Task { await history.load(page: history.more && !history.items.isEmpty) } }
             } else if history.tried, history.items.isEmpty {
-                Text(store.t("Sin resultados.")).foregroundStyle(theme.secondary)
-            }
-            if history.more, !history.loading {
+                Text(store.t("Sin resultados.")).foregroundStyle(theme.secondaryStyle)
+            } else if history.more, !editing {
                 Button(store.t("More")) { Task { await history.load(page: true) } }.buttonStyle(.bordered).tint(theme.controlStrong)
             }
         }
-        .font(theme.font(.body))
+        .font(modern ? theme.font(.body) : theme.ems(0.9))
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
+    }
+
+    private func afterDetails(_ action: @escaping () -> Void) {
+        followup = action
+        details = nil
+    }
+
+    private func detailSheet(_ group: TGRecentCalls) -> some View {
+        let first = group.first, chat = history.chat(first)
+        return NavigationStack {
+            List {
+                Section {
+                    Button { afterDetails { navigate(.profile(chat)) } } label: {
+                        HStack {
+                            if modern { TGModernChatAvatar(store: store, chat: chat, size: 54) }
+                            else { TGChatAvatar(store: store, chat: chat, size: 54) }
+                            Text(chat.name).font(.headline).foregroundStyle(first.missed ? theme.missedCallStyle : theme.titleStyle)
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(theme.secondaryStyle)
+                        }
+                    }
+                    .accessibilityHint(store.t("Profile"))
+                    Button(store.t("Open chat"), systemImage: "bubble.left") { afterDetails { navigate(.chat(chat)) } }
+                    if first.conference, store.calls.groupAvailable, canStart {
+                        Button(store.t("Join call"), systemImage: "person.3") { afterDetails { open(group) } }
+                    } else if !first.conference, store.calls.dials(chat) {
+                        ForEach([false, true], id: \.self) { video in
+                            Button(store.t(video ? "Video call" : "Call"), systemImage: video ? "video" : "phone") {
+                                afterDetails {
+                                    history.prepareCall([first.peer], video: video)
+                                    history.selectorClosed()
+                                }
+                            }
+                        }
+                    }
+                }
+                .listRowBackground(theme.panel)
+                Section {
+                    ForEach(group.records) { call in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(history.date(call)).foregroundStyle(call.missed ? theme.missedCallStyle : theme.titleStyle)
+                            Text(history.detail(call)).foregroundStyle(theme.secondaryStyle)
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(store.t("Delete"), systemImage: "trash", role: .destructive) {
+                                afterDetails { removal = .entries([call]) }
+                            }
+                        }
+                    }
+                } header: { Text(store.t("Call details")) }
+                .listRowBackground(theme.panel)
+                Button(store.t("Delete"), role: .destructive) { afterDetails { removal = .entries(group.records) } }
+                    .listRowBackground(theme.panel)
+            }
+            .scrollContentBackground(.hidden)
+            .background(theme.backdrop.ignoresSafeArea())
+            .navigationTitle(store.t("Call details"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(store.t("Cerrar")) { details = nil } } }
+        }
+        .tint(theme.controlStrong)
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGNewCallSheet: View {
+    @ObservedObject var store: TGStore
+    @ObservedObject var history: TGCallHistory
+    @ObservedObject var contacts: TGContacts
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+    @State private var query = ""
+    @State private var selected: [Int64] = []
+    @State private var video = false
+    @State private var showingLink = false
+    @State private var revoke = false
+    @State private var showingCode = false
+    @State private var supportsDirect = false
+    @State private var supportsGroups = false
+
+    private var canStart: Bool {
+        store.calls.featureOn && (supportsDirect || supportsGroups)
+    }
+
+    private var choices: [TGContact] {
+        let own = store.accounts.first(where: { $0.key == store.account })?.userID
+        var seen = Set<Int64>()
+        return (contacts.items ?? []).filter {
+            $0.id > 0 && $0.id != own && seen.insert($0.id).inserted && $0.matches(query)
+        }
+    }
+
+    private func select(_ person: TGContact) {
+        if let position = selected.firstIndex(of: person.id) {
+            selected.remove(at: position)
+        } else if store.calls.groupAvailable {
+            selected.append(person.id)
+        } else {
+            selected = [person.id]
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        guard history.link == nil else { showingLink = true; return }
+                        Task {
+                            await history.updateLink()
+                            if history.current(), history.link != nil { showingLink = true }
+                        }
+                    } label: {
+                        Label(store.t(history.link == nil ? "Create call link" : "Call link"), systemImage: "link")
+                    }
+                    .accessibilityIdentifier("TG.calls.link")
+                    if history.pendingLink { ProgressView() }
+                    if !history.linkError.isEmpty, history.link == nil {
+                        Text(history.linkError).foregroundStyle(theme.danger)
+                    }
+                    if canStart {
+                        Toggle(store.t("Join with camera on"), isOn: $video)
+                            .accessibilityIdentifier("TG.calls.camera")
+                    }
+                }
+                .listRowBackground(theme.panel)
+
+                if canStart {
+                    Section {
+                        if let failure = contacts.failed, contacts.items == nil {
+                            Text(failure).foregroundStyle(theme.danger)
+                            Button(store.t("Reintentar")) { Task { await contacts.load() } }
+                        } else if contacts.items == nil {
+                            ProgressView()
+                        } else {
+                            let available = choices
+                            if available.isEmpty { Text(store.t("Sin resultados.")).foregroundStyle(theme.secondaryStyle) }
+                            ForEach(available) { person in contactRow(person) }
+                        }
+                    } header: {
+                        Text(store.t("Contactos"))
+                    }
+                    .listRowBackground(theme.panel)
+                } else {
+                    Text(store.t("Calls are unavailable on this device.")).foregroundStyle(theme.secondaryStyle)
+                        .listRowBackground(theme.panel)
+                }
+            }
+            .searchable(text: $query, prompt: store.t("Search contacts"))
+            .scrollContentBackground(.hidden)
+            .background(theme.backdrop.ignoresSafeArea())
+            .navigationTitle(store.t("New call"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.t("Cancelar"), systemImage: "xmark") { history.choosing = false }.labelStyle(.iconOnly)
+                }
+                if canStart {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(store.t("Call") + " (\(selected.count))") {
+                            history.prepareCall(selected, video: video)
+                        }
+                        .disabled(selected.isEmpty)
+                        .accessibilityIdentifier("TG.calls.dial")
+                    }
+                }
+            }
+            .disabled(history.pendingLink)
+            .navigationDestination(isPresented: $showingLink) {
+                if let link = history.link { linkDetails(link) }
+            }
+            .task(id: canStart) {
+                if canStart, contacts.items == nil { await contacts.load() }
+            }
+        }
+        .tint(theme.controlStrong)
+        .interactiveDismissDisabled(history.pendingLink)
+        // Observe engine support only, not the video frames of an active call.
+        .onReceive(store.calls.$available.removeDuplicates()) { supportsDirect = $0 }
+        .onReceive(store.calls.$groupAvailable.removeDuplicates()) { available in
+            supportsGroups = available
+            if !available, selected.count > 1 { selected.removeAll() }
+        }
+    }
+
+    private func contactRow(_ person: TGContact) -> some View {
+        let chosen = selected.contains(person.id)
+        return Button { select(person) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(chosen ? theme.controlStrongStyle : theme.secondaryStyle)
+                if modern { TGModernChatAvatar(store: store, chat: person.chat, size: 38) }
+                else { TGChatAvatar(store: store, chat: person.chat, size: 38) }
+                VStack(alignment: .leading, spacing: 2) {
+                    TGInlineLabel(store: store, text: person.name, emoji: person.nameEmoji, status: person.emojiStatus)
+                        .foregroundStyle(theme.titleStyle)
+                    if !person.detail.isEmpty {
+                        Text(person.detail).font(.footnote).foregroundStyle(theme.secondaryStyle).lineLimit(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier("TG.calls.contact.\(person.id)")
+    }
+
+    private func linkDetails(_ link: TGCallLink) -> some View {
+        List {
+            Section {
+                Text(link.url.absoluteString).textSelection(.enabled).foregroundStyle(theme.textStyle)
+                Button(store.t("Copy link"), systemImage: "doc.on.doc") {
+                    guard history.current(), link == history.link else { return }
+                    UIPasteboard.general.string = link.url.absoluteString
+                    store.toast = store.t("Copied.")
+                }
+                ShareLink(item: link.url) { Label(store.t("Share"), systemImage: "square.and.arrow.up") }
+                Button(store.t("Get QR code"), systemImage: "qrcode") { showingCode.toggle() }
+                    .accessibilityIdentifier("TG.calls.qr")
+                if showingCode { TGCloudInviteCode(url: link.url) }
+            } footer: {
+                Text(store.t("Anyone with this link can join the call."))
+            }
+            .listRowBackground(theme.panel)
+            Section {
+                Button(store.t("Open call"), systemImage: "phone") {
+                    Task { await history.openLink(link) }
+                }
+                .accessibilityIdentifier("TG.calls.join")
+                Button(store.t("Revoke call link"), systemImage: "link.badge.minus", role: .destructive) { revoke = true }
+                    .accessibilityIdentifier("TG.calls.revoke")
+                if history.pendingLink { ProgressView() }
+                if !history.linkError.isEmpty { Text(history.linkError).foregroundStyle(theme.danger) }
+            }
+            .listRowBackground(theme.panel)
+        }
+        .disabled(history.pendingLink)
+        .navigationBarBackButtonHidden(history.pendingLink)
+        .scrollContentBackground(.hidden)
+        .background(theme.backdrop.ignoresSafeArea())
+        .navigationTitle(store.t("Call link"))
+        .navigationBarTitleDisplayMode(.inline)
+        .alert(store.t("Revoke the link and end the call for everyone?"), isPresented: $revoke) {
+            Button(store.t("Revoke call link"), role: .destructive) {
+                Task {
+                    await history.updateLink(revoke: link)
+                    if history.link == nil { showingCode = false; showingLink = false }
+                }
+            }
+            Button(store.t("Cancelar"), role: .cancel) {}
+        }
     }
 }
 

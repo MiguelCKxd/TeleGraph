@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -11,8 +12,23 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 
-// 5.1: built once, not on every keystroke.
-private val hexColor = Regex("#[0-9a-fA-F]{6}")
+/** Card colours are local. Never send these preferences to a Telegram profile colour method. */
+internal fun JSONObject.contactColors(key: String): List<String> {
+    val first = optString(key).takeIf(TG_COLOR::matches) ?: return emptyList()
+    val source = optJSONObject("color_stops")?.optJSONArray("c:$key") ?: return listOf(first)
+    if (source.length() !in 2..4) return listOf(first)
+    val stops = List(source.length()) { source.optString(it) }
+    return if (stops.all(TG_COLOR::matches) && stops.first().equals(first, true)) stops else listOf(first)
+}
+
+internal fun JSONObject.contactBrush(key: String, theme: TGTheme) = contactColors(key).takeIf { it.size > 1 }
+    ?.map(TGTheme::hex)?.let { colors ->
+        tgGradient(colors, theme.gradientClock.takeIf { TGColorMotion.read(this).on("c:$key") })
+    }
+
+private fun JSONObject.contactMotion(source: JSONObject?): JSONObject =
+    put("animate_color_stops", source?.optBoolean("animate_color_stops") == true)
+        .put("color_motion_exceptions", source?.optString("color_motion_exceptions").orEmpty())
 
 @Composable
 internal fun TGProfileAppearance(model: TGProfileModel, modern: Boolean, close: () -> Unit) {
@@ -21,12 +37,16 @@ internal fun TGProfileAppearance(model: TGProfileModel, modern: Boolean, close: 
     val title = store.t("Apariencia")
     var config by remember(model) { mutableStateOf<JSONObject?>(null) }
     var draft by remember(model) { mutableStateOf(JSONObject()) }
+    var palette by remember(model) { mutableStateOf<String?>(null) }
+    var complete by remember(model) { mutableStateOf(true) }
     var loading by remember(model) { mutableStateOf(true) }
     var retry by remember(model) { mutableIntStateOf(0) }
     LaunchedEffect(model, retry) {
         loading = true
         config = model.answer { model.client.api.contactCardAppearance(model.account) }?.getOrNull() as? JSONObject
-        config?.optJSONObject("values")?.let { draft = JSONObject(it.toString()) }
+        config?.optJSONObject("values")?.let {
+            draft = JSONObject(it.toString()).contactMotion(config).put("color_stops", config?.optJSONObject("color_stops") ?: JSONObject())
+        }
         loading = false
     }
     fun put(key: String, value: Any) { draft = JSONObject(draft.toString()).put(key, value) }
@@ -34,22 +54,38 @@ internal fun TGProfileAppearance(model: TGProfileModel, modern: Boolean, close: 
         Triple("avatar_size", "Tamaño del avatar (px)", 48..192), Triple("border_width", "Grosor del borde (px)", 0..8))
     val colors = listOf("background" to "Fondo de cabecera", "text" to "Texto de cabecera",
         "accent" to "Acento del avatar", "border_color" to "Borde de cabecera")
-    val valid = config != null && numbers.all { (key, _, range) -> draft.optString("contact_$key").toIntOrNull() in range } &&
-        colors.all { (key, _) -> draft.optString("contact_$key").let { it.isEmpty() || it.matches(hexColor) } }
+    val valid = config != null && complete && numbers.all { (key, _, range) -> draft.optString("contact_$key").toIntOrNull() in range } &&
+        colors.all { (key, _) -> draft.optString("contact_$key").let { it.isEmpty() || it.matches(TG_COLOR) } }
     TGComposeForm(store, title, store.t("Guardar"), modern, valid, submit = {
         val changes = JSONObject()
         // 5.1: optJSONObject; an answer without «values» threw out of the save.
         val previous = config?.optJSONObject("values")
+        val gradients = JSONObject()
+        for ((key, _) in colors) {
+            val name = "contact_$key"
+            val old = config?.optJSONObject("color_stops")?.strings("c:$name").orEmpty()
+                .ifEmpty { listOfNotNull(previous?.optString(name)?.takeIf(TG_COLOR::matches)) }
+            val stops = draft.contactColors(name)
+            if (old != stops) gradients.put("c:$name", JSONArray(stops))
+        }
+        if (gradients.length() > 0) changes.put("color_stops", gradients)
         for (key in draft.keys()) {
+            if (key == "color_motion_exceptions") {
+                if (config?.optString(key) != draft.optString(key)) changes.put(key, draft.optString(key))
+                continue
+            }
+            if (key == "animate_color_stops" || key == "color_stops" || colors.any { "contact_" + it.first == key }) continue
             val value = draft.get(key)
             if (previous?.opt(key).toString() != value.toString()) {
                 changes.put(key, if (numbers.any { "contact_" + it.first == key }) draft.getInt(key)
-                    else if (colors.any { "contact_" + it.first == key }) draft.getString(key).lowercase() else value)
+                    else value)
             }
         }
         val fresh = model.answer { model.client.api.contactCardAppearance(model.account, changes) }?.getOrNull() as? JSONObject
-        fresh?.optJSONObject("values")?.let(model::applyCard)
-        fresh != null
+        fresh?.optJSONObject("values")?.let { values ->
+            model.applyCard(values.contactMotion(fresh).put("color_stops", fresh.optJSONObject("color_stops") ?: JSONObject()))
+            true
+        } ?: false
     }, onGone = close) {
         if (loading) Text(store.t("Cargando..."), style = theme.style(TGTextStyle.BODY))
         else if (config == null) ProfileButton(store, "Reintentar", modern) { retry++ }
@@ -71,12 +107,28 @@ internal fun TGProfileAppearance(model: TGProfileModel, modern: Boolean, close: 
             }
             TGComposeToggle(store.t("Avatar circular"), draft.optBoolean("contact_round_avatar"), { put("contact_round_avatar", it) }, modern)
             colors.forEach { (key, label) ->
-                TGComposeField(store.t(label), draft.optString("contact_$key"), { put("contact_$key", it) }, modern, prompt = "#RRGGBB", capitalize = false)
+                val field = "contact_$key"
+                val selected = draft.contactColors(field)
+                val fallback = when (key) {
+                    "text" -> theme.title
+                    "background" -> theme.panel
+                    "border_color" -> theme.line
+                    else -> theme.strong
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    draft.optString("contact_$key").takeIf { it.matches(hexColor) }?.let {
-                        Spacer(Modifier.size(24.dp).background(TGTheme.hex(it)))
+                    Spacer(Modifier.size(28.dp).tgFill(selected.firstOrNull()?.let(TGTheme::hex) ?: fallback, draft.contactBrush(field, theme)))
+                    ProfileButton(store, label, modern, enabled = complete) { palette = if (palette == field) null else field }
+                }
+                if (palette == field) key(field) {
+                    val motion = TGColorMotion.read(draft)
+                    TGPaletteControls(store, store.t(label), modern, selected, fallback, complete, { complete = it },
+                        animate = motion.on("c:$field"), onMotion = { put("color_motion_exceptions", motion.changing("c:$field", it)) }) { values ->
+                        val next = JSONObject(draft.toString())
+                        val stops = next.optJSONObject("color_stops") ?: JSONObject()
+                        if (values.size > 1) stops.put("c:$field", JSONArray(values)) else stops.remove("c:$field")
+                        if (values.size < 2) next.put("color_motion_exceptions", motion.changing("c:$field", motion.global))
+                        draft = next.put(field, values.firstOrNull().orEmpty()).put("color_stops", stops)
                     }
-                    ProfileButton(store, "Default", modern, enabled = draft.optString("contact_$key").isNotEmpty()) { put("contact_$key", "") }
                 }
             }
             for ((group, label, names) in listOf(Triple("section", "Secciones", profileSections), Triple("action", "Botones", profileActions))) {
@@ -105,7 +157,11 @@ internal fun TGProfileAppearance(model: TGProfileModel, modern: Boolean, close: 
             }
             // 5.1: without «defaults» in the answer the button crashed the app; it is off then.
             ProfileButton(store, "Restaurar ficha predeterminada", modern, enabled = config?.optJSONObject("defaults") != null) {
-                config?.optJSONObject("defaults")?.let { draft = JSONObject(it.toString()) }
+                config?.optJSONObject("defaults")?.let {
+                    palette = null
+                    complete = true
+                    draft = JSONObject(it.toString())
+                }
             }
         }
     }

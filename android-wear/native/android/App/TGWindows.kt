@@ -63,17 +63,19 @@ data class TGWindow(val chat: TGChat, val account: String, val token: Long, val 
     val draftUnsupported: Boolean = false,
     val topic: TGForumTopic? = null, val topics: List<TGForumTopic> = emptyList(), val next: Any? = null,
     val language: String? = null, val translations: Map<Long, TGTranslation> = emptyMap(),
-    val busy: Boolean = false) {
+    val busy: Boolean = false, val translationRound: Long = 0) {
     val peer get() = chat.id
     val movableCaption get() = chat.kind != "secret" && draft.files.isNotEmpty() && draft.quality != "original" &&
         draft.text.isNotBlank() && draft.files.all { it.isPhoto || it.name.substringAfterLast('.', "").lowercase() in listOf("mp4", "mov", "m4v") }
     val forum get() = chat.forum
 
-    fun withTranslation(data: JSONObject): TGWindow {
+    fun withTranslation(data: JSONObject, direction: String): TGWindow {
         if (!data.has("translate")) return this
         val language = data.opt("translate") as? String
         val found = TGTranslation.map(data.opt("translated"))
-        return copy(language = language, translations = if (this.language == language) translations + found else found)
+        val merged = if (this.language == language) translations + found else found
+        return copy(language = language, translationRound = if (this.language != language) translationRound + 1 else translationRound,
+            translations = if (language == null) emptyMap() else merged.eligibleTranslations(messages, direction))
     }
 }
 /** [sideWidth]: phase 4a, the list's width beside the chat (`side_width`): 0 by default, 1 hidden, else dp. */
@@ -83,6 +85,16 @@ data class TGWindowsState(val items: List<TGWindow> = emptyList(), val listing: 
 class TGWindows(private val store: TGStore) {
     private val mutable = MutableStateFlow(TGWindowsState())
     val state = mutable.asStateFlow()
+
+    internal fun translationScopeChanged() {
+        val direction = store.translationScope
+        mutable.update { layout ->
+            layout.copy(items = layout.items.map { item ->
+                item.copy(translationRound = item.translationRound + 1,
+                    translations = item.translations.eligibleTranslations(item.messages, direction))
+            })
+        }
+    }
 
     /** «Vista» changed in Settings (api_appearance sends no event): docking and the list beside the chat
      *  follow it at once, and «Restablecer tamaños de paneles» puts the divider back. */
@@ -286,7 +298,7 @@ class TGWindows(private val store: TGStore) {
                     messages = if (now.messages === item.messages && (rows.isNotEmpty() || now.messages.isEmpty())) rows else now.messages,
                     draft = if (item.dirty || now.dirty || now.sending || now.draft != item.draft) now.draft else draft,
                     draftUnsupported = false).let {
-                    if (now.language == item.language) it.withTranslation(result) else it
+                    if (now.language == item.language) it.withTranslation(result, store.translationScope) else it
                 } }
             }
         } catch (error: Exception) { val text = problem(error); if (alive(item)) update(item.peer) { it.copy(error = text, busy = false) } }
@@ -510,28 +522,37 @@ class TGWindows(private val store: TGStore) {
         if (!alive(item) || item.forum || item.chat.kind == "secret") return
         try {
             val result = client(item).api.setChatTranslation(item.peer, language ?: Unset) as JSONObject
-            if (alive(item)) update(item.peer) { it.withTranslation(result) }
+            if (alive(item)) update(item.peer) { it.withTranslation(result, store.translationScope) }
         } catch (error: Exception) { val text = problem(error); if (alive(item)) store.showToast(text) }
     }
 
     /** At most 60 messages per translation request, retaining only unchanged source text. */
     suspend fun translateMissing(item: TGWindow) {
         val language = item.language ?: return
-        if (!alive(item) || item.forum) return
+        if (!alive(item) || item.forum || item.chat.kind == "secret" || "chat_translation" in store.state.value.featuresOff) return
+        val direction = store.translationScope
+        fun stillHere() = alive(item) && direction == store.translationScope && window(item.peer)?.let {
+            it.language == language && it.translationRound == item.translationRound
+        } == true
         val latest = window(item.peer) ?: return
-        val missing = latest.messages.filter { !it.service && it.body.isNotBlank() && it.id !in latest.translations }
+        val missing = latest.messages.filter {
+            it.matchesTranslation(direction) && !it.service && it.body.isNotBlank() && it.id !in latest.translations
+        }
         for (page in missing.asReversed().chunked(60)) {
-            if (!alive(item) || window(item.peer)?.language != language) return
+            if (!stillHere()) return
             try {
                 val data = client(item).api.translate(item.peer, ids = JSONArray(page.map { it.id }),
                     language = language, chat = true) as JSONObject
-                if (!alive(item) || window(item.peer)?.language != language) return
+                if (!stillHere()) return
                 update(item.peer) { now ->
-                    val added = page.filter { msg -> now.messages.any { it.id == msg.id && it.body == msg.body } }
+                    if (!stillHere()) return@update now
+                    val added = page.filter { msg -> now.messages.any {
+                        it.id == msg.id && it.body == msg.body && it.matchesTranslation(direction)
+                    } }
                         .associate { it.id to (TGTranslation.from(data.opt(it.id.toString())) ?: TGTranslation.NONE) }
                     now.copy(translations = now.translations + added)
                 }
-            } catch (error: Exception) { val text = problem(error); if (alive(item)) store.showToast(text); return }
+            } catch (error: Exception) { val text = problem(error); if (stillHere()) store.showToast(text); return }
         }
     }
 
@@ -579,13 +600,13 @@ class TGWindows(private val store: TGStore) {
         if (!alive(item) || (event.account != null && event.account != item.account)) return
         val topic = item.topic?.id
         when (event.type) {
-            "chat_translation" -> if (topic == null && data.isNull("thread_root")) update(peer) { it.withTranslation(data) }
+            "chat_translation" -> if (topic == null && data.isNull("thread_root")) update(peer) { it.withTranslation(data, store.translationScope) }
             "history" -> if (!item.forum) {
                 val messages = TGMessage.list(data.opt("messages"))
                 update(peer) { old ->
                     val bodies = old.messages.associate { it.id to it.body }
                     old.copy(messages = messages, translations = old.translations - messages.filter { bodies[it.id] != it.body }.map { it.id })
-                        .withTranslation(data)
+                        .withTranslation(data, store.translationScope)
                 }
             }
             "message", "edit" -> TGMessage.from(data.opt("message"))?.let { msg ->

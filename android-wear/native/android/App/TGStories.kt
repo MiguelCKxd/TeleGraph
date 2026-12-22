@@ -39,6 +39,7 @@ data class TGStory(
     /** Your own stories: how many saw it and the reactions it got, the most first. */
     val views: Int?,
     val reactions: List<TGStoryCount>,
+    val live: Boolean = false,
 ) {
     companion object {
         fun from(item: JSONObject?): TGStory? {
@@ -47,6 +48,7 @@ data class TGStory(
             return TGStory(
                 id = item.optLong("id"),
                 video = item.optString("kind") == "video",
+                live = item.optString("kind") == "live",
                 caption = if (item.isNull("caption")) "" else item.optString("caption"),
                 date = item.optDouble("date", 0.0),
                 reaction = if (item.isNull("reaction")) null else item.optString("reaction").ifEmpty { null },
@@ -83,6 +85,7 @@ data class TGStoryGroup(
 ) {
     /** How many are new: never on your own. */
     val unseen: Int get() = if (own) 0 else stories.count { it.id > readMax }
+    val live: Boolean get() = stories.any { it.live }
     val newest: Double get() = stories.maxOfOrNull { it.date } ?: 0.0
     /** The reaction you left on one of them, shown by the name. */
     val reacted: String? get() = stories.firstOrNull { it.reaction != null }?.reaction
@@ -130,6 +133,7 @@ data class TGStoryLeaving(val peer: Long, val story: Int, val forward: Boolean, 
 
 /** A sheet over the list or over the viewer. */
 sealed interface TGStorySheet {
+    data object Creator : TGStorySheet
     /** «Clásico»: a group's «⋯» (storyGroupActions) and the viewer's «⋯» (storyActions). */
     data class GroupMenu(val peer: Long) : TGStorySheet
     data object StoryMenu : TGStorySheet
@@ -159,6 +163,7 @@ class TGStories(private val store: TGStore) {
         val leaving: TGStoryLeaving? = null,
         /** The system's picker for «Publish story», and the core staging the file. */
         val uploading: Boolean = false,
+        val joiningLive: Boolean = false,
         /** 5.1: the viewer was asked to close (past the last story, «Share», «Hide stories»): it fades out and then
          *  calls [dismissed], instead of vanishing in one frame. */
         val closing: Boolean = false,
@@ -287,8 +292,21 @@ class TGStories(private val store: TGStore) {
     fun chat(group: TGStoryGroup): TGChat =
         store.chats.state.value.chat(group.peer) ?: TGChat(id = group.peer, name = group.name, kind = group.kind)
 
+    /** Recheck a header tap on release. The clock may have advanced since the finger went down.
+     * Resolve only the author here. A profile must never open the conversation or acknowledge messages. */
+    internal fun author(peer: Long, id: Long): TGChat? {
+        val state = mutable.value
+        val group = state.currentGroup ?: return null
+        if (account == null || !current() || !state.viewing || state.closing || state.leaving != null ||
+            group.own || peer == 0L || group.peer != peer || state.currentStory?.id != id) return null
+        return chat(group).takeUnless { it.isSelf }
+    }
+
     /** A list photo: the chat's own when the list knows it, else whatever /avatar has. */
-    fun avatar(group: TGStoryGroup): TGChat = chat(group).let { if (it.photo == null) it.copy(photo = "") else it }
+    fun avatar(group: TGStoryGroup): TGChat = chat(group).let {
+        // A self chat uses the Saved Messages bookmark. Stories show the author's photo instead.
+        if (it.photo == null || it.isSelf) it.copy(photo = it.photo.orEmpty(), isSelf = false) else it
+    }
 
     /** Someone in «Viewers», as a chat for their photo. */
     fun seer(row: TGStorySeer): TGChat = store.chats.state.value.chat(row.id) ?: TGChat(id = row.id, name = row.name, photo = "")
@@ -375,8 +393,53 @@ class TGStories(private val store: TGStore) {
     /** The cube has gone round: the face it left goes. */
     fun turned(serial: Int) = mutable.update { if (it.leaving?.serial == serial) it.copy(leaving = null) else it }
 
+    /** Only the viewer button calls this. The stream is re-resolved by the core, never by URL.
+     * A late reply cannot replace another call, join a different account or reopen a dismissed viewer. */
+    internal suspend fun watchLive(peer: Long, id: Long): Boolean {
+        val owner = account ?: return false
+        val revision = store.state.value.revision
+        fun showing(): Boolean = current() && store.state.value.let { it.revision == revision && it.stage == TGStage.READY } &&
+            mutable.value.let { s -> s.viewing && !s.closing && s.leaving == null && s.currentGroup?.peer == peer &&
+                s.currentStory?.let { it.id == id && it.live } == true }
+        if (!showing() || mutable.value.joiningLive) return false
+        val calls = store.calls
+        val before = calls.state.value
+        if (!calls.featureOn || !before.groupAvailable || before.call != null || before.group != null) {
+            store.showToast(t("Calls are unavailable on this device."))
+            return false
+        }
+        mutable.update { it.copy(joiningLive = true) }
+        try {
+            val client = store.client.forAccount(owner).api
+            val result = client.storyLive(owner, "watch", JSONObject().put("peer", peer).put("id", id)) as? JSONObject
+            val record = result?.optJSONObject("group")
+            val joined = TGCall.from(record) ?: error(t("Error"))
+            val now = calls.state.value
+            if (!showing() || !calls.featureOn || !joined.viewOnly || joined.video || joined.screen ||
+                now.call != null || now.group?.let { it.token != joined.token } == true) {
+                val ended = runCatching { client.groupCallAction("leave", token = joined.token) }
+                if (current() && calls.state.value.group?.token == joined.token) {
+                    if (ended.isSuccess) calls.receiveGroup(ended.getOrNull()) else calls.refresh()
+                }
+                if (showing()) store.showToast(t("Calls are unavailable on this device."))
+                return false
+            }
+            if (now.group?.active != true) calls.receiveGroup(record)
+            calls.minimise(false)
+            close()
+            return true
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (showing()) store.showToast(tgFailure(store, error))
+            return false
+        } finally {
+            mutable.update { it.copy(joiningLive = false) }
+        }
+    }
+
     /** The address of a story's photo or video; [view] keeps one download per showing. */
     fun url(group: TGStoryGroup, story: TGStory, view: String): String {
+        if (story.live) return ""
         // 5.1: a photo fetched ahead used another `view` than its showing, so the showing never shared that download
         // and fetched it again. A photo keeps the first address asked for in this list; a video one per showing.
         val shared = if (story.video) view else synchronized(photoViews) { photoViews.getOrPut("${group.peer}/${story.id}") { view } }
@@ -389,7 +452,8 @@ class TGStories(private val store: TGStore) {
      *  the list counts it as seen only on someone else's. */
     fun read(peer: Long, id: Long) {
         val key = "$peer/$id"
-        if (account == null || !current() || !seen.add(key)) return
+        if (account == null || !current() || mutable.value.group(peer)?.stories?.any { it.id == id && it.live } == true ||
+            !seen.add(key)) return
         mutable.update { state ->
             state.copy(groups = state.groups?.map { group ->
                 if (group.peer != peer || group.own || id <= group.readMax) group
@@ -411,7 +475,7 @@ class TGStories(private val store: TGStore) {
         val group = state.currentGroup ?: return
         val story = state.currentStory ?: return
         // 5.1: one at a time. A quick second tap read the reaction before the first answer and sent the same one again.
-        if (reacting) return
+        if (reacting || story.live) return
         val chosen = if (story.reaction == emoji) null else emoji
         reacting = true
         val answer = try {
@@ -432,7 +496,7 @@ class TGStories(private val store: TGStore) {
         val state = mutable.value
         val group = state.currentGroup ?: return false
         val story = state.currentStory ?: return false
-        if (message.isEmpty()) return false
+        if (message.isEmpty() || story.live) return false
         call { api.storyReply(account = account, peer = group.peer, id = story.id, text = message) } ?: return false
         store.showToast(t("Reply sent."))
         store.play(TGHaptic.SUCCESS)
@@ -547,6 +611,11 @@ class TGStories(private val store: TGStore) {
 
     // ---- publishing
 
+    fun create() {
+        if (current() && !mutable.value.uploading && "stories" !in store.state.value.featuresOff)
+            show(TGStorySheet.Creator)
+    }
+
     /** «Publish story»: a photo or a video from the system's picker, staged by the core; then the caption and the audience. */
     suspend fun pick(camera: Boolean = false) {
         if (mutable.value.uploading) return
@@ -564,8 +633,14 @@ class TGStories(private val store: TGStore) {
     }
 
     /** «Publish story»: true once Telegram took it. */
-    suspend fun publish(key: String, caption: String, audience: String): Boolean {
-        call { api.publishStory(account = account, key = key, caption = caption, audience = audience) } ?: return false
+    suspend fun publish(key: String, caption: String, audience: String, options: JSONObject? = null,
+                        last: Boolean = true): Boolean {
+        val accepted = call {
+            if (options == null) api.publishStory(account = account, key = key, caption = caption, audience = audience)
+            else api.publishStory(account = account, key = key, caption = caption, audience = audience, options = options)
+        }?.getOrNull()
+        if (accepted != true) return false
+        if (!last) return true
         store.showToast(t("Story published."))
         store.play(TGHaptic.SUCCESS)
         store.launch { refresh() }
@@ -574,4 +649,99 @@ class TGStories(private val store: TGStore) {
 
     /** A staged file that will not be published. */
     fun discard(key: String) = store.launch { runCatching { api.discardFiles(keys = JSONArray(listOf(key))) } }
+}
+
+/** One Telegram story per clip. Keep the final clip long enough to decode, even at 60.01 s. */
+internal fun tgStoryParts(duration: Long): List<LongRange> {
+    if (duration <= 0L) return listOf(0L..0L)
+    val result = mutableListOf<LongRange>()
+    var at = 0L
+    while (at < duration) {
+        val end = when {
+            duration - at <= 60_000L -> duration
+            duration - at < 61_000L -> duration - 1_000L
+            else -> at + 60_000L
+        }
+        result += at until end
+        at = end
+    }
+    return result
+}
+
+internal data class TGStoryTarget(val id: Long, val name: String, val count: Int)
+internal data class TGStoryPolicy(val target: Long, val record: JSONObject) {
+    val allowed = record.optBoolean("allowed")
+    val slots = record.optInt("remaining", -1)
+    // An external encoder can keep running after the creator leaves. It can be
+    // controlled without permission to publish a new story or a remaining slot.
+    val activeRelay = (record.opt("active_rtmp") as? String)?.takeIf { it.isNotBlank() }
+    val relayPeer = (record.opt("active_rtmp_peer") as? Number)?.toLong()
+    val limit = record.optInt("caption_limit", 200).coerceAtLeast(0)
+    val periods: List<Int> = record.optJSONArray("periods")?.let { values ->
+        (0 until values.length()).map { values.optInt(it) }.filter { it > 0 }.distinct()
+    }.orEmpty().ifEmpty { listOf(86400) }
+
+    fun rows(key: String) = record.optJSONArray(key)?.let { rows ->
+        (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+    }.orEmpty()
+
+    val targets = rows("targets").map {
+        TGStoryTarget(it.optLong("peer"), it.optString("name"), it.optInt("count"))
+    }
+    fun accepts(count: Int) = allowed && count > 0 && (slots < 0 || count <= slots)
+}
+
+internal data class TGStoryMarker(
+    val type: String, val label: String, val data: JSONObject, val x: Float = 50f, val y: Float = 48f,
+    val width: Float = if (type == "reaction") 14f else 42f, val height: Float = 8f,
+    val rotation: Float = 0f,
+) {
+    fun json() = JSONObject(data.toString()).put("type", type).put("x", x.toDouble()).put("y", y.toDouble())
+        .put("w", width.toDouble()).put("h", height.toDouble()).put("rotation", rotation.toDouble())
+
+    fun moved(dx: Float, dy: Float) = copy(x = (x + dx).coerceIn(width / 2f, 100f - width / 2f),
+        y = (y + dy).coerceIn(height / 2f, 100f - height / 2f))
+}
+
+/** The review and the split uploader use the same immutable privacy snapshot. */
+internal data class TGStoryPlan(
+    val peer: Long = 0, val audience: String = "contacts", val include: Set<Long> = emptySet(),
+    val exclude: Set<Long> = emptySet(), val caption: String = "", val period: Int = 86400,
+    val pinned: Boolean = false, val screenshots: Boolean = true, val muted: Boolean = false,
+    val cover: Long = 0L, val albums: Set<Long> = emptySet(), val music: JSONObject? = null,
+    val areas: List<TGStoryMarker> = emptyList(), val entities: List<TGDraftFormat> = emptyList(),
+    val comments: Boolean = true, val stars: Int = 0,
+) {
+    val validAudience: Boolean get() = peer != 0L || audience != "selected" || include.isNotEmpty()
+    val audienceKey: String get() = if (peer == 0L) audience else "everyone"
+
+    fun target(id: Long) = if (id == peer) this else copy(peer = id, albums = emptySet(), areas = emptyList(),
+        period = 86400, entities = emptyList())
+
+    fun privacy() = JSONObject().put("peer", peer).put("pinned", pinned).put("noforwards", !screenshots).apply {
+        if (entities.isNotEmpty()) put("entities", JSONArray(entities.map { span ->
+            // Stories take native Telegram offsets in UTF-16, unlike the text composer's code-point API.
+            JSONObject().put("type", span.style).put("offset", span.start).put("length", span.end - span.start).apply {
+                if (span.style == "link") put("url", span.argument)
+            }
+        }))
+        if (peer == 0L) {
+            if (audience == "selected") put("include", JSONArray(include.toList()))
+            if (audience in listOf("everyone", "contacts")) put("exclude", JSONArray(exclude.toList()))
+        }
+    }
+
+    fun media(range: LongRange, video: Boolean) = privacy().put("period", period).apply {
+            if (albums.isNotEmpty()) put("albums", JSONArray(albums.toList()))
+            if (areas.isNotEmpty()) put("areas", JSONArray(areas.map { it.json() }))
+            if (music != null) put("music", music)
+            if (video) {
+                put("muted", muted)
+                if (cover in range && cover > 0) put("cover", (cover - range.first) / 1000.0)
+            }
+        }
+
+    fun stream(external: Boolean) = privacy().put("caption", caption).put("audience", audienceKey)
+        .put("rtmp", external).put("video", !external).put("messages_enabled", comments)
+        .put("stars", if (comments) stars else 0)
 }

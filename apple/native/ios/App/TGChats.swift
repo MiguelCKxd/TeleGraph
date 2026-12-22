@@ -264,6 +264,12 @@ public struct TGFolder: Identifiable, Hashable, Sendable {
     /// 4.2: the folder's icon (Telegram's emoticon) and whether it is a shared folder (a chat folder link).
     public var icon = ""
     public var shared = false
+    // Telegram counts All chats in the order, but it isn't an editable folder.
+    var allChatsIndex = 0
+    var excludeRead = false
+    var canShare = false
+    var mutedAll = false
+    var unreadCount: Int?
 
     /// 4.0.1: the tag colours (red, orange, violet, green, cyan, blue, pink), as Telegram draws folder tags.
     public static let tagColors: [UInt32] = [0xE15052, 0xE0802B, 0xA05FF3, 0x27A910, 0x27ACCE, 0x3391D4, 0xDD4371]
@@ -273,15 +279,34 @@ public struct TGFolder: Identifiable, Hashable, Sendable {
 
     static func list(_ value: JSONValue?) -> [TGFolder] {
         value?.array?.compactMap { item in
-            guard let id = item["id"]?.int else { return nil }
+            guard let id = item["id"]?.int, id > 0 else { return nil }
             return TGFolder(id: id, title: item["title"]?.string ?? "",
                             chats: Set(item["chats"]?.array?.compactMap(\.int) ?? []),
                             pins: item["pins"]?.array?.compactMap(\.int) ?? [],
                             emoji: TGDraftEmoji.placed(item["emojis"], in: item["title"]?.string ?? ""),
                             color: tagColor(id: id, raw: item["color"]?.int.map(Int.init)),
                             hidesTag: item["color"]?.int == -1, icon: item["icon"]?.string ?? "",
-                            shared: item["shared"]?.bool ?? false)
+                            shared: item["shared"]?.bool ?? false,
+                            allChatsIndex: Int(item["all_chats"]?.int ?? 0),
+                            excludeRead: item["exclude_read"]?.bool ?? false,
+                            canShare: item["can_share"]?.bool ?? false,
+                            mutedAll: item["muted_all"]?.bool ?? false,
+                            unreadCount: item["unread_count"]?.int.map(Int.init))
         } ?? []
+    }
+
+    /// Reconcile a local drag with an addition or deletion from any device. Only Premium
+    /// may move zero, even indirectly by dragging an ordinary tab across it.
+    static func tabIDs(_ folders: [TGFolder], draft: [Int64]? = nil, premium: Bool = false) -> [Int64] {
+        var server = folders.map(\.id)
+        server.insert(0, at: min(server.count, max(0, folders.first?.allChatsIndex ?? 0)))
+        guard let draft else { return server }
+        var remaining = Set(server)
+        var result = draft.filter { ($0 != 0 || premium) && remaining.remove($0) != nil }
+        for (index, id) in server.enumerated() where remaining.contains(id) {
+            result.insert(id, at: index)
+        }
+        return result
     }
 
     /// 4.2: only a colour chosen in Telegram is used; a folder without one (unset, as Telegram leaves it without
@@ -466,7 +491,7 @@ public final class TGChatList: ObservableObject {
     func hasUnmutedUnread(in folder: TGFolder) -> Bool { badge(in: folder).unmuted }
 
     private func refreshSignals() {
-        signals.update(unread: unreadChats, quiet: query.isEmpty && selection.isEmpty, selecting: !selection.isEmpty,
+        signals.update(unread: unreadChats, quiet: query.isEmpty && selection.isEmpty && !reorderingFolders, selecting: !selection.isEmpty,
                        account: account)
     }
 
@@ -475,6 +500,7 @@ public final class TGChatList: ObservableObject {
     @Published public private(set) var chats: [TGChat] = [] {
         didSet {
             rowsRevision &+= 1
+            checkUnreadFilter()
             if !chats.elementsEqual(oldValue, by: { $0.id == $1.id }) {
                 orderRevision &+= 1
                 pruneSelection()
@@ -497,6 +523,69 @@ public final class TGChatList: ObservableObject {
     /// swipe actions were open slid away under the finger.
     public private(set) var orderRevision = 0
     @Published public private(set) var folders: [TGFolder] = [] { didSet { rowsRevision &+= 1 } }
+    @Published var showingUnread = false { didSet { rowsRevision &+= 1 } }
+    @Published private var folderDraft: [Int64]? {
+        didSet { if (folderDraft == nil) != (oldValue == nil) { refreshSignals() } }
+    }
+    @Published private var orderRequest: UUID?
+    @Published var removingFolder = false
+    var reorderingFolders: Bool { folderDraft != nil }
+    var savingFolderOrder: Bool { orderRequest != nil || removingFolder }
+    var canMoveAllChats: Bool { store.accounts.contains { $0.key == account && $0.premium } }
+    var folderTabIDs: [Int64] { folderDraft ?? TGFolder.tabIDs(folders) }
+
+    func beginFolderOrder() {
+        guard !folders.isEmpty, !reorderingFolders else { return }
+        selection = []
+        folderDraft = TGFolder.tabIDs(folders)
+    }
+
+    func moveFolderTab(_ id: Int64, onto target: Int64) {
+        guard var order = folderDraft, !savingFolderOrder, id != target,
+              (id != 0 && target != 0) || canMoveAllChats,
+              let from = order.firstIndex(of: id), let to = order.firstIndex(of: target) else { return }
+        order.insert(order.remove(at: from), at: to)
+        folderDraft = TGFolder.tabIDs(folders, draft: order, premium: canMoveAllChats)
+    }
+
+    /// The drag only changes the strip. A failure leaves the draft visible for another attempt.
+    func saveFolderOrder() async {
+        guard let account, current(account), let folderDraft, !savingFolderOrder else { return }
+        let order = TGFolder.tabIDs(folders, draft: folderDraft, premium: canMoveAllChats)
+        guard order != TGFolder.tabIDs(folders) else { self.folderDraft = nil; return }
+        let request = UUID()
+        orderRequest = request
+        defer { if orderRequest == request { orderRequest = nil } }
+        do {
+            let reply = try await api.reorderFolders(order: .array(order.map { .number(Double($0)) }), account: .string(account))
+            guard current(account), orderRequest == request else { return }
+            guard reply.array != nil else { store.toast = store.t("Folder changed. Refresh and try again."); return }
+            adoptFolders(reply)
+            self.folderDraft = nil
+        } catch {
+            if current(account), orderRequest == request, let message = store.failureText(error) { store.toast = message }
+        }
+    }
+
+    /// Show unread follows the active tab while it adds something to that folder's own rules.
+    private func filtersUnread(in id: Int64?) -> Bool {
+        guard showingUnread else { return false }
+        let tab = folders.first { $0.id == id }
+        guard tab?.excludeRead != true else { return false }
+        return chats.contains { $0.hasUnread && (tab?.chats.contains($0.id) ?? true) }
+    }
+
+    private func checkUnreadFilter() {
+        if showingUnread && !filtersUnread(in: folder) { showingUnread = false }
+    }
+
+    func showUnread(in id: Int64) {
+        guard id == 0 || folders.contains(where: { $0.id == id }) else { return }
+        folder = id == 0 ? nil : id
+        showingUnread = true
+        checkUnreadFilter()
+    }
+
     /// The folder tab chosen (nil: all chats).
     /// 5.1: another folder starts with nothing selected (as in Telegram): a selection kept from the last one acted on
     /// chats no longer in sight.
@@ -504,6 +593,7 @@ public final class TGChatList: ObservableObject {
         didSet {
             rowsRevision &+= 1
             if folder != oldValue, !selection.isEmpty { selection = [] }
+            checkUnreadFilter()
         }
     }
     /// The peers where someone is typing. 5.0: published only when it starts or stops; each new event only
@@ -528,6 +618,7 @@ public final class TGChatList: ObservableObject {
     private var loading: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var foldersAt = Date.distantPast
+    private var folderVersion = 0
 
     init(store: TGStore) {
         self.store = store
@@ -586,6 +677,8 @@ public final class TGChatList: ObservableObject {
         loading?.cancel()
         loading = nil
         loadGeneration &+= 1
+        folderVersion &+= 1
+        foldersAt = .distantPast
         provisional = false
         searchTask?.cancel()
         selection = []
@@ -598,6 +691,10 @@ public final class TGChatList: ObservableObject {
         archiveRefresh?.cancel()
         archiveRefresh = nil
         folders = []
+        orderRequest = nil
+        removingFolder = false
+        folderDraft = nil
+        showingUnread = false
         folder = nil
         typing = []
         typingUntil = [:]
@@ -625,50 +722,69 @@ public final class TGChatList: ObservableObject {
     /// 5.1: how many live changes of the list have arrived, to tell a list fetched before them from one after.
     private var liveChanges = 0
 
+    private nonisolated static func readRows(_ data: JSONValue) async -> [TGChat] {
+        await Task.detached(priority: .userInitiated) { TGChat.list(data) }.value
+    }
+
     /// `generation`: the load `follow` started; nil for a refresh or a reload after an action.
     private func load(_ account: String, generation: Int? = nil) async {
-        func stale() -> Bool {
-            !current(account) || Task.isCancelled && generation != nil || generation.map { $0 != loadGeneration } ?? false
-        }
-        // 5.0: the folders the core already keeps come in the same update as the chats, so the folder bar is
-        // there with the first rows instead of appearing after them and pushing them down. Telegram's copy follows.
-        async let kept = try? api.folders(refresh: .bool(false), account: .string(account))
-        // 5.1: a list asked for before live news arrived is older than that news; laid over it, a chat that had
-        // just moved to the top jumped back down for a moment (or a new message vanished until the next event).
-        // Asked again when news came in meanwhile.
-        var rows: JSONValue?
-        for attempt in 0..<3 {
-            let mark = liveChanges
-            rows = try? await api.chats()
-            if stale() { return }
-            // With no list yet, the last answer is still better than none.
-            if liveChanges == mark || (attempt == 2 && !loaded) { break }
-            rows = nil
-        }
-        let known = await kept
-        if stale() { return }
-        if let rows, rows.array != nil {
-            let list = TGChat.list(rows).map(store.peerPalette.apply)
-            if list != chats { chats = list }
-            loaded = true
-        }
-        if folders.isEmpty, let known, known.array != nil { adoptFolders(TGFolder.list(known)) }
-        // 5.1: the archive's news, for a list that came after the core's last `archived_unread`.
-        if let summary = TGArchiveSummary(try? await api.archivedUnread()), !stale(), summary != archiveSummary {
+        let token = generation ?? loadGeneration
+        // Each child publishes its own result immediately. Waiting for the other
+        // requests here must not delay the folder bar, the rows or the archive.
+        async let rows: Void = loadRows(account, generation: token)
+        async let tabs: Void = loadFolders(account, generation: token)
+        let previous = archiveSummary
+        if let summary = TGArchiveSummary(try? await api.archivedUnread()), !Task.isCancelled,
+           current(account), token == loadGeneration, archiveSummary == previous, summary != archiveSummary {
             archiveSummary = summary
         }
+        _ = await (rows, tabs)
+    }
+
+    private func loadRows(_ account: String, generation: Int) async {
+        let mark = liveChanges
+        guard let value = try? await api.chats(), value.array != nil, !Task.isCancelled,
+              generation == loadGeneration, current(account), mark == liveChanges || !loaded else { return }
+        let rows = await Self.readRows(value)
+        // Asking for chats starts a Telegram refresh. Its full snapshot or a
+        // later live row wins over this reply without triggering another refresh.
+        guard !Task.isCancelled, generation == loadGeneration, current(account),
+              mark == liveChanges || !loaded else { return }
+        let list = rows.map(store.peerPalette.apply)
+        if list != chats { chats = list }
+        if !loaded { loaded = true }
+        restoreFolderIfKept()
+    }
+
+    private func loadFolders(_ account: String, generation: Int) async {
+        let version = folderVersion
+        if folders.isEmpty, let known = try? await api.folders(refresh: .bool(false), account: .string(account)),
+           !Task.isCancelled, generation == loadGeneration, current(account), version == folderVersion {
+            adoptFolders(known)
+        }
+        guard !Task.isCancelled, generation == loadGeneration, current(account), store.stage == .ready else { return }
         await refreshFolders(account, refresh: true)
     }
 
     private func refreshFolders(_ account: String, refresh: Bool) async {
         foldersAt = Date()
+        let version = folderVersion
         guard let value = try? await api.folders(refresh: .bool(refresh), account: .string(account)), current(account),
-              value.array != nil else { return }
+              !Task.isCancelled, version == folderVersion, value.array != nil else { return }
         adoptFolders(TGFolder.list(value))
     }
 
     private func adoptFolders(_ list: [TGFolder]) {
-        if list != folders { folders = list }
+        if list != folders {
+            folderVersion &+= 1
+            folders = list
+            if let folderDraft {
+                let updated = TGFolder.tabIDs(list, draft: folderDraft, premium: canMoveAllChats)
+                if list.isEmpty { self.folderDraft = nil }
+                else if updated != folderDraft { self.folderDraft = updated }
+            }
+            checkUnreadFilter()
+        }
         if let folder, !folders.contains(where: { $0.id == folder }) { self.folder = nil }
         restoreFolderIfKept()
     }
@@ -727,7 +843,7 @@ public final class TGChatList: ObservableObject {
 
     /// The list's events. True when the event was one of them.
     @discardableResult
-    func receive(_ event: TGEvent) -> Bool {
+    func receive(_ event: TGEvent) async -> Bool {
         guard ["chats", "chat", "chat_patch", "typing", "emoji_status", "folders", "archived_unread"].contains(event.type)
         else { return false }
         guard let account, event.account == nil || event.account == account else { return true }
@@ -741,7 +857,9 @@ public final class TGChatList: ObservableObject {
         case "chats":
             guard event.data.array != nil else { return true }
             // 5.1: the same list again (a reconnection, a burst of events) redraws nothing.
-            let list = TGChat.list(event.data).map(store.peerPalette.apply)
+            let rows = await Self.readRows(event.data)
+            guard !Task.isCancelled, current(account) else { return true }
+            let list = rows.map(store.peerPalette.apply)
             // The core's own order now (it has every move held so far).
             heldNews = []
             heldNew = [:]
@@ -750,6 +868,7 @@ public final class TGChatList: ObservableObject {
             restoreFolderIfKept()
             if archived != nil { refreshArchive() }
             if !folders.isEmpty, Date().timeIntervalSince(foldersAt) > 4 {
+                foldersAt = Date()
                 Task { await refreshFolders(account, refresh: false) }
             }
         case "emoji_status":
@@ -839,14 +958,43 @@ public final class TGChatList: ObservableObject {
         if let memo = rowsMemo[archive], memo.search == search, memo.revision == rowsRevision {
             return memo.rows
         }
-        let rows = computeRows(archive: archive, search: search)
+        let rows = computeRows(archive: archive, search: search, folder: folder)
         rowsMemo[archive] = (search, rowsRevision, rows)
         return rows
     }
 
-    private func computeRows(archive: Bool, search: String?) -> [TGChat] {
+    /// Adjacent pages use their own pins and filters without changing the open tab or its selection.
+    func previewRows(in folder: Int64?, limit: Int) -> [TGChat] {
+        guard limit > 0 else { return [] }
+        let unread = filtersUnread(in: folder)
+        let tab = folders.first { $0.id == folder }
+        let pins = localPins ? [] : tab?.pins ?? []
+        var missing = Set(pins)
+        var pinned = [Int64: TGChat]()
+        var rows = [TGChat]()
+        // A gesture needs one screen. Avoid copying and sorting every chat in
+        // the folder, even when some later rows are pinned ahead of the others.
+        for chat in chats {
+            if unread && !chat.hasUnread || tab?.chats.contains(chat.id) == false { continue }
+            var row = chat
+            if !localPins, let tab {
+                row.pinFolder = tab.id
+                row.pinned = missing.remove(row.id) != nil
+                if row.pinned { pinned[row.id] = row }
+                else if rows.count < limit { rows.append(row) }
+            } else {
+                rows.append(row)
+            }
+            if missing.isEmpty && pinned.count + rows.count >= limit { break }
+        }
+        if pinned.isEmpty { return rows }
+        return Array((pins.compactMap { pinned.removeValue(forKey: $0) } + rows).prefix(limit))
+    }
+
+    private func computeRows(archive: Bool, search: String?, folder id: Int64?) -> [TGChat] {
         var source = archive ? archived ?? [] : chats
-        if !archive, let folder = folders.first(where: { $0.id == self.folder }) {
+        if !archive, filtersUnread(in: id) { source = source.filter(\.hasUnread) }
+        if !archive, let folder = folders.first(where: { $0.id == id }) {
             source = source.filter { folder.chats.contains($0.id) }
             if !localPins {
                 let rank = Dictionary(folder.pins.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
@@ -878,7 +1026,11 @@ public final class TGChatList: ObservableObject {
 
     /// 4.0.1: the folders `peer` is in, as Telegram's folder tags show them: not the folder open, three at most.
     public func tags(_ peer: Int64) -> [TGFolder] {
-        Array(folders.lazy.filter { $0.id != self.folder && !$0.hidesTag && $0.chats.contains(peer) && !$0.tag.isEmpty }.prefix(3))
+        tags(peer, excluding: folder)
+    }
+
+    func tags(_ peer: Int64, excluding folder: Int64?) -> [TGFolder] {
+        Array(folders.lazy.filter { $0.id != folder && !$0.hidesTag && $0.chats.contains(peer) && !$0.tag.isEmpty }.prefix(3))
     }
 
     /// The translation key of a chat_activity.py code.

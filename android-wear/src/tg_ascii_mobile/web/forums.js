@@ -24,16 +24,20 @@ async function readForumPage(params) {
   } finally { pendingForumPages.delete(pending); }
 }
 
-async function openForumList(chat, navigate = true, query = '') {
+async function openForumList(chat, navigate = true, query = '', keepSection = false) {
   const account = state.account;
-  const request = state.openRequest = (state.openRequest || 0) + 1;
+  const request = startPaneRequest();
+  if (closingPane) await closingPane;
   if (state.open && !state.open.forumList && !(await saveDraft())) return;
+  if (request !== state.openRequest || state.account !== account || state.locked) return;
+  state.pendingPane = state.view;
   const data = await attempt(() => readForumPage({peer: chat.id, query, account, open_view: true, window_peer: WINDOW_CHAT}));
+  if (request === state.openRequest) state.pendingPane = null;
   if (!data || state.account !== account || state.openRequest !== request || state.locked) return;
   state.open = {peer: chat.id, chat, forumList: {...data, query}, messages: [], outbox: []};
   state.reply = state.editing = state.selection = null;
   state.attachments = [];
-  if (navigate && state.view !== 'chat') go('chat'); else {state.view = 'chat'; render();}
+  if (navigate && state.view !== 'chat') go('chat'); else {if (!keepSection) state.view = 'chat'; render();}
   if(!query && data.forum_as_messages && navigate) telegramTools('forum_timeline',chat.id);
   return state.open;
 }
@@ -114,12 +118,16 @@ function forumListView(open) {
   return [bar, h('div', {class: 'topic-toolbar'}, search, add), results];
 }
 
-async function openForumTopic(chat, topic, navigate = true) {
+async function openForumTopic(chat, topic, navigate = true, keepSection = false) {
   const account = state.account, revision = state.accountRevision;
-  const request = state.openRequest = (state.openRequest || 0) + 1;
+  const request = startPaneRequest();
+  if (closingPane) await closingPane;
   if (state.open && !state.open.forumList && !(await saveDraft())) return;
+  if (request !== state.openRequest || state.account !== account || state.locked) return;
+  state.pendingPane = state.view;
   const key = chat.id + '/' + topic.id, initialDraft = state.drafts[key];
   const data = await attempt(() => api('forum_open', {peer: chat.id, topic_id: topic.id, account, window_peer: WINDOW_CHAT}));
+  if (request === state.openRequest) state.pendingPane = null;
   if (!data || account !== state.account || revision !== state.accountRevision || request !== state.openRequest || state.locked) return;
   const previous = state.open;
   const open = {peer: chat.id, chat, topic: data.topic,
@@ -128,7 +136,7 @@ async function openForumTopic(chat, topic, navigate = true) {
     status: '', typing: '', translate: data.translate || null, translated: data.translated || {},
     translating: new Set(), originals: new Set()};
   if (navigate && previous && state.view === 'chat') history.pushState({view: 'chat', discussion: true}, '');
-  state.open = open; state.view = 'chat';
+  state.open = open; if (!keepSection) state.view = 'chat';
   state.reply = state.editing = state.selection = null;
   state.attachments = [];
   if (state.drafts[key] === initialDraft && !draftWrites.has(draftKey(key)) &&
@@ -168,6 +176,7 @@ async function refreshOpenForum(peer, topicId) {
     if (!notice) {notice = h('div', {class: 'readonly'}); pane.append(notice);}
     notice.textContent = info ? t('No puedes enviar mensajes a este tema') : t('This topic is no longer available.');
   }
+  syncAuthor(open.chat);
 }
 
 function forumTopicMenu(chat, topic) {

@@ -152,16 +152,16 @@ internal fun TGShareSheet(store: TGStore, chats: TGChatsState, request: TGShareR
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong)
                             }
                         }
-                        Text(heading, style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.strong), maxLines = tgReadableLines(),
+                        Text(heading, style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = tgReadableLines(),
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.tgHeading().weight(1f))
                         if (sharing.busy) {
                             CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(8.dp))
                         }
-                        TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                        TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                     }
                     Row(Modifier.fillMaxWidth().tgPanelEffects(theme, theme.modernFieldShape).clip(theme.modernFieldShape)
-                        .background(theme.background).padding(horizontal = 12.dp, vertical = 11.dp),
+                        .tgBackground(theme).padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Search, null, tint = theme.secondary, modifier = Modifier.size(20.dp))
                         // 5.1: the field keeps its own text (as TGInput); the sheet's comes back a frame later and could drop letters.
@@ -173,7 +173,7 @@ internal fun TGShareSheet(store: TGStore, chats: TGChatsState, request: TGShareR
                             modifier = focusSearch.weight(1f).semantics { contentDescription = prompt },
                             decorationBox = { inner ->
                                 Box {
-                                    if (query.text.isEmpty()) Text(prompt, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                                    if (query.text.isEmpty()) Text(prompt, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                                     inner()
                                 }
                             })
@@ -197,7 +197,7 @@ internal fun TGShareSheet(store: TGStore, chats: TGChatsState, request: TGShareR
                                 }
                                 if (sharing.moreTopics) item("more") {
                                     TextButton({ if (!sharing.busy) scope.launch { model.loadTopics() } }) {
-                                        Text(store.t("Cargar más"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                                        Text(store.t("Cargar más"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                                     }
                                 }
                             }
@@ -226,7 +226,7 @@ private fun TGShareNote(text: String, busy: Boolean = false, modern: Boolean = f
             else TGSpinner(theme.muted)
             Spacer(Modifier.size(10.dp))
         }
-        Text(text, style = if (modern) theme.style(TGTextStyle.BODY, color = theme.secondary) else theme.small(0.95f, theme.muted))
+        Text(text, style = if (modern) theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.95f, theme.muted))
     }
 }
 
@@ -248,7 +248,7 @@ private fun TGShareRow(store: TGStore, chat: TGChat, name: String, onClick: () -
         TGInlineLabel(store, buildAnnotatedString {
             if (theme.decorated && !theme.presentation.listAvatars) withStyle(SpanStyle(color = theme.muted)) { append("> ") }
             append(name)
-        }, chat.nameEmoji, chat.emojiStatus, style = theme.style(TGTextStyle.BODY, color = theme.control), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        }, chat.nameEmoji, chat.emojiStatus, style = theme.style(TGTextStyle.BODY, color = theme.control, brush = theme.controlBrush), maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))
         if (chat.forum) Text("#", style = theme.small(0.9f, theme.muted))
     }
@@ -261,7 +261,7 @@ private fun TGModernShareRow(text: String, onClick: () -> Unit, store: TGStore? 
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).tgSeparator(theme, "solid", color = theme.line)
         .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         lead()
-        TGInlineLabel(store, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus, style = theme.style(TGTextStyle.BODY, color = theme.title), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        TGInlineLabel(store, text, chat?.nameEmoji.orEmpty(), chat?.emojiStatus, style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush), maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))
     }
 }

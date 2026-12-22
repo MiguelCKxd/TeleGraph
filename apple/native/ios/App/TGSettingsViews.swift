@@ -19,6 +19,9 @@ extension TGTheme {
         case "muted": muted
         case "line": line
         case "chatSeparator": chatSeparatorColor
+        case "missedCall": .red
+        case "systemBadge": .red
+        case "systemBadgeText": .white
         default: text
         }
     }
@@ -111,11 +114,15 @@ final class TGColourPicker: NSObject, UIColorPickerViewControllerDelegate, UIAda
     }
 
     func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
-        guard Self.shown === self else { return }
+        guard Self.shown === self, let value = Self.hex(color) else { return }
+        updates.select(value, continuous: continuously)
+    }
+
+    static func hex(_ color: UIColor) -> String? {
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return }
+        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return nil }
         func part(_ value: CGFloat) -> Int { Int((min(1, max(0, value)) * 255).rounded()) }
-        updates.select(String(format: "#%02x%02x%02x", part(red), part(green), part(blue)), continuous: continuously)
+        return String(format: "#%02x%02x%02x", part(red), part(green), part(blue))
     }
 
     func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
@@ -129,6 +136,190 @@ final class TGColourPicker: NSObject, UIColorPickerViewControllerDelegate, UIAda
     private func finish() {
         updates.flush()
         if Self.shown === self { Self.shown = nil }
+    }
+}
+
+/// No save while dragging in the system picker. A user can preview the
+/// complete gradient, type a precise value, or cancel the whole edit.
+@available(iOS 17.0, *)
+struct TGColourEditor: View {
+    private let store: TGStore
+    private let title: String
+    private let persist: ([String], Bool) async -> Bool
+    @State private var animate: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: TGColourStops
+    @State private var hex: String
+    @State private var edit = UUID()
+    @State private var saving = false
+    @State private var failed = false
+    @FocusState private var typing: Bool
+
+    init(settings: TGSettings, row: TGSettingRow, fallback: Color) {
+        let color = TGColourPicker.hex(UIColor(fallback)) ?? "#000000"
+        self.init(store: settings.store, title: row.label, initial: settings.colourStops(row, fallback: color),
+                  animated: settings.colourMotion(row)) { colors, animated in
+            await settings.saveColours(row, colors, animated: animated)
+        }
+    }
+
+    init(store: TGStore, title: String, initial: TGColourStops, animated: Bool,
+         persist: @escaping ([String], Bool) async -> Bool) {
+        self.store = store
+        self.title = title
+        self.persist = persist
+        _draft = State(initialValue: initial)
+        _animate = State(initialValue: animated)
+        _hex = State(initialValue: initial.colors[initial.index])
+    }
+
+    private var valid: Bool { TGColourStops.valid(hex) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(store.t("Preview")) {
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(TGTheme.paint(draft.colors.map(Color.init(hex:)), animated: animate))
+                        .modifier(TGColorStopClock(enabled: animate && draft.colors.count > 1 && !store.theme.reduceMotion))
+                        .frame(height: 86)
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary))
+                        .accessibilityLabel(store.t("Colors"))
+                        .accessibilityValue(draft.colors.joined(separator: ", "))
+                        .accessibilityIdentifier("TG.colors.preview")
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+                Section(store.t("Colors")) {
+                    HStack(spacing: 6) {
+                        ForEach(draft.colors.indices, id: \.self) { position in
+                            swatch(position)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    HStack {
+                        Button { pick() } label: {
+                            Label(store.t("Color"), systemImage: "eyedropper")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("TG.colors.picker")
+                        TextField("#RRGGBB", text: $hex)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .font(.body.monospaced())
+                            .multilineTextAlignment(.trailing)
+                            .keyboardType(.asciiCapable)
+                            .foregroundStyle(valid ? Color.primary : .red)
+                            .focused($typing)
+                            .accessibilityLabel(store.t("Color"))
+                            .accessibilityIdentifier("TG.colors.hex")
+                            .onChange(of: hex) { _, value in
+                                let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let prefixed = value.hasPrefix("#") ? value : "#" + value
+                                if hex != prefixed { hex = prefixed }
+                                draft.set(prefixed, at: draft.index)
+                            }
+                    }
+                    Button {
+                        guard valid else { return }
+                        draft.add()
+                        select(draft.index)
+                        pick()
+                    } label: {
+                        Label(store.t("Add"), systemImage: "plus.circle")
+                    }
+                    .disabled(!valid || draft.colors.count >= 4)
+                    .accessibilityIdentifier("TG.colors.add")
+                    Button(role: .destructive) {
+                        draft.remove()
+                        select(draft.index)
+                    } label: {
+                        Label(store.t("Remove"), systemImage: "minus.circle")
+                    }
+                    .disabled(draft.colors.count == 1)
+                    .accessibilityIdentifier("TG.colors.remove")
+                    if draft.colors.count > 1 {
+                        Toggle(store.t("Animate gradient"), isOn: $animate)
+                            .accessibilityIdentifier("TG.colors.animate")
+                    }
+                }
+                Section {
+                    Button(store.t("Restablecer")) { save(draft.reset) }
+                        .accessibilityIdentifier("TG.colors.reset")
+                    if failed {
+                        Text(store.t("Error")).foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.t("Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() }
+                    else {
+                        Button(store.t("Save")) { save(draft.colors) }
+                            .disabled(!valid)
+                            .accessibilityIdentifier("TG.colors.save")
+                    }
+                }
+            }
+            .disabled(saving)
+        }
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func swatch(_ position: Int) -> some View {
+        let selected = position == draft.index
+        return Button {
+            select(position)
+        } label: {
+            Circle().fill(Color(hex: draft.colors[position]))
+                .overlay(Circle().stroke(.tertiary))
+                .padding(4)
+                .overlay { if selected { Circle().stroke(Color.accentColor, lineWidth: 2) } }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(store.t("Color") + " " + String(position + 1))
+        .accessibilityValue(draft.colors[position])
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("TG.colors.stop.\(position)")
+    }
+
+    private func select(_ position: Int) {
+        typing = false
+        edit = UUID()
+        draft.select(position)
+        hex = draft.colors[position]
+    }
+
+    private func pick() {
+        typing = false
+        let request = UUID()
+        edit = request
+        let position = draft.index
+        TGColourPicker.present(title: title, colour: Color(hex: draft.colors[position])) { color in
+            guard edit == request, !saving else { return false }
+            draft.set(color, at: position)
+            hex = color
+            return true
+        }
+    }
+
+    private func save(_ colors: [String]) {
+        guard !saving else { return }
+        typing = false
+        saving = true
+        failed = false
+        Task {
+            if await persist(colors, animate) { dismiss() }
+            else { failed = true }
+            saving = false
+        }
     }
 }
 
@@ -177,7 +368,7 @@ struct TGSettingsScreen: View {
         let sections = tgShown(settings, store)
         let cloud = tgCloudSettings(settings, store)
         ZStack {
-            theme.background.ignoresSafeArea()
+            theme.backdrop.ignoresSafeArea()
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
@@ -201,7 +392,7 @@ struct TGSettingsScreen: View {
                             if !cloud.isEmpty {
                                 VStack(spacing: 0) {
                                     ForEach(cloud) { item in
-                                        TGCloudLink(store: store, entry: item).foregroundStyle(theme.controlStrong)
+                                        TGCloudLink(store: store, entry: item).foregroundStyle(theme.controlStrongStyle)
                                     }
                                 }
                                 .padding(.horizontal, theme.emLength(0.7))
@@ -250,7 +441,7 @@ struct TGSettingsScreen: View {
         .tgField(focused: focused)
         .padding(.horizontal, theme.emLength(0.6))
         .padding(.vertical, theme.emLength(0.5))
-        .background(theme.bar)
+        .background(theme.barStyle)
         .tgSeparator(theme, style: "solid", color: theme.line)
     }
 
@@ -292,7 +483,8 @@ struct TGSettingsScreen: View {
     private func section(_ title: String, _ section: TGSettingSection) -> some View {
         VStack(alignment: .leading, spacing: theme.emLength(0.45)) {
             if !title.isEmpty {
-                Text(title).font(theme.ems(0.95, bold: true)).foregroundStyle(theme.strong).accessibilityAddTraits(.isHeader)
+                Text(title).font(theme.ems(0.95, bold: true)).foregroundStyle(theme.accentFill(theme.strong)).accessibilityAddTraits(.isHeader)
+                    .tgTextAlignment(theme, .sheet)
             }
             ForEach(section.rows) { row in
                 TGClassicSettingRow(store: store, settings: settings, row: row) { focused = false }
@@ -366,17 +558,17 @@ private struct TGClassicSettingRow: View {
             }
             ViewThatFits(in: .horizontal) {
                 HStack {
-                    Text(label).font(theme.ems(0.95)).foregroundStyle(theme.text)
+                    Text(label).font(theme.ems(0.95)).foregroundStyle(theme.textStyle)
                     Spacer(minLength: theme.emLength(0.4))
                     stepper
                 }
                 VStack(alignment: .leading) {
-                    Text(label).font(theme.ems(0.95)).foregroundStyle(theme.text)
+                    Text(label).font(theme.ems(0.95)).foregroundStyle(theme.textStyle)
                     stepper.minimumScaleFactor(0.65)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         case .colour(let key, let label, let value, let fallback):
-            // The swatch opens the system's picker; a colour chosen can go back to the theme's under it.
+            // The reset action is also available without opening the editor.
             VStack(alignment: .leading, spacing: theme.emLength(0.2)) {
                 line {
                     Button { tap() } label: {
@@ -439,7 +631,7 @@ private struct TGClassicSettingRow: View {
         let layout = (typeSize.isAccessibilitySize || theme.em >= 23) ? AnyLayout(VStackLayout(alignment: .leading)) :
             AnyLayout(HStackLayout(spacing: theme.emLength(0.4)))
         return layout {
-            Text(row.label).font(theme.ems(0.95)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
+            Text(row.label).font(theme.ems(0.95)).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             control()
         }
@@ -450,7 +642,7 @@ private struct TGClassicSettingRow: View {
     private func stacked<Control: View>(_ shown: String, @ViewBuilder _ control: () -> Control) -> some View {
         if row.label.count + shown.count > 36 {
             VStack(alignment: .leading, spacing: theme.emLength(0.2)) {
-                Text(row.label).font(theme.ems(0.95)).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+                Text(row.label).font(theme.ems(0.95)).foregroundStyle(theme.textStyle).fixedSize(horizontal: false, vertical: true)
                 control()
             }
         } else {
@@ -488,7 +680,7 @@ struct TGModernSettingsScreen: View {
             if !searching { tabs }
             if !settings.loaded && settings.loadFailed {
                 VStack(spacing: 12) {
-                    Text(store.t("Sin conexion")).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                    Text(store.t("Sin conexion")).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle)
                     Button(store.t("Retry")) { Task { await settings.load() } }
                         .font(theme.font(.body, bold: true)).tint(theme.controlStrong).frame(minHeight: 44)
                 }
@@ -497,7 +689,7 @@ struct TGModernSettingsScreen: View {
             } else if !settings.loaded || searching && sections.isEmpty && cloud.isEmpty {
                 HStack(spacing: 10) {
                     if !settings.loaded { ProgressView().tint(theme.secondary) }
-                    Text(store.t(settings.loaded ? "Sin resultados." : "Cargando...")).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                    Text(store.t(settings.loaded ? "Sin resultados." : "Cargando...")).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle)
                 }
                 .frame(maxWidth: .infinity, minHeight: 120)
                 Spacer(minLength: 0)
@@ -522,7 +714,8 @@ struct TGModernSettingsScreen: View {
                             }
                         } header: {
                             if !item.0.isEmpty {
-                                Text(item.0).font(theme.font(.footnote)).foregroundStyle(theme.secondary).textCase(nil).accessibilityAddTraits(.isHeader)
+                                Text(item.0).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle).textCase(nil).accessibilityAddTraits(.isHeader)
+                                    .tgTextAlignment(theme, .sheet)
                             }
                         }
                     }
@@ -534,7 +727,7 @@ struct TGModernSettingsScreen: View {
             }
         }
         // 5.1: the chosen background picture shows behind Moderno's settings as behind its other screens.
-        .background { ZStack { theme.background; TGBackdrop(store: store) }.ignoresSafeArea() }
+        .background { ZStack { theme.backdrop; TGBackdrop(store: store) }.ignoresSafeArea() }
         .navigationTitle(store.t("Ajustes"))
         .navigationBarTitleDisplayMode(.inline)
         .tgBarBackground(theme)
@@ -559,7 +752,7 @@ struct TGModernSettingsScreen: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(theme.font(.body))
-                .foregroundStyle(theme.text)
+                .foregroundStyle(theme.textStyle)
             if !settings.query.isEmpty {
                 Button { settings.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(theme.muted) }
                     .buttonStyle(.plain)
@@ -586,7 +779,7 @@ struct TGModernSettingsScreen: View {
                             settings.select(item)
                         } label: {
                             VStack(spacing: 5) {
-                                Text(store.t(item.label)).font(theme.font(.subheadline, bold: on)).foregroundStyle(on ? theme.title : theme.secondary)
+                                Text(store.t(item.label)).font(theme.font(.subheadline, bold: on)).foregroundStyle(on ? theme.titleStyle : theme.secondaryStyle)
                                     .tgReservingWidth(of: Text(store.t(item.label)).font(theme.font(.subheadline, bold: true)))
                                 ZStack {
                                     Capsule().fill(.clear).frame(height: 3)
@@ -663,22 +856,24 @@ private struct TGModernSettingRow: View {
                 Task { await settings.set(key, .bool(value)) }
             })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(label).font(theme.font(.body)).foregroundStyle(theme.text)
-                    if !note.isEmpty { Text(note).font(theme.font(.footnote)).foregroundStyle(theme.secondary) }
+                    Text(label).font(theme.font(.body)).foregroundStyle(theme.textStyle)
+                    if !note.isEmpty { Text(note).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle) }
                 }
             }
             .tint(theme.controlStrong)
         case .choice, .field:
             Button { tap() } label: {
-                let layout = (typeSize.isAccessibilitySize || theme.em >= 23) ? AnyLayout(VStackLayout(alignment: .leading)) :
-                    AnyLayout(HStackLayout(spacing: 12))
+                // “App default” and “System default” start identically in several languages.
+                // Keep both choices readable, including the selected translation language.
+                let fullChoice = row.key.hasPrefix("p:translation_") || TGGestureSetting.allCases.contains { row.key == "p:" + $0.rawValue }
+                let compact = !typeSize.isAccessibilitySize && theme.em < 23 && !(fullChoice && row.shown.count > 18)
+                let layout = compact ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(alignment: .leading))
                 layout {
-                    Text(row.label).font(theme.font(.body)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(row.label).font(theme.font(.body)).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, alignment: .leading)
                     // The value keeps to the right, by the chevron, as wide as it is; a long one is cut
                     // (18 letters) rather than squeezing the label.
-                    let compact = !typeSize.isAccessibilitySize && theme.em < 23
                     let value = compact && row.shown.count > 18 ? String(row.shown.prefix(17)) + "…" : row.shown
-                    Text(value).font(theme.font(.body)).foregroundStyle(theme.secondary).lineLimit(compact ? 1 : nil).layoutPriority(1)
+                    Text(value).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle).lineLimit(compact ? 1 : nil).layoutPriority(1)
                         .accessibilityLabel(row.shown)
                     if compact { chevron.accessibilityHidden(true) }
                 }
@@ -691,7 +886,7 @@ private struct TGModernSettingRow: View {
             HStack(spacing: 12) {
                 Button { tap() } label: {
                     HStack(spacing: 8) {
-                        Text(label).font(theme.font(.body)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(label).font(theme.font(.body)).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, alignment: .leading)
                         Circle().fill(theme.swatch(key, tgHex(value) ?? theme.named(fallback))).overlay(Circle().stroke(theme.line, lineWidth: 1))
                             .frame(width: 26, height: 26)
                     }
@@ -701,13 +896,13 @@ private struct TGModernSettingRow: View {
                 .accessibilityLabel(label)
                 if !value.isEmpty {
                     Button(store.t("Restablecer")) { touched(); Task { await settings.colour(row, "") } }
-                        .font(theme.font(.body)).foregroundStyle(theme.controlStrong).buttonStyle(.plain)
+                        .font(theme.font(.body)).foregroundStyle(theme.controlStrongStyle).buttonStyle(.plain)
                 }
             }
         case .button(_, let label, let value, let danger):
             Button { tap() } label: {
                 HStack {
-                    Text(label).font(theme.font(.body)).foregroundStyle(danger ? theme.danger : theme.controlStrong)
+                    Text(label).font(theme.font(.body)).foregroundStyle(danger ? AnyShapeStyle(theme.danger) : theme.controlStrongStyle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if !value.isEmpty { TGReactionEmoji(store: store, value: value, font: theme.font(.body), side: 24) }
                 }
@@ -718,23 +913,23 @@ private struct TGModernSettingRow: View {
             // On one line when both fit; otherwise the value goes under its label, neither cut.
             ViewThatFits(in: .horizontal) {
                 HStack {
-                    Text(label).font(theme.font(.body)).foregroundStyle(theme.text).fixedSize()
+                    Text(label).font(theme.font(.body)).foregroundStyle(theme.textStyle).fixedSize()
                     Spacer(minLength: 12)
-                    Text(value).font(theme.font(.body)).foregroundStyle(theme.secondary).fixedSize()
+                    Text(value).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle).fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(label).font(theme.font(.body)).foregroundStyle(theme.text)
-                    Text(value).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                    Text(label).font(theme.font(.body)).foregroundStyle(theme.textStyle)
+                    Text(value).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         case .note(_, let text):
-            Text(text).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+            Text(text).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
         case .link(_, let label, let value):
             Button { tap() } label: {
                 HStack(spacing: 12) {
-                    Text(label).font(theme.font(.body)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
-                    if !value.isEmpty { Text(value).font(theme.font(.body)).foregroundStyle(theme.controlStrong).layoutPriority(1) }
+                    Text(label).font(theme.font(.body)).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, alignment: .leading)
+                    if !value.isEmpty { Text(value).font(theme.font(.body)).foregroundStyle(theme.controlStrongStyle).layoutPriority(1) }
                     chevron
                 }
                 .contentShape(Rectangle())
@@ -743,10 +938,10 @@ private struct TGModernSettingRow: View {
         case .swatch(_, let label, let colors):
             Button { tap() } label: {
                 HStack(spacing: 8) {
-                    Text(label).font(theme.font(.body)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(label).font(theme.font(.body)).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, alignment: .leading)
                         .layoutPriority(1)
                     if colors.isEmpty {
-                        Text(store.t("Default")).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                        Text(store.t("Default")).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle)
                     } else {
                         TGSwatch(colors: colors, side: 26)
                     }
@@ -802,9 +997,9 @@ private struct TGModernNumberRow: View {
         if case .number(_, let label, let value, let min, let max, _) = row {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(label).font(theme.font(.body)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(label).font(theme.font(.body)).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, alignment: .leading)
                     Button { tap() } label: {
-                        Text(String(Int(moving.rounded()))).font(theme.font(.body)).foregroundStyle(theme.controlStrong)
+                        Text(String(Int(moving.rounded()))).font(theme.font(.body)).foregroundStyle(theme.controlStrongStyle)
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(theme.controlStrong.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
@@ -855,7 +1050,7 @@ private struct TGSettingsSheets: ViewModifier {
             .onReceive(store.wallpapers.$look.map(\.adaptiveIncoming).removeDuplicates()) { enabled in
                 settings.followIncomingPreference(enabled)
             }
-            // Phase 3p: a colour row opens the system's picker; each colour chosen there is saved.
+            // Single-colour effects use the system picker directly.
             .onChange(of: settings.colouring) { _, row in
                 guard let row, case .colour(_, let label, let value, let fallback) = row else { return }
                 settings.colouring = nil
@@ -918,6 +1113,10 @@ private struct TGSettingsSheetView: View {
                                  note: warning ? choices.title : "", modern: modern, items: choices.items,
                                  then: settings.then, cancel: settings.dismiss)
             }
+        case .colours(let row):
+            if case .colour(_, _, _, let fallback) = row {
+                TGColourEditor(settings: settings, row: row, fallback: store.theme.named(fallback))
+            }
         case .prompt(let prompt):
             TGSettingPromptForm(store: store, settings: settings, prompt: prompt, modern: modern)
         case .reaction(let standard, let custom, let current):
@@ -946,8 +1145,19 @@ private struct TGSettingsSheetView: View {
             TGProfileStyleScreen(store: store, modern: modern, field: field)
         case .folders:
             TGFoldersScreen(store: store, modern: modern)
+        case .homeIcons:
+            if settings.current() {
+                TGHomeIconScreen(accounts: store.accounts.compactMap { account in
+                    guard account.userID != nil else { return nil }
+                    return TGHomeAccount(key: account.key, label: account.title)
+                }, text: store.t)
+            }
         case .listHeader:
             TGListHeaderSheet(store: store, settings: settings, modern: modern)
+        case .actionsMenu(let surface):
+            TGActionOrderSheet(store: store, settings: settings, modern: modern, surface: surface)
+        case .splitSections:
+            TGSplitSectionsSheet(store: store, settings: settings, modern: modern)
         case .tabOrder:
             TGTabOrderSheet(store: store, settings: settings, modern: modern)
         case .newsSettings:
@@ -1004,7 +1214,7 @@ struct TGSettingChoices: View {
                                 HStack {
                                     Text(item.text).foregroundStyle(item.danger ? theme.danger : theme.text)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                    if item.chosen { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(theme.controlStrong) }
+                                    if item.chosen { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(theme.controlStrongStyle) }
                                 }
                                 .contentShape(Rectangle())
                             }
@@ -1014,7 +1224,7 @@ struct TGSettingChoices: View {
                         .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
                     } header: {
                         if !note.isEmpty {
-                            Text(note).font(theme.font(.footnote)).foregroundStyle(theme.secondary).textCase(nil).accessibilityAddTraits(.isHeader)
+                            Text(note).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle).textCase(nil).accessibilityAddTraits(.isHeader)
                         }
                     }
                 }
@@ -1026,7 +1236,7 @@ struct TGSettingChoices: View {
                 .modifier(TGSettingSearch(on: search, query: $query, prompt: store.t("Buscar")))
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(store.t("Cancelar"), action: cancel).foregroundStyle(theme.controlStrong)
+                        Button(store.t("Cancelar"), action: cancel).foregroundStyle(theme.controlStrongStyle)
                     }
                 }
             }
@@ -1102,7 +1312,7 @@ private struct TGSettingQuestionModifier: ViewModifier {
                 let (title, note) = Self.split(asked.text, store.t("Confirm"))
                 TGSheet(title: title) {
                     if let note {
-                        Text(note).font(theme.ems(0.9)).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+                        Text(note).font(theme.ems(0.9)).foregroundStyle(theme.textStyle).fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, theme.emLength(0.4)).padding(.bottom, theme.emLength(0.5))
                     }
                     TGSheetItem(store.t("Confirm"), danger: asked.danger) {
@@ -1185,7 +1395,7 @@ struct TGModernToolSheet<Content: View>: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(close, action: onClose).foregroundStyle(theme.controlStrong)
+                    Button(close, action: onClose).foregroundStyle(theme.controlStrongStyle)
                 }
                 if let action, let onAction {
                     ToolbarItem(placement: .confirmationAction) {
@@ -1272,11 +1482,11 @@ private struct TGSettingStatusSheet: View {
         } else {
             HStack(spacing: 8) {
                 if modern { ProgressView().tint(theme.secondary) } else { TGSpinner(color: theme.muted) }
-                Text(store.t("Cargando...")).font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.secondary)
+                Text(store.t("Cargando...")).font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.secondaryStyle)
             }
         }
         Text(store.t("Esta comprobación consulta el registro. No envía una notificación de prueba."))
-            .font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(theme.secondary)
+            .font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(theme.secondaryStyle)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -1334,7 +1544,7 @@ private struct TGSettingHistorySheet: View {
     @ViewBuilder private var content: some View {
         if history.rows.isEmpty {
             Text(store.t(downloads ? "No hay descargas." : "No hay notificaciones recientes."))
-                .font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.secondary)
+                .font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.secondaryStyle)
         } else {
             TGFlow(spacing: 8) {
                 action(store.t(history.selecting ? "Cancel" : "Select")) { settings.selecting(!history.selecting) }
@@ -1354,7 +1564,7 @@ private struct TGSettingHistorySheet: View {
 
     @ViewBuilder private func picture(_ row: TGHistoryRow) -> some View {
         let shape = RoundedRectangle(cornerRadius: modern ? 8 : 2, style: .continuous)
-        let symbol = Image(systemName: row.symbol ?? "doc").font(.system(size: 18)).foregroundStyle(theme.controlStrong)
+        let symbol = Image(systemName: row.symbol ?? "doc").font(.system(size: 18)).foregroundStyle(theme.controlStrongStyle)
             .frame(width: 44, height: 44).background(theme.text.opacity(0.08), in: shape)
         if let url = row.thumbnail {
             // 5.1: from the shared picture cache; `AsyncImage` blinked to the symbol each time the row came back.
@@ -1371,12 +1581,12 @@ private struct TGSettingHistorySheet: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 10) {
                 if history.selecting && row.key != nil {
-                    Text(chosen ? "[x] " : "[ ] ").font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.controlStrong)
+                    Text(chosen ? "[x] " : "[ ] ").font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.controlStrongStyle)
                 }
                 // 4.1: what the entry was, at a glance: the picture, or the kind of file or a bell.
                 if row.thumbnail != nil || row.symbol != nil { picture(row) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(row.title).font(modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true)).foregroundStyle(theme.text).lineLimit(2)
+                    Text(row.title).font(modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true)).foregroundStyle(theme.textStyle).lineLimit(2)
                     if !row.content.isEmpty {
                         Text(row.content).font(modern ? theme.font(.subheadline) : theme.ems(0.92)).foregroundStyle(theme.text.opacity(0.85))
                             .lineLimit(3)
@@ -1384,7 +1594,7 @@ private struct TGSettingHistorySheet: View {
                 }
             }
             if !row.line.isEmpty {
-                Text(row.line).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(theme.secondary)
+                Text(row.line).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(theme.secondaryStyle)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !history.selecting {
@@ -1464,10 +1674,10 @@ private struct TGSettingPeriodForm: View {
             TGSettingRadio(label: "", options: presets, chosen: $period, modern: modern)
             if period == "range" {
                 DatePicker(store.t("From"), selection: $from, displayedComponents: .date)
-                    .font(modern ? theme.font(.body) : theme.ems(0.95)).foregroundStyle(theme.text).tint(theme.controlStrong)
+                    .font(modern ? theme.font(.body) : theme.ems(0.95)).foregroundStyle(theme.textStyle).tint(theme.controlStrong)
                     .environment(\.locale, TGJoined.locale(store.language))
                 DatePicker(store.t("To"), selection: $to, displayedComponents: .date)
-                    .font(modern ? theme.font(.body) : theme.ems(0.95)).foregroundStyle(theme.text).tint(theme.controlStrong)
+                    .font(modern ? theme.font(.body) : theme.ems(0.95)).foregroundStyle(theme.textStyle).tint(theme.controlStrong)
                     .environment(\.locale, TGJoined.locale(store.language))
             }
         }
@@ -1494,9 +1704,9 @@ struct TGSettingRadio: View {
                         if index > 0 { Rectangle().fill(theme.line).frame(height: 0.5).padding(.leading, 14) }
                         Button { chosen = option.value } label: {
                             HStack {
-                                Text(option.label).font(theme.font(.body)).foregroundStyle(theme.text).frame(maxWidth: .infinity, alignment: .leading)
+                                Text(option.label).font(theme.font(.body)).foregroundStyle(theme.textStyle).frame(maxWidth: .infinity, alignment: .leading)
                                 if option.value == chosen {
-                                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(theme.controlStrong)
+                                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(theme.controlStrongStyle)
                                 }
                             }
                             .padding(.horizontal, 14).padding(.vertical, 12)
@@ -1645,7 +1855,7 @@ private struct TGNotifyFormView: View {
             TGSettingRadio(label: t("Mute until"), options: model.muteChoices(form.current), chosen: $mute, modern: modern)
             if mute == "date" {
                 DatePicker(t("Date"), selection: $date, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-                    .font(modern ? theme.font(.body) : theme.ems(0.95)).foregroundStyle(theme.text).tint(theme.controlStrong)
+                    .font(modern ? theme.font(.body) : theme.ems(0.95)).foregroundStyle(theme.textStyle).tint(theme.controlStrong)
                     .environment(\.locale, TGJoined.locale(store.language))
             }
             TGComposeToggle(label: t("Preview"), isOn: $previews, modern: modern)
@@ -1775,7 +1985,7 @@ private struct TGTabOrderSheet: View {
                     })) {
                         Label(store.t(tab.label), systemImage: tab.symbol)
                             .font(modern ? theme.font(.body) : theme.ems(1))
-                            .foregroundStyle(theme.text)
+                            .foregroundStyle(theme.textStyle)
                     }
                     .disabled(!hidden.contains(tab) && ((tab == .chats && hidden.contains(.settings))
                         || (tab == .settings && hidden.contains(.chats))))
@@ -1797,7 +2007,7 @@ private struct TGTabOrderSheet: View {
             }
             .environment(\.editMode, .constant(.active))
             .scrollContentBackground(.hidden)
-            .background(theme.background.ignoresSafeArea())
+            .background(theme.backdrop.ignoresSafeArea())
             .navigationTitle(store.t("Tab order"))
             .navigationBarTitleDisplayMode(.inline)
             .tgBarBackground(theme)
@@ -1819,5 +2029,95 @@ private struct TGTabOrderSheet: View {
         }
         .tint(theme.controlStrong)
         .interactiveDismissDisabled(saving)
+    }
+}
+
+/// One save for the entire choice, including tabs that are currently absent from the bar.
+/// Choosing all leaves the explicit selection intact until the sheet is dismissed.
+@available(iOS 17.0, *)
+private struct TGSplitSectionsSheet: View {
+    @ObservedObject var store: TGStore
+    let settings: TGSettings
+    let modern: Bool
+    @Environment(\.tgTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: TGSplitSections
+    @State private var saving = false
+    @State private var failed = false
+
+    init(store: TGStore, settings: TGSettings, modern: Bool) {
+        self.store = store
+        self.settings = settings
+        self.modern = modern
+        _draft = State(initialValue: TGSplitSections(settings.look["presentation"]?["split_sections"]?.string
+                                                      ?? store.theme.presentation.splitSections))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Picker(store.t("Double view by section"), selection: $draft.all) {
+                        Text(store.t("All sections")).tag(true)
+                        Text(store.t("Choose sections")).tag(false)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+                .listRowBackground(theme.panel)
+                if !draft.all {
+                    Section {
+                        ForEach(TGSplitSections.tabs, id: \.self) { tab in
+                            Toggle(isOn: Binding(get: { draft.includes(tab) }, set: { draft.set(tab, enabled: $0) })) {
+                                Label(store.t(tab.label), systemImage: tab.symbol)
+                            }
+                            .disabled(tab == .chats)
+                            .accessibilityIdentifier("TG.split." + tab.rawValue)
+                        }
+                    } header: {
+                        Text(store.t("Double view"))
+                    } footer: {
+                        Text(store.t("Chats always uses double view when it is on."))
+                    }
+                    .listRowBackground(theme.panel)
+                }
+                if failed { Text(store.t("Error")).foregroundStyle(theme.danger) }
+            }
+            .font(modern ? theme.font(.body) : theme.ems(1))
+            .scrollContentBackground(.hidden)
+            .background(theme.backdrop.ignoresSafeArea())
+            .navigationTitle(store.t("Double view by section"))
+            .navigationBarTitleDisplayMode(.inline)
+            .tgBarBackground(theme)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.t("Cancelar"), systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(store.t("Guardar"), systemImage: "checkmark") { save() }.labelStyle(.iconOnly)
+                }
+            }
+            .disabled(saving)
+        }
+        .tint(theme.controlStrong)
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func save() {
+        guard !saving, settings.current() else { return }
+        saving = true
+        failed = false
+        let value = draft.csv, revision = store.revision
+        Task {
+            defer { saving = false }
+            guard settings.current(), store.revision == revision else { return }
+            let saved = await settings.set("p:split_sections", .string(value))
+            guard settings.current(), store.revision == revision else { return }
+            if saved {
+                dismiss()
+            } else {
+                failed = true
+            }
+        }
     }
 }

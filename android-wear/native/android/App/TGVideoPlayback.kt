@@ -293,7 +293,7 @@ internal fun TGVideoBar(store: TGStore, chat: TGChat) {
                 store.t(if (playback.playing) "Pause" else "Play"), tint = theme.controlStrong)
         }
         Text(store.t(if (playback.failed) "Media unavailable." else "Video message"), Modifier.weight(1f),
-            style = theme.small(0.9f, theme.text, bold = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            style = theme.small(0.9f, theme.text, bold = true, brush = theme.textBrush), maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (chat.kind != "secret") {
             IconButton({ scope.launch { store.conversation.transcribe(current.message) } }) {
                 Icon(TGModernIcons.Waveform, store.t("Transcribe audio"), tint = theme.controlStrong)

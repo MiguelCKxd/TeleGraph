@@ -15,8 +15,12 @@ def present(core, backend, rows):
     """Apply store policy before caching, displaying or translating, including in channel previews."""
     if active():
         rows = visible_news(rows, ignored_reasons(getattr(backend, '_capability_config', None) or {}))
+    styles = getattr(core, 'peer_styles', None)
     for row in rows:
         row.pop('restrictions', None)
+        color = row.get('color')
+        if styles is not None and type(color) is int and color >= 0:
+            row.update(styles.entity(None, {'color': types.PeerColor(color=color)}))
         for key in ('text', 'channel', 'link_title', 'link_description', 'original'):
             if key in row:
                 row[key] = core.text(row[key])

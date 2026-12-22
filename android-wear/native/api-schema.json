@@ -56,7 +56,8 @@
   },
   {
    "emitted_in": [
-    "tg_ascii_mobile/core.py"
+    "tg_ascii_mobile/core.py",
+    "tg_ascii_mobile/folder_editor.py"
    ],
    "handled_by_web": true,
    "type": "chats"
@@ -201,6 +202,13 @@
    ],
    "handled_by_web": true,
    "type": "notice_revoked"
+  },
+  {
+   "emitted_in": [
+    "tg_ascii_mobile/core.py"
+   ],
+   "handled_by_web": true,
+   "type": "notification_route"
   },
   {
    "emitted_in": [
@@ -933,6 +941,61 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "call_history_delete",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "peer",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "ids",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "clear",
+     "required": false
+    },
+    {
+     "default": false,
+     "name": "everyone",
+     "required": false
+    }
+   ],
+   "summary": "One confirmed call group or a separate, explicit whole-history action.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "call_link",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "token",
+     "required": false
+    }
+   ],
+   "summary": "Keep the call handle private and bind revocation to the creating account.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
    "name": "call_pip",
    "parameters": [
     {
@@ -969,6 +1032,11 @@
     {
      "default": false,
      "name": "missed",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
      "required": false
     }
    ],
@@ -1130,6 +1198,11 @@
     {
      "default": false,
      "name": "window",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "account",
      "required": false
     }
    ],
@@ -2309,6 +2382,27 @@
   {
    "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
+   "name": "folder_bulk",
+   "parameters": [
+    {
+     "name": "folder",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "Apply one confirmed action to the visible membership, never to a different account or a new chat.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.folder_editor.FolderEditor",
    "name": "folder_details",
    "parameters": [
     {
@@ -3072,6 +3166,23 @@
     }
    ],
    "summary": "Title, description, photo (staged key; None removes), username, auto-delete, slow mode, default permissions, reactions or a new invite link.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "history_cached",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "peer",
+     "required": true
+    }
+   ],
+   "summary": "Recover an already loaded main chat page after a dropped event without opening or reading it.",
    "while_locked": false
   },
   {
@@ -4290,6 +4401,19 @@
   },
   {
    "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.core.Core",
+   "name": "open_home_icons",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    }
+   ],
+   "summary": "Open the local home icon editor from the unlocked primary window.",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
    "defined_in": "tg_ascii_mobile.gallery.ProfileGallery",
    "name": "open_profile_photo",
    "parameters": [
@@ -4759,6 +4883,11 @@
      "default": "contacts",
      "name": "audience",
      "required": false
+    },
+    {
+     "default": null,
+     "name": "options",
+     "required": false
     }
    ],
    "summary": "",
@@ -4924,7 +5053,7 @@
      "required": true
     }
    ],
-   "summary": "End a preview: mark the chat as read now.",
+   "summary": "End a preview only while its conversation is still open.",
    "while_locked": false
   },
   {
@@ -5051,7 +5180,7 @@
      "required": false
     }
    ],
-   "summary": "Put the folders in ``order`` (their ids) in Telegram; «All chats» keeps its place.",
+   "summary": "Zero explicitly positions All chats. Older clients omit it to preserve the server position.",
    "while_locked": false
   },
   {
@@ -7279,6 +7408,51 @@
     {
      "name": "id",
      "required": true
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_live",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "name": "action",
+     "required": true
+    },
+    {
+     "default": null,
+     "name": "options",
+     "required": false
+    },
+    {
+     "default": null,
+     "name": "token",
+     "required": false
+    }
+   ],
+   "summary": "",
+   "while_locked": false
+  },
+  {
+   "cancel_on_disconnect": false,
+   "defined_in": "tg_ascii_mobile.stories.MobileStories",
+   "name": "story_options",
+   "parameters": [
+    {
+     "name": "account",
+     "required": true
+    },
+    {
+     "default": 0,
+     "name": "peer",
+     "required": false
     }
    ],
    "summary": "",

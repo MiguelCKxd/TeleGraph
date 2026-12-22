@@ -212,7 +212,13 @@ internal fun TGRichText(theme: TGTheme, text: String, formats: List<TGFormat>, s
         while (true) { kotlinx.coroutines.delay(1000L); value = System.currentTimeMillis() }
     }.value else 0L
     CompositionLocalProvider(LocalViewConfiguration provides exact) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalAlignment = when (style.textAlign) {
+            androidx.compose.ui.text.style.TextAlign.Left -> androidx.compose.ui.AbsoluteAlignment.Left
+            androidx.compose.ui.text.style.TextAlign.Right -> androidx.compose.ui.AbsoluteAlignment.Right
+            androidx.compose.ui.text.style.TextAlign.Center -> Alignment.CenterHorizontally
+            else -> Alignment.Start
+        }) {
         blocks.forEachIndexed { index, block ->
             val words = remember(theme, text, block, ink, tint, revealed, context, custom, sourceMessage?.id, sourceMessage?.protected, clock) {
                 tgAnnotated(theme, text, block, ink, tint, revealed, { revealed = true }, context.follow, custom, clock,
@@ -345,7 +351,7 @@ internal fun TGFormatBar(store: TGStore, formatting: TGComposerFormatting, moder
                 else Box(Modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(10.dp)).background(theme.text.copy(alpha = 0.08f))
                     .clickable(role = Role.Button, onClickLabel = label, onClick = apply)
                     .semantics { contentDescription = label }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                    Text(face, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong).merge(tgSpan(listOf(style), theme.text)
+                    Text(face, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush).merge(tgSpan(listOf(style), theme.text)
                         .copy(background = Color.Unspecified)))
                 }
             }
@@ -493,7 +499,7 @@ internal fun TGChatSearchSheet(store: TGStore, sheet: SheetState, modern: Boolea
                         verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.DateRange, null, tint = theme.controlStrong, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(day?.let(dayLabel) ?: store.t("Date"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong))
+                        Text(day?.let(dayLabel) ?: store.t("Date"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                     if (day != null) IconButton({ day = null; search() }) {
                         Icon(Icons.Filled.Close, store.t("Cancelar"), tint = theme.muted)
@@ -508,7 +514,7 @@ internal fun TGChatSearchSheet(store: TGStore, sheet: SheetState, modern: Boolea
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(if (message.out) store.t("Tú") else message.sender, style = theme.style(TGTextStyle.SUBHEADLINE, bold = true,
                                     color = theme.peer(message.peerStyle).nameColor(theme.dark) ?: theme.strong), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text(stamp(message), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary))
+                                Text(stamp(message), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary, brush = theme.secondaryBrush))
                             }
                             TGInlineLabel(store, message.quote(), message.emoji, style = theme.style(TGTextStyle.BODY), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }

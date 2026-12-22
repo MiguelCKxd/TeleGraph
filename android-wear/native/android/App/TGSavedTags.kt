@@ -115,7 +115,7 @@ internal fun TGSavedTagFilter(
                 if (value.isNotEmpty()) TGReactionEmoji(store, value, theme.style(TGTextStyle.BODY), 22.dp, session.client)
                 val label = if (value.isEmpty()) store.t("All Messages") else tag?.title.orEmpty()
                 if (label.isNotBlank()) Text(label, style = theme.style(TGTextStyle.SUBHEADLINE, bold = active))
-                if (tag != null) Text(tag.count.toString(), style = theme.small(0.8f, theme.secondary))
+                if (tag != null) Text(tag.count.toString(), style = theme.small(0.8f, theme.secondary, brush = theme.secondaryBrush))
             }
         }
     }
@@ -189,7 +189,7 @@ internal fun TGSavedTagEditor(store: TGStore, me: Long, message: TGMessage, mode
                         .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(TGModernIcons.AddCircle, null, tint = theme.controlStrong)
                         Spacer(Modifier.width(14.dp))
-                        Text(store.t("Add tag"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                        Text(store.t("Add tag"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                 }
                 items(values, key = { it }) { value ->
@@ -203,7 +203,7 @@ internal fun TGSavedTagEditor(store: TGStore, me: Long, message: TGMessage, mode
                         Spacer(Modifier.width(14.dp))
                         Text(tag?.title.orEmpty(), Modifier.weight(1f), style = theme.style(TGTextStyle.BODY),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (tag != null) Text(tag.count.toString(), style = theme.small(0.85f, theme.secondary))
+                        if (tag != null) Text(tag.count.toString(), style = theme.small(0.85f, theme.secondary, brush = theme.secondaryBrush))
                         Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
                             if (active) Icon(Icons.Default.Check, null, tint = theme.controlStrong)
                         }

@@ -246,17 +246,38 @@ public final class TGStore: ObservableObject {
     /// 5.1: one catch-up at a time, cancelled when the store stops. They used to pile up (background, foreground,
     /// background…) and a store already stopped kept following chats and the open conversation.
     private var syncing: Task<Void, Never>?
+    private var eventLook: Task<Void, Never>?
+    private var lookPending = false
 
     private func resync(first: Bool = false) {
         syncing?.cancel()
-        syncing = Task { [weak self] in await self?.synchronize(first: first) }
+        syncing = Task { [weak self] in
+            guard let self else { return }
+            await synchronize(first: first)
+            if !first, !Task.isCancelled { TGNews.resume(self) }
+        }
+    }
+
+    // The stream also carries history and lock events. Do not stop consuming it
+    // to wait for an HTTP reply, or start a request for every settings update.
+    private func requestEventLook() {
+        lookPending = true
+        guard eventLook == nil else { return }
+        eventLook = Task { [weak self] in
+            guard let self else { return }
+            while lookPending, !Task.isCancelled {
+                lookPending = false
+                await loadLook()
+            }
+            if !Task.isCancelled { eventLook = nil }
+        }
     }
 
     private func listen() {
         events = Task { [weak self] in
             guard let stream = self?.client.events() else { return }
             for await event in stream {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 await self.receive(event)
             }
         }
@@ -277,6 +298,9 @@ public final class TGStore: ObservableObject {
         miniApp = nil
         syncing?.cancel()
         syncing = nil
+        eventLook?.cancel()
+        eventLook = nil
+        lookPending = false
         events?.cancel()
         events = nil
         TGTabModels.forget(self)
@@ -291,19 +315,22 @@ public final class TGStore: ObservableObject {
         for attempt in 0..<(first ? 50 : 3) {
             if Task.isCancelled { return }
             do {
+                let expected = revision
                 let snapshot = try await client.state(locale: .string(Locale.preferredLanguages.first ?? ""))
                 if Task.isCancelled { return }
+                guard revision == expected else { continue }
                 adopt(snapshot)
                 wallpapers.update(snapshot["appearance"])
                 windows.follow(snapshot["appearance"], reconnect: !first)
+                chats.follow()
+                conversation.follow()
+                if !first { conversation.recoverFirstPage() }
                 // 5.0: the texts and the look are asked for together (two answers of the local server in one wait).
                 async let look: Void = loadLook()
                 if strings.isEmpty || first { await loadStrings() }
                 await look
                 if Task.isCancelled { return }
                 started = true
-                chats.follow()
-                conversation.follow()
                 if !first { conversation.recoverDrafts() }
                 secrets.follow()
                 exports.follow()
@@ -316,7 +343,7 @@ public final class TGStore: ObservableObject {
                 if attempt > 0 { try? await Task.sleep(nanoseconds: 200_000_000) }
             }
         }
-        started = true
+        if !Task.isCancelled { started = true }
     }
 
     private func loadStrings() async {
@@ -330,7 +357,8 @@ public final class TGStore: ObservableObject {
     private func loadLook() async {
         lookRequest &+= 1
         let request = lookRequest
-        if let look = try? await client.nativeLook(), request == lookRequest {
+        let owner = account
+        if let look = try? await client.nativeLook(), request == lookRequest, account == owner, !Task.isCancelled {
             listOptions.update(look["presentation"])
             let fresh = TGTheme(look)
             // Assigned only when it changes: every view of the app reads the theme.
@@ -401,7 +429,7 @@ public final class TGStore: ObservableObject {
             wallpapers.update(event.data["appearance"])
             // 5.1: each account keeps its own look (bubbles, accent, text size): switching kept the previous one's
             // until something else reloaded it.
-            if account != before, account != nil { await loadLook() }
+            if account != before, account != nil { requestEventLook() }
             // 5.1: every unchanged assignment of a @Published redraws the ~180 views that watch the store.
             if failure != nil { failure = nil }
             chats.follow()
@@ -429,7 +457,7 @@ public final class TGStore: ObservableObject {
                 secrets.follow(); exports.follow(); wallpapers.follow(); notifications.follow(); calls.follow()
             } else {
                 chats.follow()
-                await synchronize()
+                resync()
             }
         case "accounts":
             let list = event.data.array?.map(TGAccount.init) ?? []
@@ -438,7 +466,7 @@ public final class TGStore: ObservableObject {
             if settings != event.data { settings = event.data }
             chats.follow()
             conversation.follow()
-            await loadLook()
+            requestEventLook()
         case "appearance":
             // Phase 3l: the account's chat backgrounds come with it.
             guard event.account == nil || event.account == account else { return }
@@ -446,7 +474,7 @@ public final class TGStore: ObservableObject {
                 wallpapers.update(event.data)
                 windows.adopt(event.data)
             }
-            await loadLook()
+            requestEventLook()
         case "news_settings":
             guard !locked, let account, event.account == account else { return }
             TGNews.feed(self).receiveSettings(event.data)
@@ -471,8 +499,7 @@ public final class TGStore: ObservableObject {
         case "notice_revoked":
             notices.revoked(event.data.array?.compactMap(\.string) ?? [])
         case "reconnected":
-            await synchronize()
-            TGNews.resume(self)
+            resync()
         case "downloads":
             downloads.update(event.data)
         case "companion_export_request":
@@ -498,7 +525,7 @@ public final class TGStore: ObservableObject {
             Task { await conversation.refreshTopic(in: peer, topic) }
         default:
             if calls.receive(event) { return }
-            if !conversation.receive(event) { chats.receive(event) }
+            if !conversation.receive(event) { await chats.receive(event) }
         }
     }
 
@@ -607,11 +634,19 @@ public final class TGStore: ObservableObject {
     /// 5.1.1 (2): the «Archivados» row over the chat list hidden (from its menu) or shown again (from the list's), as
     /// in Telegram; kept with the rest of «Lista de chats» (presentation «archive_row»).
     func showArchiveRow(_ shown: Bool) {
+        saveListFlag("archive_row", shown)
+    }
+
+    func swapPanels() {
+        saveListFlag("swap_panels", !theme.presentation.swapPanels)
+    }
+
+    private func saveListFlag(_ key: String, _ shown: Bool) {
         guard let owner = account, !locked else { return }
         let api = client.bound(to: owner)
         Task { [weak self] in
             do {
-                _ = try await api.appearance(values: ["presentation_changes": .object(["archive_row": .bool(shown)])],
+                _ = try await api.appearance(values: ["presentation_changes": .object([key: .bool(shown)])],
                                              account: .string(owner))
             } catch {
                 guard let self, self.account == owner else { return }
@@ -896,7 +931,71 @@ public final class TGStore: ObservableObject {
         "Send without sound", "Schedule message", "Scheduled messages", "No scheduled messages.", "Send now", "Send when online", "Vote",
         "Retract vote", "Close poll", "Attachment", "Read article",
         // Phase 3g: the message's menu and the outbox.
-        "Select text", "Translation", "Summarize with Telegram AI", "Transcribe audio", "Open", "Save", "Share",
+        "Automatic translation", "Translate entire chat", "Translate sent messages only", "Translate received messages only",
+        "Select text", "Translation", "Translation language", "Ask every time", "Automatic (app language)", "Always translate to…",
+        "Accessibility", "Gesture sensitivity", "Double tap interval", "Long press duration",
+        "Drag detection distance", "Swipe action distance", "Edge gesture area",
+        "App default", "System default", "Reset gestures",
+        "Applies to gestures handled by TeleGraph. System controls keep their own settings.",
+        // User-defined action menus.
+        "Action menus", "Tap to show or hide an action. Drag to reorder.", "Selected chats", "Selected messages",
+        "Chat header", "Chat list header", "Selected contacts",
+        "Featured actions", "Highlight action", "Remove highlight",
+        "Bubble tails",
+        "Double view by section", "All sections", "Choose sections", "Chats always uses double view when it is on.",
+        "Recent calls", "All calls", "Missed calls", "Call details", "Clear call history",
+        "Delete these call entries and their service messages?", "Delete the entire call history and its service messages?",
+        "Create call link", "Call link", "Anyone with this link can join the call.", "Open call", "Join with camera on",
+        "Revoke the link and end the call for everyone?", "Revoke call link", "Get QR code", "Missed call color", "Incoming", "Outgoing",
+        "Calls are unavailable on this device.",
+        "Expanded story alignment", "Left", "Centered", "Right",
+        "Text and element alignment", "Chat names", "Chat previews", "Message text", "Message field",
+        "Conversation title", "News text", "Menu items", "Panel titles",
+        "Swipe on the chat list", "Chat actions", "Switch folders", "Mixed",
+        "Read all", "Mute all", "Unmute all", "Show unread", "Reorder tabs",
+        "Mute all chats in this folder?", "Unmute all chats in this folder?", "Mark all chats in this folder as read?",
+        "Some chats could not be updated.", "Folder changed. Refresh and try again.",
+        "Chats tab counter", "Counter background", "Counter number",
+        "Counter shape", "Number only", "Pill",
+        "Rounded square", "Custom bar only",
+        "Animate gradient",
+        "Animate custom gradients",
+        "Reset the stream key? This disconnects external encoders.", "Start streaming now?", "Delete this comment?",
+        "Microphone is unavailable.", "Stream unavailable.", "No camera on this device.",
+        "Show stream key", "Hide stream key", "Discard collage?",
+        "Photo", "Video", "Live",
+        "Collage", "Dual camera", "Camera is unavailable.",
+        "Allow camera access in Settings.", "Microphone", "Allow microphone access in Settings.",
+        "Retake", "Post as", "Post to my profile",
+        "Allow screenshots", "Exclude people", "Allow comments",
+        "Stars per comment", "Start live stream", "Stream with another app",
+        "Live settings", "Stream key", "Reset stream key",
+        "End live stream", "End this live stream?", "Start live story as",
+        "Story duration", "Available stories", "Weekly limit",
+        "Monthly limit", "Story limits", "Photo library",
+        "Personal account", "Video cover", "Mute video",
+        "Add link", "Add reaction", "Add location",
+        "Story unavailable.", "Story limit reached.", "Check your story settings.",
+        "Delete comment", "Save draft", "Discard draft",
+        "My story", "Grid", "Use this video",
+        "Choose a photo or a video up to 60 seconds long.", "Allow access", "Start recording",
+        "Stop recording", "Add weather", "Temperature",
+        "Stream URL", "Reset the stream key?", "Anyone with the stream key can broadcast. Keep it private.",
+        "Save on this device", "Resume draft", "The previous draft will be replaced.",
+        "Active stories", "Allow replies", "Change layout",
+        "Move elements by dragging them on the preview.", "Video duration", "Split into {count} stories and publish?",
+        "Parts already published", "Part", "A live story is already active.",
+        "Story posting requires Telegram Premium.", "Try again later.", "Live stream unavailable.",
+        "A story can last up to 60 seconds.", "Your weekly story limit has been reached.", "Your monthly story limit has been reached.",
+        "Live stream", "Selected people", "Stream ended.",
+        "Active story limit", "Trim video", "Start time",
+        "End time", "Split into %d stories", "Published parts",
+        "There are not enough available stories for this video.", "Review the published parts before trying again.", "Temperature (°C)",
+        "Move on the preview", "Preview story", "Story elements",
+        "Story link", "Discard this story?", "Only photos and videos can be used in a story.",
+        "Who can see your story?", "Caption formatting", "Video processing failed.",
+        "Preparing video",
+        "Summarize with Telegram AI", "Transcribe audio", "Open", "Save", "Share",
         "Denunciar mensaje", "Denuncia enviada a Telegram.", "Comentario", "Reactions", "Editado el", "Read time",
         "No enviado", "Pendiente de envio", "Guardar", "Copy", "Sin resultados.", "Cargando...",
         "Transcription pending. Open this action again later.",
@@ -944,7 +1043,7 @@ public final class TGStore: ObservableObject {
         "Organizar este grupo por temas. Un grupo básico se convertirá en supergrupo.", "Owner", "Member",
         // Phase 3n: «Ajustes» and Telegram's notification settings.
         "This section opens in the Web design.",
-        "Apariencia", "Customization", "Notifications", "Cuenta", "Telegram Premium", "App logos", "Funciones complejas",
+        "Apariencia", "Customization", "Notifications", "Cuenta", "Telegram Premium", "App logos", "Custom app icon", "Funciones complejas",
         "App data", "Original media in the viewer",
         "Show photos at the highest quality available from Telegram, without recompression. Previews stay small. Uses more data and memory.",
         "Native Liquid Glass",
@@ -972,7 +1071,7 @@ public final class TGStore: ObservableObject {
         "La interfaz de todas las versiones de TeleGraph, dibujada como una página web.", "Default", "Sistema", "Idioma",
         "Nombre visible de la app", "Restablecer nombre", "Tema", "Oscuro", "Claro", "Tamaño de letra", "Text color",
         "Background color", "Accent color", "Color de burbujas recibidas", "Color de burbujas enviadas", "Typeface",
-        "Burbujas", "View", "Automatic", "Single view", "Double view", "Reset panel sizes",
+        "Burbujas", "View", "Automatic", "Single view", "Double view", "Reset panel sizes", "Swap panels",
         "Restablecer ajustes de apariencia", "Composición de la interfaz", "Texto y legibilidad",
         "Cero hereda el tamaño general. Los tamaños independientes no cambian la fuente elegida.",
         "Tamaño de mensajes (px)", "Tamaño de cabecera (px)", "Tamaño de nombres (px)", "Tamaño de previsualización (px)",
@@ -1179,6 +1278,7 @@ public final class TGStore: ObservableObject {
         "monthly users", "Open in Telegram", "Showing saved news", "Shuffle",
         "Repeat", "Packs", "View {count} packs",
         "Chat header gradient", "App name", "Account name", "Custom text", "Show my emoji status in the chat list header", "Stories in the chat list header",
+        "Open profile instead of chat when tapping a story author",
         "Top gradient", "Gray background for pinned chats", "Telegram blur", "Show peer colors",
         "Bottom bar style", "Search bubble", "Show tab labels", "Tab color",
         "Tab order", "Third-party verification", "Colored silhouettes",
@@ -1192,7 +1292,7 @@ public final class TGStore: ObservableObject {
         "Quote selection", "Quote", "Link preview", "Message effects", "Search with bot", "Caption above", "Caption below",
         "Saved GIFs", "Member tags", "Forum view", "Invite links", "Moderation", "Restrict saving content",
         "Edit story", "Close friends", "Auto-delete messages", "Pattern colors", "Dimming",
-        "Telegram tools", "Mentions", "Mark all mentions as read", "Media calendar", "Send as", "Story albums",
+        "Telegram tools", "Mentions", "Mark all mentions as read", "Media calendar", "Send as", "Send anonymously", "Use channel colors in News", "Story albums",
         "Public posts", "Telegram Business", "Quick replies", "Requests and recent actions", "Statistics", "Next mention",
         "Move to next corner",
         // 4.0.1: strings.NATIVE_LIST_KEYS.

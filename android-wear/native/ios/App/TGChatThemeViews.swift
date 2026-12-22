@@ -1,32 +1,101 @@
 // Telegram colour themes for native conversations. The app's own design, palette and effects stay intact.
 import SwiftUI
 
+/// Telegram's 33 pt cap has a 6 pt extension. Build the two immutable
+/// masks once. The curved lip and the smaller-radius lip both meet the
+/// same elliptical cutout. The body still uses this design's own radii.
+@available(iOS 17.0, *)
+private enum TGChatTail {
+    static let curved = mask(curved: true)
+    static let compact = mask(curved: false)
+
+    private static func mask(curved: Bool) -> Path {
+        let join = Path(CGRect(x: 16.5, y: 16, width: 16.5, height: 9))
+        let cutout = Path(ellipseIn: CGRect(x: 33, y: 14, width: 23, height: 21))
+        var lip = Path()
+        if curved {
+            lip.move(to: CGPoint(x: 24, y: 24.5))
+            lip.addQuadCurve(to: CGPoint(x: 37.5, y: 33), control: CGPoint(x: 24, y: 33))
+            lip.addQuadCurve(to: CGPoint(x: 51, y: 24.5), control: CGPoint(x: 51, y: 33))
+            lip.closeSubpath()
+        } else {
+            lip.addRect(CGRect(x: 22, y: 24.5, width: 29, height: 8.5))
+        }
+        return lip.union(join).subtracting(cutout).intersection(Path(CGRect(x: 0, y: 0, width: 39, height: 33)))
+    }
+}
+
+/// Keep the text, media and timestamps in their original boxes. Only the
+/// painting and hit region extend into the outer padding. One path serves
+/// the fill, outline and the hole in the chat's wallpaper blur.
+@available(iOS 17.0, *)
+struct TGChatBubbleOutline<Base: Shape>: Shape {
+    var base: Base
+    let out: Bool
+    let rtl: Bool
+    let tail: Bool
+    let radius: CGFloat
+    var edge: Edge.Set { out ? .trailing : .leading }
+    var extra: CGFloat { tail ? 6 : 0 }
+    var layoutDirectionBehavior: LayoutDirectionBehavior { tail ? .fixed : base.layoutDirectionBehavior }
+    var animatableData: Base.AnimatableData {
+        get { base.animatableData }
+        set { base.animatableData = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        guard tail, rect.width > extra, rect.height > 0 else { return base.path(in: rect) }
+        let right = out != rtl
+        let box = CGRect(x: rect.minX + (right ? 0 : extra), y: rect.minY, width: rect.width - extra, height: rect.height)
+        let scale = min(1, box.width / 33, box.height / 33)
+        let end = right ? box.maxX : box.minX
+        let xScale = right ? scale : -scale
+        let transform = CGAffineTransform(a: xScale, b: 0, c: 0, d: scale, tx: end - 33 * xScale, ty: box.maxY - 33 * scale)
+        let tip = radius >= 14 ? TGChatTail.curved : TGChatTail.compact
+        return base.path(in: box).union(tip.applying(transform))
+    }
+}
+
 @available(iOS 17.0, *)
 extension EnvironmentValues {
     @Entry var tgBubbleViewport: CGSize = .zero
 }
 
+/// Keep the bubble's static view type small without erasing child identities or
+/// introducing layout containers. A single nested tuple of all the possible
+/// attachments, reply, text and reactions can exhaust the iPhone's main stack
+/// as SwiftUI copies it through gesture and background modifiers on resume.
+@available(iOS 17.0, *)
+struct TGBubbleSection<Content: View>: View {
+    private let content: @MainActor () -> Content
+
+    init(@ViewBuilder content: @escaping @MainActor () -> Content) {
+        self.content = content
+    }
+
+    var body: some View { content() }
+}
+
 @available(iOS 17.0, *)
 extension View {
-    /// Only gradient bubbles track position, locally. Scrolling never changes the conversation's state.
-    @ViewBuilder func tgChatBubble<S: Shape>(_ theme: TGTheme, out: Bool, fill: Color, shape: S) -> some View {
-        if !out, theme.bubbles, fill != .clear {
-            background {
-                TGIncomingFill(theme: theme, fill: fill).clipShape(shape)
-                    .accessibilityHidden(true).allowsHitTesting(false)
+    /// Apply one modifier to the row. Only the paint branches, never the message subtree.
+    func tgChatBubble<S: Shape>(_ theme: TGTheme, out: Bool, fill: Color, shape: S) -> some View {
+        background {
+            Group {
+                if !out, theme.bubbles, fill != .clear {
+                    TGIncomingFill(theme: theme, fill: fill).clipShape(shape)
+                } else if out, theme.bubbles, fill != .clear, let paint = theme.outgoingPaint {
+                    shape.fill(paint.fill)
+                } else if out && theme.bubbles && theme.outgoingGradient.count > 1 {
+                    Color.clear
+                        .overlay { TGMessageGradient(colors: theme.outgoingGradient, animated: theme.animateGradient && !theme.reduceMotion) }
+                        .clipShape(shape)
+                } else {
+                    shape.fill(fill)
+                }
             }
-        } else if out, theme.bubbles, fill != .clear, let paint = theme.outgoingPaint {
-            background(paint.style, in: shape)
-        } else if out && theme.bubbles && theme.outgoingGradient.count > 1 {
-            background {
-                // The window-tall gradient overflows the bubble: the bubble's own box clips it, and it takes no touches.
-                Color.clear
-                    .overlay { TGMessageGradient(colors: theme.outgoingGradient, animated: theme.animateGradient && !theme.reduceMotion) }
-                    .clipShape(shape)
-                    .allowsHitTesting(false)
-            }
-        } else {
-            background(fill, in: shape)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
         }
     }
 }
@@ -123,7 +192,7 @@ struct TGChatThemeViews: View {
             base.dark = true
             base.bubbles = true
             let result = base.conversation(palette, source: source)
-            if let paint = result.incomingPaint { return AnyShapeStyle(paint.style) }
+            if let paint = result.incomingPaint { return paint.fill }
             return AnyShapeStyle(result.bubbleIn ?? fallback)
         }
         return AnyShapeStyle(fallback)
@@ -176,7 +245,7 @@ struct TGChatThemeViews: View {
     }
 
     private func section(_ title: String) -> some View {
-        Text(store.t(title)).font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.text)
+        Text(store.t(title)).font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.textStyle)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -216,7 +285,7 @@ struct TGChatThemeViews: View {
             if let problem { Text(problem).font(.footnote).foregroundStyle(theme.danger) }
             if chat.isAll {
                 if let choice {
-                    Text(choice.name).font(theme.font(.subheadline, bold: true)).lineLimit(2).foregroundStyle(theme.text)
+                    Text(choice.name).font(theme.font(.subheadline, bold: true)).lineLimit(2).foregroundStyle(theme.textStyle)
                 }
                 HStack {
                     Button { editing = TGThemeDraft(nil, dark: dark, copy: false) } label: {
@@ -233,7 +302,7 @@ struct TGChatThemeViews: View {
                     }
                 }.font(theme.font(.subheadline))
             } else {
-                Text(store.t("Visible to everyone in this chat.")).font(.footnote).foregroundStyle(theme.secondary)
+                Text(store.t("Visible to everyone in this chat.")).font(.footnote).foregroundStyle(theme.secondaryStyle)
             }
             HStack {
                 Button(store.t("Cancelar")) { wallpapers.sheet = nil }
@@ -255,7 +324,7 @@ struct TGChatThemeViews: View {
         .disabled(saving || downloading != nil)
         .navigationTitle(store.t("Telegram chat themes"))
         .navigationBarTitleDisplayMode(.inline)
-        .background(theme.background)
+        .background(theme.backgroundStyle)
     }
 
     var body: some View {
@@ -553,7 +622,10 @@ private struct TGCloudThemeEditor: View {
 
     private var sample: some View {
         let incoming = sampleTheme
-        let bubble = RoundedRectangle(cornerRadius: modern ? 15 : theme.bubbleRadius)
+        let radius: CGFloat = modern ? 15 : theme.bubbleRadius
+        let base = RoundedRectangle(cornerRadius: radius)
+        let received = TGChatBubbleOutline(base: base, out: false, rtl: store.rtl, tail: theme.presentation.bubbleTails, radius: radius)
+        let sent = TGChatBubbleOutline(base: base, out: true, rtl: store.rtl, tail: theme.presentation.bubbleTails, radius: radius)
         return ZStack {
             backdrop
             VStack(spacing: 7) {
@@ -564,20 +636,24 @@ private struct TGCloudThemeEditor: View {
                         Text(store.t("Preview"))
                     }.foregroundStyle(incoming.bubbleInk(out: false) ?? theme.text)
                         .padding(.horizontal, 13).padding(.vertical, 7)
-                        .background { sampleIncoming(incoming).clipShape(bubble).allowsHitTesting(false) }
+                        .padding(received.edge, received.extra)
+                        .background { sampleIncoming(incoming).clipShape(received).allowsHitTesting(false) }
+                        .padding(received.edge, -received.extra)
                     Spacer()
                 }
                 HStack {
                     Spacer()
                     HStack {
                         Text(store.t("Reply to your message"))
-                        Image(systemName: "checkmark").foregroundStyle(Color(hex: draft.outbox))
-                    }.foregroundStyle(TGTheme.gradientInk(draft.outgoing))
+                        Image(systemName: "checkmark").foregroundStyle(theme.messageMetadata(out: true) ?? Color(hex: draft.outbox))
+                    }.foregroundStyle(theme.presentation.outgoingText ?? TGTheme.gradientInk(draft.outgoing))
                         .padding(.horizontal, 13).padding(.vertical, 10)
+                        .padding(sent.edge, sent.extra)
                         .background {
                             TGMessageGradient(colors: draft.outgoing.map { Color(hex: $0) }, animated: draft.animated && !theme.reduceMotion,
-                                              screenWide: false).clipShape(bubble)
+                                              screenWide: false).clipShape(sent)
                         }
+                        .padding(sent.edge, -sent.extra)
                 }
             }.font(theme.font(.subheadline)).padding(14)
         }.frame(minHeight: 148).clipped()
@@ -699,7 +775,7 @@ private struct TGCloudThemeEditor: View {
 
     private var controls: some View {
         VStack(spacing: 12) {
-            TextField(store.t("Theme name"), text: $draft.name, prompt: Text(store.t("Theme name")).foregroundStyle(theme.secondary))
+            TextField(store.t("Theme name"), text: $draft.name, prompt: Text(store.t("Theme name")).foregroundStyle(theme.secondaryStyle))
                 .padding(11).background(theme.panel, in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityLabel(store.t("Theme name"))
             if tab == 0 { patternControls }
@@ -730,7 +806,7 @@ private struct TGCloudThemeEditor: View {
                 }.tabViewStyle(.page).indexViewStyle(.page(backgroundDisplayMode: .always)).frame(height: 68)
                 .onChange(of: page) { _, _ in index = 0 }
                 if page == 0 {
-                    Text(store.panelText("Additional colors on this device")).font(.footnote).foregroundStyle(theme.secondary)
+                    Text(store.panelText("Additional colors on this device")).font(.footnote).foregroundStyle(theme.secondaryStyle)
                 }
             }
             if tab != 0 || draft.photo.isEmpty {
@@ -781,8 +857,8 @@ private struct TGCloudThemeEditor: View {
             }.frame(minHeight: 50).padding(.horizontal, 20).background(theme.panel)
         }
         .disabled(saving)
-        .background(theme.background)
-        .foregroundStyle(theme.text)
+        .background(theme.backgroundStyle)
+        .foregroundStyle(theme.textStyle)
         .navigationBarBackButtonHidden()
         .navigationTitle(store.t(!draft.sourceID.isEmpty ? "Edit a copy" : (draft.id.isEmpty ? "New theme" : "Edit theme")))
         .navigationBarTitleDisplayMode(.inline)

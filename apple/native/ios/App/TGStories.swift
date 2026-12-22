@@ -19,6 +19,7 @@ let tgStoryAudiences = [("contacts", "Contacts only"), ("close", "Close friends"
 public struct TGStory: Identifiable, Hashable, Sendable {
     public let id: Int64
     let video: Bool
+    let live: Bool
     let caption: String
     let date: Double
     var reaction: String?
@@ -33,6 +34,7 @@ public struct TGStory: Identifiable, Hashable, Sendable {
         guard let id = value["id"]?.int else { return nil }
         self.id = id
         video = value["kind"]?.string == "video"
+        live = value["kind"]?.string == "live"
         caption = value["caption"]?.string ?? ""
         date = value["date"]?.double ?? 0
         reaction = value["reaction"]?.string
@@ -82,6 +84,7 @@ public struct TGStoryGroup: Identifiable, Hashable, Sendable {
     /// How many are new: never on your own.
     var unseen: Int { own ? 0 : stories.filter { $0.id > readMax }.count }
     var newest: Double { stories.map(\.date).max() ?? 0 }
+    var live: Bool { stories.contains(where: \.live) }
     /// The reaction you left on one of them, shown by the name.
     var reacted: String? { stories.first { $0.reaction != nil }?.reaction }
     /// The story the viewer starts at: the first one not seen yet, as Telegram does.
@@ -130,8 +133,6 @@ public enum TGStorySheet: Identifiable {
     /// «Report»: Telegram's reasons, then maybe a comment.
     case reportReasons(peer: Int64, id: Int64, title: String, reasons: [TGReportReason])
     case reportComment(peer: Int64, id: Int64, option: String, optional: Bool)
-    /// «Publish story»: the file staged in the core, its caption and audience.
-    case publish(key: String, name: String)
 
     public var id: String {
         switch self {
@@ -141,7 +142,6 @@ public enum TGStorySheet: Identifiable {
         case .seers: "seers"
         case .reportReasons(let peer, let id, _, _): "reasons\(peer)/\(id)"
         case .reportComment(let peer, let id, let option, _): "comment\(peer)/\(id)/" + option
-        case .publish(let key, _): "publish" + key
         }
     }
 }
@@ -164,9 +164,10 @@ final class TGStories: ObservableObject {
     /// 5.1: the viewer is asked to go with its own fade (it watches this). Closing on its own (the last story ended,
     /// a swipe past the last person, Share, Open chat, Hide stories, the last story deleted) used the system's slide down.
     @Published private(set) var closeRequest = 0
-    /// The system's picker for «Publish story», and the upload after it.
+    /// Both entry points use the same camera and story editor.
     @Published var picking = false
     @Published private(set) var uploading = false
+    @Published private(set) var joiningLive = false
     let store: TGStore
     let account: String?
     /// Each list asked for: an answer for an older one is dropped.
@@ -275,6 +276,32 @@ final class TGStories: ObservableObject {
             parts.insert(group.unseen == 1 ? t("1 new") : t("{count} new").replacingOccurrences(of: "{count}", with: String(group.unseen)), at: 0)
         }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Only the viewer's explicit Join button can start a receive-only call.
+    func watch(_ group: TGStoryGroup, _ story: TGStory) async {
+        guard let account, current(), viewing, !joiningLive, story.live,
+              currentGroup?.peer == group.peer, currentStory?.id == story.id else { return }
+        let calls = store.calls
+        guard calls.call == nil, calls.group == nil else {
+            store.toast = t("Another call is already active")
+            return
+        }
+        joiningLive = true
+        defer { joiningLive = false }
+        guard let result = await call({
+            try await api.bound(to: account).storyLive(account: .string(account), action: .string("watch"),
+                options: .object(["peer": Self.number(group.peer), "id": Self.number(story.id)]), token: nil)
+        }) else { return }
+        guard let snapshot = result["group"], let stream = TGCall.from(snapshot),
+              stream.viewOnly, !stream.video, !stream.screen,
+              calls.group == nil || calls.group?.token == stream.token else {
+            store.toast = t("Stream unavailable.")
+            return
+        }
+        if calls.group == nil { calls.receiveGroup(snapshot) }
+        calls.minimised = false
+        if currentGroup?.peer == group.peer, currentStory?.id == story.id { finish() }
     }
 
     /// «just now», «5 min ago», «3 h ago» (storyAgo).
@@ -550,53 +577,45 @@ final class TGStories: ObservableObject {
 
     // MARK: publishing
 
-    /// The photo or video the system's picker gave: staged in the core, then the caption and the audience.
-    func stage(_ file: URL) async {
-        guard current() else { return }
+    /// Staging begins only after the author confirms the edited preview and its audience.
+    func stage(_ file: URL) async -> String? {
+        guard let account, current(), !uploading, !Task.isCancelled else { return nil }
+        let revision = store.revision
         uploading = true
         defer { uploading = false }
-        let answer: JSONValue
         do {
-            answer = try await api.upload(file, name: file.lastPathComponent.isEmpty ? "story.jpg" : file.lastPathComponent)
+            let client = api.bound(to: account)
+            let answer = try await client.upload(file, name: file.lastPathComponent)
+            guard let key = answer["result"]?["key"]?.string else { throw CocoaError(.fileWriteUnknown) }
+            guard current(), store.revision == revision, !Task.isCancelled else {
+                _ = try? await client.discardFiles(keys: .array([.string(key)]))
+                return nil
+            }
+            return key
         } catch {
-            if let message = store.failureText(error) { store.toast = message }
-            return
+            if current(), let message = store.failureText(error) { store.toast = message }
+            return nil
         }
-        guard let key = answer["result"]?["key"]?.string else {
-            store.toast = t("Error")
-            return
-        }
-        guard current() else { return discard(key) }
-        staged = key
-        sheet = .publish(key: key, name: answer["result"]?["name"]?.string ?? file.lastPathComponent)
     }
 
-    /// The file behind the «Publish story» form, until Telegram takes it or the form closes.
-    private var staged: String?
-
-    /// The sheet closed. The form's own onDisappear is not used: SwiftUI sends it while the
-    /// photo picker is still leaving, and the file would go before it is published.
-    func sheetClosed() {
-        guard let key = staged else { return }
-        if case .publish(let open, _) = sheet, open == key { return }
-        staged = nil
-        discard(key)
-    }
-
-    /// «Publish story»: true once Telegram took it.
-    func publish(key: String, caption: String, audience: String) async -> Bool {
-        guard let account, await call({
-            try await api.publishStory(account: .string(account), key: .string(key), caption: .string(caption), audience: .string(audience))
-        }) != nil else { return false }
-        if staged == key { staged = nil }
-        store.toast = t("Story published.")
-        TGHaptics.success()
-        Task { await refresh() }
+    /// The caller advances its part counter only on a positive acknowledgement.
+    func publish(key: String, caption: String, audience: String, options: [String: JSONValue]) async -> Bool {
+        guard let account else { return false }
+        let client = api.bound(to: account)
+        guard current(), !Task.isCancelled, !uploading else {
+            _ = try? await client.discardFiles(keys: .array([.string(key)]))
+            return false
+        }
+        uploading = true
+        defer { uploading = false }
+        let result = await call {
+            try await client.publishStory(account: .string(account), key: .string(key), caption: .string(caption),
+                                          audience: .string(audience), options: .object(options))
+        }
+        guard result?.bool == true else {
+            _ = try? await client.discardFiles(keys: .array([.string(key)]))
+            return false
+        }
         return true
-    }
-
-    /// A staged file that will not be published.
-    func discard(_ key: String) {
-        Task { _ = try? await api.discardFiles(keys: .array([.string(key)])) }
     }
 }

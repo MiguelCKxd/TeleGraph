@@ -41,6 +41,7 @@ android {
             // TGClient.kt, generated/TGApi.kt, App/ and this folder's activity.
             kotlin.srcDirs = ['..']
             java.srcDir windowSources
+            res.srcDirs = ['../../../tools/android/home/res', 'res']
         }
     }
     buildFeatures {

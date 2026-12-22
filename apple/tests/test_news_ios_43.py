@@ -21,6 +21,9 @@ class NewsIOS(unittest.TestCase):
         self.assertIn('TGNewsSettingsScreen(store: store, news: TGNews.feed(store), modern: modern)',
                       (IOS / 'App/TGSettingsViews.swift').read_text())
         self.assertIn('if post.protected { message }', source)
+        self.assertIn('.task(id: store.revision)', source)
+        self.assertIn('guard theme.presentation.newsPeerColors else', source)
+        self.assertEqual(source.count('newsChannelStyle(news, post, theme)'), 2)
         self.assertIn('if !post.protected {', source)
         self.assertIn('.updating($pinching)', source)
         self.assertIn('.allowsHitTesting(!pinching)', source)
@@ -48,7 +51,15 @@ class NewsIOS(unittest.TestCase):
         self.assertEqual(row.count('Text(name)'), 1)
         self.assertEqual(row.count('TGNewsImage('), 1)
         self.assertIn('Text(compact ? snippet : text)', row)
-        self.assertIn('lineLimit(compact ? 3 : 10)', source)
+        self.assertIn('.lineLimit(compact ? 3 : nil)', row)
+        self.assertIn('if compact || complete || text.isEmpty', row)
+        excerpt = section(source, 'private struct TGNewsExcerpt:', 'private struct TGNewsExcerptLayout:')
+        self.assertIn('.lineLimit(10)', excerpt)
+        self.assertIn('.lineLimit(11)', excerpt)
+        self.assertIn('ViewThatFits(in: .vertical)', excerpt)
+        self.assertNotIn('if !compact, !post.original', row)
+        self.assertIn('if !post.original.isEmpty, post.original != post.text', row)
+        self.assertLess(row.index('Button(action: open) { Color.clear'), row.index('original.toggle()'))
 
     @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swift'), 'Requires Swift')
     def test_format_anchor_selects_and_retains_a_visible_post(self):
@@ -86,6 +97,7 @@ precondition(offset(10, row(130, 100), 410) == 0)
         client = (IOS / 'TGClient.swift').read_text()
         api = (IOS / 'Generated/TGAPI.swift').read_text()
         feed = (IOS / 'App/TGNews.swift').read_text()
+        styles = section((IOS / 'App/TGChats.swift').read_text(), 'public struct TGPeerStyle:', '/// Palettes received')
         calls = ''.join(section(api, '    func news' + method + '(', '\n    }') + '\n    }\n'
                         for method in ('Action', 'Hidden', 'Kept', 'Page', 'Preview', 'Settings', 'Update'))
         program = '''
@@ -100,6 +112,7 @@ enum TGStage { case loading, ready }
     var account: String? = "A"
     var stage = TGStage.ready
     var locked = false
+    var revision = 0
     var toast: String?
     func t(_ key: String) -> String { key }
     func failureText(_ error: Error, or fallback: String = "Error") -> String? { fallback }
@@ -110,6 +123,13 @@ enum TGStage { case loading, ready }
     var actions: [String] = []
     var changes: [JSONValue] = []
     var fail = false
+    var slowKept = false
+    var keptReads = 0
+    var suspendFirst = false
+    var firstParked = false
+    var returnFirst = false
+    var cancelNext = false
+    var moveToOther = false
     var onSettings: (() -> Void)?
     var duringSave: (() async -> Void)?
     let first: JSONValue = ["peer": -101, "id": 6, "unread": true, "text": "First"]
@@ -120,8 +140,15 @@ enum TGStage { case loading, ready }
     func call(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
         precondition(params["account"] == "A" && boundOwner == "A")
         switch method {
-        case "news_kept": return ["rows": [["peer": -999, "id": 2]]]
+        case "news_kept":
+            keptReads += 1
+            if slowKept { try await Task.sleep(for: .seconds(5)) }
+            return ["rows": [["peer": -999, "id": 2]]]
         case "news_settings":
+            if moveToOther {
+                while !firstParked { await Task.yield() }
+                return ["section": "for_you"]
+            }
             onSettings?()
             return ["section": "added", "expanded": true, "translate_to": "es", "skip_languages": ["en"],
                     "categories": [["id": 9, "title": "Travel"]], "selected": [9], "folder_ids": [2],
@@ -134,6 +161,12 @@ enum TGStage { case loading, ready }
             return change
         case "news_page":
             pages.append(params)
+            if cancelNext { cancelNext = false; throw CancellationError() }
+            if suspendFirst && pages.count == 1 {
+                firstParked = true
+                while !returnFirst { await Task.yield() }
+                return ["status": "ok", "rows": [first]]
+            }
             if params["query"] == "find" { return ["status": "ok", "rows": [third]] }
             return ["status": "ok", "rows": [first, second, first, third], "interests_at": 1,
                     "sponsored": [["id": "p"]], "ad_policy": ["first_after_posts": 1]]
@@ -151,11 +184,50 @@ enum TGStage { case loading, ready }
     }
 ''' + calls + '''
 }
-''' + section(feed, 'public struct TGNewsPost:', '    var viewable:') + section(
+''' + styles + section(feed, 'public struct TGNewsPost:', '    var viewable:') + section(
             feed, '    var photo:', '    func share(') + section(feed, '    func readAll()', '    func openLink(') + r'''
 }
 @main struct Check {
     @MainActor static func main() async {
+        UserDefaults.standard.set("added", forKey: "tg.newsSection")
+        let tinted = TGNewsPost(["peer": -101, "id": 9, "color": 3, "peer_style": ["color": 8, "dark": ["#fe3634"]]])!
+        precondition(tinted.color == 3 && tinted.peerStyle.color == 8 && tinted.peerStyle.dark == ["#fe3634"])
+        // A slow cache and a visit during warm-up must leave one page in flight
+        // with a spinner. A session transition can immediately replace that request.
+        let interrupted = TGStore()
+        let feed = TGNews.feed(interrupted)
+        interrupted.client.slowKept = true
+        interrupted.client.suspendFirst = true
+        let warm = Task { await TGNews.warm(interrupted) }
+        for _ in 0..<200 where !interrupted.client.firstParked || interrupted.client.keptReads == 0 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(interrupted.client.firstParked && interrupted.client.keptReads == 1 && feed.page.loading)
+        await feed.appear()
+        await feed.start()
+        precondition(interrupted.client.pages.count == 1)
+        interrupted.revision += 1
+        await feed.appear()
+        precondition(interrupted.client.pages.count == 2 && feed.page.items.count == 4)
+        interrupted.client.returnFirst = true
+        await warm.value
+        precondition(!feed.page.loading && feed.page.items.count == 4)
+        // The new section can load while the old one is still waiting for the server.
+        let switched = TGStore()
+        let start = TGNews.feed(switched)
+        switched.client.suspendFirst = true
+        switched.client.moveToOther = true
+        let visit = Task { await start.start() }
+        for _ in 0..<200 where switched.client.pages.count < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+        precondition(start.section == "for_you" && start.page.items.count == 4)
+        switched.client.returnFirst = true
+        await visit.value
+        precondition(switched.client.pages.count == 2 && start.page.items.count == 4)
+        // The transport can be cancelled independently from the Swift task.
+        switched.client.cancelNext = true
+        await start.refresh()
+        precondition(switched.client.pages.count == 4 && !start.page.loading && start.page.items.count == 4)
+        UserDefaults.standard.set("added", forKey: "tg.newsSection")
         let store = TGStore(), api = store.client
         let news = TGNews.feed(store)
         await news.start()
@@ -228,4 +300,4 @@ enum TGStage { case loading, ready }
             exe = Path(work) / 'news'
             subprocess.run(['swiftc', '-swift-version', '6', '-parse-as-library', '-', '-o', exe],
                            input=program, text=True, check=True)
-            subprocess.run([exe], check=True)
+            subprocess.run([exe], check=True, timeout=20)

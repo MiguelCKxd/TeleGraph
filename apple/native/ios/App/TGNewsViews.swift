@@ -66,9 +66,9 @@ private struct TGNewsFeed: View {
             if modern { modernBody } else { classicBody }
         }
         // 5.0: opened while the core still loads (the kept chat list is already on screen), it starts once ready.
-        .task(id: store.stage == .ready) {
+        .task(id: store.revision) {
             search = news.query
-            guard store.stage == .ready else { return }
+            guard store.stage == .ready, store.account != nil, !store.locked else { return }
             await news.start()
         }
         .task(id: search) {
@@ -154,7 +154,7 @@ private struct TGNewsFeed: View {
 
     private var modernBody: some View {
         feed
-            .background(theme.background.ignoresSafeArea())
+            .background(theme.backdrop.ignoresSafeArea())
             .navigationTitle(store.t("Noticias"))
             .navigationBarTitleDisplayMode(.inline)
             .tgBarBackground(theme)
@@ -171,7 +171,7 @@ private struct TGNewsFeed: View {
 
     private var classicBody: some View {
         ZStack {
-            theme.background.ignoresSafeArea()
+            theme.backdrop.ignoresSafeArea()
             TGBackdrop(store: store)
             VStack(spacing: 0) {
                 TGBar {
@@ -208,10 +208,10 @@ private struct TGNewsFeed: View {
         let centered = modern && !focused && search.isEmpty
         let prompt = centered ? Text("\(Image(systemName: "magnifyingglass"))  \(store.t("Buscar"))") : Text(store.t("Buscar"))
         return HStack(spacing: 7) {
-            if modern && !centered { Image(systemName: "magnifyingglass").foregroundStyle(theme.secondary) }
+            if modern && !centered { Image(systemName: "magnifyingglass").foregroundStyle(theme.secondaryStyle) }
             TextField(store.t("Buscar"), text: $search, prompt: prompt.foregroundStyle(theme.muted))
                 .font(modern ? theme.font(.body) : theme.ems(1))
-                .foregroundStyle(theme.text)
+                .foregroundStyle(theme.textStyle)
                 .multilineTextAlignment(centered ? .center : .leading)
                 .focused($focused)
                 .submitLabel(.search)
@@ -315,31 +315,49 @@ private struct TGNewsFeed: View {
                     .tint(.red)
                 }
                 .contextMenu {
-                    ControlGroup {
-                        Button(store.t("More like this"), systemImage: "hand.thumbsup") { news.report("more", post) }
-                        Button(store.t("Less like this"), systemImage: "hand.thumbsdown") { news.less(post) }
-                    }
-                    if !post.protected {
-                        Button(store.t("Share"), systemImage: "square.and.arrow.up") { news.share(post) }
-                    }
-                    if news.canShowOnTV(post) {
-                        Button(store.t("Mostrar en Apple TV"), systemImage: "appletv") { news.showOnTV(post) }
-                    }
-                    Button(store.t("Abrir publicación"), systemImage: "arrow.up.forward.app") { open(post) }
+                    postMenu(post)
                 } preview: {
                     TGNewsPeek(news: news, post: post, modern: modern)
                         .environment(\.tgTheme, theme)
                 }
+                .menuOrder(theme.presentation.menuCSV["menu_news"] == nil && theme.presentation.menuCSV["menu_top_news"] == nil ? .automatic : .fixed)
         }
     }
 
+    @ViewBuilder private func postMenu(_ post: TGNewsPost) -> some View {
+        var available: Set<String> {
+            var ids: Set<String> = ["more", "less", "open"]
+            if !post.protected { ids.insert("share") }
+            if news.canShowOnTV(post) { ids.insert("tv") }
+            return ids
+        }
+        let visible = theme.menuOrder(.news).visible.filter(available.contains)
+        let top = theme.featuredActions(.news).shown(in: visible)
+        if !top.isEmpty {
+            ControlGroup {
+                ForEach(top, id: \.self) { id in newsAction(id, post) }
+            }
+        }
+        ForEach(visible.filter { !top.contains($0) }, id: \.self) { id in newsAction(id, post) }
+    }
+
+    @ViewBuilder private func newsAction(_ id: String, _ post: TGNewsPost) -> some View {
+        switch id {
+        case "more": Button(store.t("More like this"), systemImage: "hand.thumbsup") { news.report("more", post) }
+        case "less": Button(store.t("Less like this"), systemImage: "hand.thumbsdown") { news.less(post) }
+        case "share": Button(store.t("Share"), systemImage: "square.and.arrow.up") { news.share(post) }
+        case "tv": Button(store.t("Mostrar en Apple TV"), systemImage: "appletv") { news.showOnTV(post) }
+        case "open": Button(store.t("Abrir publicación"), systemImage: "arrow.up.forward.app") { open(post) }
+        default: EmptyView()
+        }
+    }
 
     private func classicAd(_ ad: TGNewsAd) -> some View {
         VStack(alignment: .leading, spacing: theme.emLength(0.35)) {
             Text(store.t(ad.recommended ? "Recomendado" : "Patrocinado")).font(theme.ems(0.8)).foregroundStyle(theme.muted)
-            if !ad.title.isEmpty { Text(ad.title).font(theme.ems(1, bold: true)).foregroundStyle(theme.strong) }
+            if !ad.title.isEmpty { Text(ad.title).font(theme.ems(1, bold: true)).foregroundStyle(theme.accentFill(theme.strong)) }
             if !ad.text.isEmpty {
-                Text(ad.text).font(theme.ems(1)).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+                Text(ad.text).font(theme.ems(1)).foregroundStyle(theme.textStyle).fixedSize(horizontal: false, vertical: true)
             }
             if !ad.info.isEmpty {
                 let shown = details.contains(ad.id)
@@ -351,7 +369,7 @@ private struct TGNewsFeed: View {
                 .accessibilityAddTraits(shown ? .isSelected : [])
                 if shown {
                     ForEach(ad.info, id: \.self) { line in
-                        Text(line).font(theme.ems(0.9)).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+                        Text(line).font(theme.ems(0.9)).foregroundStyle(theme.textStyle).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -387,22 +405,22 @@ private struct TGNewsFeed: View {
     private func modernAd(_ ad: TGNewsAd) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(store.t(ad.recommended ? "Recomendado" : "Patrocinado")).font(theme.font(.caption, bold: true))
-                .foregroundStyle(theme.controlStrong)
-            if !ad.title.isEmpty { Text(ad.title).accessibilityAddTraits(.isHeader).font(theme.font(.headline)).foregroundStyle(theme.strong) }
+                .foregroundStyle(theme.controlStrongStyle)
+            if !ad.title.isEmpty { Text(ad.title).accessibilityAddTraits(.isHeader).font(theme.font(.headline)).foregroundStyle(theme.accentFill(theme.strong)) }
             if !ad.text.isEmpty {
-                Text(ad.text).font(theme.font(.body)).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+                Text(ad.text).font(theme.font(.body)).foregroundStyle(theme.textStyle).fixedSize(horizontal: false, vertical: true)
             }
             if !ad.info.isEmpty {
                 DisclosureGroup(isExpanded: Binding(get: { details.contains(ad.id) }, set: { _ in toggle(ad) })) {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(ad.info, id: \.self) { line in
-                            Text(line).font(theme.font(.footnote)).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(line).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 4)
                 } label: {
-                    Text(store.t("Información del patrocinador")).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                    Text(store.t("Información del patrocinador")).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
                 }
                 .tint(theme.secondary)
             }
@@ -421,13 +439,13 @@ private struct TGNewsFeed: View {
             if page.loading {
                 HStack(spacing: 10) {
                     ProgressView().tint(theme.secondary)
-                    Text(page.status).font(theme.font(.body)).foregroundStyle(theme.secondary)
+                    Text(page.status).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle)
                 }
             } else if !page.status.isEmpty {
-                Text(page.status).font(theme.font(.body)).foregroundStyle(theme.secondary).multilineTextAlignment(.center)
+                Text(page.status).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle).multilineTextAlignment(.center)
             }
             if let detail = page.detail, !detail.isEmpty {
-                Text(detail).font(theme.font(.footnote)).foregroundStyle(theme.secondary).multilineTextAlignment(.center)
+                Text(detail).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle).multilineTextAlignment(.center)
             }
             if let action = page.action {
                 Button(store.t(action)) { Task { await news.load(news.section) } }.buttonStyle(.bordered).tint(theme.controlStrong)
@@ -562,6 +580,18 @@ private struct TGNewsPostMarker: UIViewRepresentable {
 // MARK: Posts
 
 @available(iOS 17.0, *)
+@MainActor
+private func newsChannelStyle(_ news: TGNews, _ post: TGNewsPost, _ theme: TGTheme) -> AnyShapeStyle {
+    guard theme.presentation.newsPeerColors else { return theme.accentFill(theme.strong) }
+    let chat = news.chat(post)
+    let palette = news.store.peerPalette
+    let tint = palette.apply(chat.peerStyle).nameColor(dark: theme.dark)
+        ?? palette.apply(post.peerStyle).nameColor(dark: theme.dark)
+        ?? TGPeerStyle(color: chat.color ?? post.color ?? chat.paletteIndex).nameColor(dark: theme.dark)
+    return tint.map(AnyShapeStyle.init) ?? theme.accentFill(theme.strong)
+}
+
+@available(iOS 17.0, *)
 private struct TGNewsPostRow: View {
     let news: TGNews
     let post: TGNewsPost
@@ -591,32 +621,41 @@ private struct TGNewsPostRow: View {
     var body: some View {
         let layout = compact ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
         layout {
-            ZStack(alignment: .topLeading) {
-                Button(action: channel) { avatar }.accessibilityLabel(name)
-                VStack(alignment: .leading, spacing: compact ? 3 : 7) {
-                    heading.padding(.leading, compact ? 22 : column)
-                    if compact || !text.isEmpty {
-                        VStack(alignment: .leading, spacing: 7) {
-                            if post.protected { message }
-                            else { message.textSelection(.enabled) }
-                        }
-                        .padding(.leading, column)
-                    }
-                    if !compact, !post.original.isEmpty, post.original != post.text {
-                        Button(news.t(original ? "Show translation" : "Show original")) { original.toggle() }
-                            .font(caption).foregroundStyle(theme.controlStrong)
+            VStack(alignment: .leading, spacing: compact ? 3 : 7) {
+                ZStack(alignment: .topLeading) {
+                    Button(action: channel) { avatar }.accessibilityLabel(name)
+                    VStack(alignment: .leading, spacing: compact ? 3 : 7) {
+                        heading.padding(.leading, compact ? 22 : column)
+                        if compact || !text.isEmpty {
+                            VStack(alignment: .leading, spacing: 7) {
+                                if post.protected { message }
+                                else { message.textSelection(.enabled) }
+                            }
                             .padding(.leading, column)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .compositingGroup()
+                .allowsHitTesting(!compact)
+                .accessibilityHidden(compact)
+                .overlay {
+                    if compact {
+                        Button(action: open) { Color.clear.contentShape(Rectangle()) }
+                            .accessibilityLabel(Text([name, TGChatTime.short(post.date), snippet].joined(separator: ", ")))
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .compositingGroup()
-            .allowsHitTesting(!compact)
-            .accessibilityHidden(compact)
-            .overlay {
-                if compact {
-                    Button(action: open) { Color.clear.contentShape(Rectangle()) }
-                        .accessibilityLabel(Text([name, TGChatTime.short(post.date), snippet].joined(separator: ", ")))
+                // The compact Open button covers only the excerpt, never the translation switch.
+                if !post.original.isEmpty, post.original != post.text {
+                    Button { original.toggle() } label: {
+                        Text(news.t(original ? "Show translation" : "Show original"))
+                            .font(caption).foregroundStyle(theme.controlStrongStyle)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                            .frame(minHeight: 32, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .padding(.leading, column)
                 }
             }
             if thumbnail { picture.padding(.leading, column) }
@@ -647,7 +686,7 @@ private struct TGNewsPostRow: View {
         Button(action: channel) {
             HStack(spacing: compact ? 5 : 6) {
                 Text(name).font(modern ? theme.font(.subheadline, bold: true) : theme.ems(compact ? 0.9 : 1, bold: true))
-                    .foregroundStyle(theme.strong).lineLimit(compact ? 1 : 2).multilineTextAlignment(.leading)
+                    .foregroundStyle(newsChannelStyle(news, post, theme)).lineLimit(compact ? 1 : 2).multilineTextAlignment(.leading)
                 if post.unread { Circle().fill(theme.controlStrong).frame(width: 6, height: 6) }
                 if compact {
                     Text(TGChatTime.short(post.date))
@@ -669,7 +708,7 @@ private struct TGNewsPostRow: View {
         VStack(alignment: .leading, spacing: 7) {
             if !thumbnail, let key = post.mediaLabel, post.url == nil {
                 Label(news.t(key), systemImage: post.video ? "video" : post.photo ? "photo" : "doc")
-                    .font(caption).foregroundStyle(theme.secondary)
+                    .font(caption).foregroundStyle(theme.secondaryStyle)
             }
             if let url = post.url { link(url) }
             HStack(spacing: 12) {
@@ -681,18 +720,19 @@ private struct TGNewsPostRow: View {
                 }
             }
             .font(modern ? theme.font(.footnote) : theme.ems(0.9))
-            .foregroundStyle(theme.controlStrong)
+            .foregroundStyle(theme.controlStrongStyle)
             .frame(minHeight: 32)
             .accessibilityValue(news.date(post))
         }
     }
 
     @ViewBuilder private var message: some View {
-        if complete || (text.count <= 80 && !text.contains(where: \.isNewline)) {
-            Text(compact ? snippet : text).font(bodyFont).foregroundStyle(theme.text).lineLimit(compact ? 3 : nil)
+        if compact || complete || text.isEmpty {
+            Text(compact ? snippet : text).font(bodyFont).foregroundStyle(theme.textStyle).lineLimit(compact ? 3 : nil)
                 .fixedSize(horizontal: false, vertical: true)
+                .tgTextAlignment(theme, .news)
         } else {
-            TGNewsExcerpt(text: text, font: bodyFont, label: news.t("Show more"), compact: compact) { complete = true }
+            TGNewsExcerpt(text: text, font: bodyFont, label: news.t("Show more")) { complete = true }
         }
     }
 
@@ -706,13 +746,13 @@ private struct TGNewsPostRow: View {
     private func link(_ url: URL) -> some View {
         Button { news.openLink(url) } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(url.host ?? url.absoluteString).font(caption).foregroundStyle(theme.controlStrong).lineLimit(1)
+                Text(url.host ?? url.absoluteString).font(caption).foregroundStyle(theme.controlStrongStyle).lineLimit(1)
                 if !post.linkTitle.isEmpty {
-                    Text(post.linkTitle).font(bodyFont.bold()).foregroundStyle(theme.text).lineLimit(2)
+                    Text(post.linkTitle).font(bodyFont.bold()).foregroundStyle(theme.textStyle).lineLimit(2)
                 }
                 if !post.linkDescription.isEmpty {
                     Text(post.linkDescription).font(modern ? theme.font(.subheadline) : theme.ems(0.9))
-                        .foregroundStyle(theme.secondary).lineLimit(4)
+                        .foregroundStyle(theme.secondaryStyle).lineLimit(4)
                 }
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -724,7 +764,7 @@ private struct TGNewsPostRow: View {
     }
 }
 
-/// Measure the full text only for long posts so a short post never offers an empty expansion.
+/// A compact row opens the post directly. Only expanded posts need a truncation probe.
 /// 5.1: whether the text is cut was measured after the row was drawn, so «Show more» came a layout pass late and
 /// rows grew after appearing (when scrolling back too). The measurement is now part of the row's own layout
 /// (TGNewsExcerptLayout): the row has its final height in the first pass.
@@ -733,28 +773,30 @@ private struct TGNewsExcerpt: View {
     let text: String
     let font: Font
     let label: String
-    let compact: Bool
     let expand: () -> Void
     @Environment(\.tgTheme) private var theme
-    /// The button has room (the text is cut): only then can it be tapped or read out.
-    @State private var cut = false
     var body: some View {
-        TGNewsExcerptLayout(compact: compact, spacing: 7) {
-            Text(text).font(font).foregroundStyle(theme.text)
-                .lineLimit(compact ? 3 : 10)
+        TGNewsExcerptLayout(spacing: 7) {
+            Text(text).font(font).foregroundStyle(theme.textStyle)
+                .lineLimit(10)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(label, action: expand).font(font).foregroundStyle(theme.controlStrong)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .clipped()
-                .onGeometryChange(for: Bool.self) { $0.size.height > 1 } action: { cut = $0 }
-                .allowsHitTesting(cut)
-                .accessibilityHidden(!cut)
-            if !compact {
-                // 5.0.1: one line more than shown is enough to know whether it is cut; the whole post
-                // (up to 4096 characters) was laid out a second time for every expanded row.
-                Text(text).font(font).lineLimit(11).fixedSize(horizontal: false, vertical: true)
-                    .hidden().accessibilityHidden(true)
+                .tgTextAlignment(theme, .news)
+            // The zero-height slot must contain no button, including for VoiceOver.
+            // A plain SwiftUI button can overflow a zero-height proposal despite clipping.
+            ViewThatFits(in: .vertical) {
+                Button(action: expand) {
+                    Text(label).font(font).foregroundStyle(theme.controlStrongStyle)
+                        .multilineTextAlignment(.leading)
+                        .frame(minHeight: 32, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Color.clear.frame(height: 0).allowsHitTesting(false).accessibilityHidden(true)
             }
+            // 5.0.1: one line more than shown is enough to know whether it is cut; the whole post
+            // (up to 4096 characters) was laid out a second time for every expanded row.
+            Text(text).font(font).lineLimit(11).fixedSize(horizontal: false, vertical: true)
+                .hidden().accessibilityHidden(true)
         }
     }
 }
@@ -763,14 +805,13 @@ private struct TGNewsExcerpt: View {
 /// hidden probe: decided while laying out, so the row never changes height after it shows.
 @available(iOS 17.0, *)
 private struct TGNewsExcerptLayout: Layout {
-    let compact: Bool
     let spacing: CGFloat
 
     /// The text's size and, when it is cut, the button's height.
     private func measure(_ width: CGFloat?, _ subviews: Subviews) -> (text: CGSize, button: CGFloat?) {
         let proposal = ProposedViewSize(width: width, height: nil)
         let text = subviews[0].sizeThatFits(proposal)
-        guard !compact, subviews.count > 2, subviews[2].sizeThatFits(proposal).height > text.height + 1 else {
+        guard subviews.count > 2, subviews[2].sizeThatFits(proposal).height > text.height + 1 else {
             return (text, nil)
         }
         return (text, subviews[1].sizeThatFits(proposal).height)
@@ -790,7 +831,7 @@ private struct TGNewsExcerptLayout: Layout {
             subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + size.text.height + spacing),
                               proposal: ProposedViewSize(width: bounds.width, height: button))
         } else {
-            // No room: its frame is empty and clipped, so nothing of it shows.
+            // Select the empty alternative, without a hidden action.
             subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.maxY), proposal: ProposedViewSize(width: bounds.width, height: 0))
         }
         if subviews.count > 2 {
@@ -900,7 +941,7 @@ private struct TGNewsPeek: View {
             HStack(spacing: 8) {
                 TGChatAvatar(store: news.store, chat: news.chat(post), size: 33)
                 Text(post.channel).lineLimit(1).font(modern ? theme.font(.headline) : theme.ems(1, bold: true))
-                    .foregroundStyle(theme.strong)
+                    .foregroundStyle(newsChannelStyle(news, post, theme))
             }
             ForEach(rows, id: \.key) { row in
                 VStack(alignment: .leading, spacing: 6) {
@@ -910,7 +951,7 @@ private struct TGNewsPeek: View {
                     Text(row.text.isEmpty ? news.t(row.mediaLabel ?? "Channel") : row.text)
                         .lineLimit(row.key == post.key ? 6 : 2)
                         .font(modern ? theme.font(.subheadline) : theme.ems(0.9))
-                        .foregroundStyle(theme.text)
+                        .foregroundStyle(theme.textStyle)
                     Text(TGChatTime.clock(row.date)).font(.caption2).foregroundStyle(theme.muted)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -920,7 +961,7 @@ private struct TGNewsPeek: View {
         }
         .padding(12)
         .frame(width: 318)
-        .background(theme.background)
+        .background(theme.backgroundStyle)
         .task(id: post.key) { recent = await news.preview(post) }
     }
 }
@@ -936,9 +977,9 @@ private struct TGNewsUndo: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Label(news.t("Post hidden. Anything else?"), systemImage: "eye.slash")
-                    .foregroundStyle(theme.text)
+                    .foregroundStyle(theme.textStyle)
                 Spacer(minLength: 5)
-                Button(news.t("Undo")) { news.undo() }.foregroundStyle(theme.controlStrong)
+                Button(news.t("Undo")) { news.undo() }.foregroundStyle(theme.controlStrongStyle)
             }
             Button { news.commitHide(channel: true) } label: {
                 HStack {
@@ -952,7 +993,7 @@ private struct TGNewsUndo: View {
         }
         .buttonStyle(.borderless)
         .font(modern ? theme.font(.subheadline) : theme.ems(0.9))
-        .foregroundStyle(theme.controlStrong)
+        .foregroundStyle(theme.controlStrongStyle)
         .multilineTextAlignment(.leading)
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.panel, in: RoundedRectangle(cornerRadius: modern ? 18 : 0))
@@ -971,7 +1012,7 @@ private struct TGNewsInterests: View {
         VStack(spacing: 10) {
             Text(news.t("What interests you?"))
                 .font(modern ? theme.font(.headline) : theme.ems(1, bold: true))
-                .foregroundStyle(theme.text)
+                .foregroundStyle(theme.textStyle)
                 .accessibilityAddTraits(.isHeader)
             if news.options.interests.isEmpty {
                 if let problem = news.problem {
@@ -1060,7 +1101,7 @@ struct TGNewsSettingsScreen: View {
                     }
                     list
                 }
-                .background(theme.background.ignoresSafeArea())
+                .background(theme.backdrop.ignoresSafeArea())
             }
         }
         .task {
@@ -1107,7 +1148,7 @@ struct TGNewsSettingsScreen: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.immediately)
-        .background(theme.background.ignoresSafeArea())
+        .background(theme.backdrop.ignoresSafeArea())
         // 5.1: the whole list was disabled while saving: everything dimmed on each change and the search field lost
         // the keyboard. Only the controls that change something wait now (`busy`).
         .tint(theme.controlStrong)
@@ -1121,7 +1162,16 @@ struct TGNewsSettingsScreen: View {
             route(.interests, value: summary(preferences.interests, ids: preferences.selected))
             TGComposeToggle(label: store.t("Translate posts"), isOn: Binding(
                 get: { !preferences.language.isEmpty },
-                set: { update("translate_to", .string($0 ? store.conversation.interfaceLanguage : "")) }
+                set: { enabled in
+                    if !enabled { update("translate_to", .string("")) }
+                    else if let language = store.conversation.preferredTranslation {
+                        update("translate_to", .string(language))
+                    } else {
+                        // Only commit once a language is picked. Back keeps the feed off.
+                        search = ""
+                        page = .language
+                    }
+                }
             ), modern: modern)
             .disabled(busy)
             if !preferences.language.isEmpty {
@@ -1154,14 +1204,14 @@ struct TGNewsSettingsScreen: View {
             page = target
         } label: {
             HStack(spacing: 10) {
-                Text(store.t(target.rawValue)).font(labelFont).foregroundStyle(theme.text).layoutPriority(1)
+                Text(store.t(target.rawValue)).font(labelFont).foregroundStyle(theme.textStyle).layoutPriority(1)
                 Spacer(minLength: 0)
                 if !value.isEmpty {
                     Text(value).lineLimit(2).font(detailFont).foregroundStyle(theme.muted)
                         .multilineTextAlignment(.trailing)
                 }
                 if modern { Image(systemName: "chevron.forward").font(.caption).foregroundStyle(theme.muted) }
-                else { Text(">").font(labelFont).foregroundStyle(theme.strong) }
+                else { Text(">").font(labelFont).foregroundStyle(theme.accentFill(theme.strong)) }
             }
             .multilineTextAlignment(.leading)
             .frame(minHeight: 34)
@@ -1177,7 +1227,7 @@ struct TGNewsSettingsScreen: View {
     private func check(_ label: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
-                Text(label).font(labelFont).foregroundStyle(theme.text)
+                Text(label).font(labelFont).foregroundStyle(theme.textStyle)
                 Spacer()
                 if on {
                     if modern { Image(systemName: "checkmark") }
@@ -1196,7 +1246,7 @@ struct TGNewsSettingsScreen: View {
         HStack(spacing: 8) {
             TextField(store.t("Buscar"), text: $search)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .font(labelFont).foregroundStyle(theme.text)
+                .font(labelFont).foregroundStyle(theme.textStyle)
             // 5.1: a search of the hidden channels shows its progress here, over the rows it will replace.
             if page == .hidden, news.loadingHidden, !news.pagingHidden { ProgressView() }
         }
@@ -1234,7 +1284,7 @@ struct TGNewsSettingsScreen: View {
         ForEach(news.hidden) { item in
             HStack {
                 TGChatAvatar(store: store, chat: TGChat(id: item.id, name: item.title), size: 36)
-                Text(item.title).font(labelFont).foregroundStyle(theme.text)
+                Text(item.title).font(labelFont).foregroundStyle(theme.textStyle)
                 Spacer()
                 Button(store.t("Show channel")) { Task { await news.unhide(item) } }
                     .buttonStyle(.borderless).font(detailFont)
@@ -1247,7 +1297,7 @@ struct TGNewsSettingsScreen: View {
         } else if !news.nextHidden.isEmpty {
             Button(store.t("Cargar más")) { Task { await news.loadHidden(query: search, more: true) } }
         } else if news.hidden.isEmpty && news.problem == nil {
-            Text(store.t(search.isEmpty ? "No hidden channels" : "Sin resultados.")).foregroundStyle(theme.secondary)
+            Text(store.t(search.isEmpty ? "No hidden channels" : "Sin resultados.")).foregroundStyle(theme.secondaryStyle)
         }
     }
 }

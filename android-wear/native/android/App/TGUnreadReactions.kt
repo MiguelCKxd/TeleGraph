@@ -175,7 +175,7 @@ private fun TGUnreadButton(store: TGStore, chat: TGChat, conversation: TGConvers
             .combinedClickable(enabled = !busy, role = Role.Button, onClickLabel = next,
                 onLongClickLabel = all, onLongClick = { menu = true }, onClick = { perform("next") }),
             contentAlignment = Alignment.Center) {
-            if (mentions) Text("@", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.controlStrong))
+            if (mentions) Text("@", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
             else Icon(if (polls) TGModernIcons.Poll else Icons.Filled.FavoriteBorder, null, tint = theme.controlStrong)
         }
         Box(Modifier.offset(y = (-8).dp).background(Color(0xFF288AFA), CircleShape)

@@ -167,20 +167,22 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
             contacts.selection?.let { chosen ->
                 // `.selection-bar`: how many, «Select all», «Desmarcar todos», «Actions» and «x».
                 FlowRow(
-                    Modifier.fillMaxWidth().background(theme.bar).tgSeparator(theme, "solid", color = theme.line)
+                    Modifier.fillMaxWidth().tgPanel(theme).tgSeparator(theme, "solid", color = theme.line)
                         .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.4f)),
                     horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f)),
                 ) {
                     Text(store.t("Selected") + ": ${chosen.size}", style = theme.small(0.9f),
                         modifier = Modifier.align(Alignment.CenterVertically))
-                    TGButton(store.t("Select all"), { model.selectAll() })
+                    if (!theme.presentation.menu(TGActionMenu.ContactSelection).hidden("select_all")) {
+                        TGButton(store.t("Select all"), { model.selectAll() })
+                    }
                     TGButton(store.t("Desmarcar todos"), { model.clearSelection() })
                     TGButton(store.t("Actions"), { choosing = true }, primary = true)
                     TGSymbolButton("x", store.t("Cancelar"), { model.clearSelection() })
                 }
             }
             Box(
-                Modifier.fillMaxWidth().background(theme.bar).tgSeparator(theme, "solid", color = theme.line)
+                Modifier.fillMaxWidth().tgPanel(theme).tgSeparator(theme, "solid", color = theme.line)
                     .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f)),
             ) {
                 TGInput(contacts.query, { model.search(it) }, placeholder = store.t("Search contacts"), action = ImeAction.Search,
@@ -247,16 +249,15 @@ internal fun TGContactsScreen(store: TGStore, chats: TGChatsState, open: (TGRout
     }
     if (choosing) {
         val only = contacts.selection?.singleOrNull()?.let { id -> contacts.items?.firstOrNull { it.id == id } }
-        TGChoices(store.t("Selected") + ": ${contacts.selection?.size ?: 0}", { choosing = false }, listOfNotNull(
-            TGChoice(store.t("Select all")) { model.selectAll() },
-            TGChoice(store.t("Share contact")) {
+        TGChoices(store.t("Selected") + ": ${contacts.selection?.size ?: 0}", { choosing = false }, theme.presentation.menu(TGActionMenu.ContactSelection).arrange(listOfNotNull(
+            "select_all" to TGChoice(store.t("Select all")) { model.selectAll() },
+            "share" to TGChoice(store.t("Share contact")) {
                 store.sharing.show(TGShareRequest.Contacts(contacts.selection.orEmpty().sorted()))
                 model.clearSelection()
             },
-            TGChoice(store.t("Nuevo grupo con seleccionados")) { model.newGroup() },
-            only?.let { TGChoice(store.t("Contact card")) { open(TGRoute.Profile(chatOf(it))) } },
-            TGChoice(store.t("Cancelar")) {},
-        ))
+            "new_group" to TGChoice(store.t("Nuevo grupo con seleccionados")) { model.newGroup() },
+            only?.let { "profile" to TGChoice(store.t("Contact card")) { open(TGRoute.Profile(chatOf(it))) } },
+        )) + TGChoice(store.t("Cancelar")) {})
     }
     deleting?.let { contact ->
         TGChoices(store.t("Delete contact") + ": " + contact.name + "?", { deleting = null }, listOf(
@@ -294,7 +295,7 @@ private fun TGContactRow(store: TGStore, contact: TGContact, chat: TGChat, chose
             TGInlineLabel(store, contact.name, contact.nameEmoji, contact.emojiStatus, style = theme.style(TGTextStyle.BODY, color = theme.peer(store.peerPalette.apply(contact.peerStyle)).nameColor(theme.dark) ?: theme.title).copy(fontWeight = theme.titleWeight),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (contact.detail.isNotEmpty()) {
-                Text(contact.detail, style = theme.small(0.9f, theme.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(contact.detail, style = theme.small(0.9f, theme.secondary, brush = theme.secondaryBrush), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -330,14 +331,14 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
     val chatOf: (TGContact) -> TGChat = { chats.chat(it.id) ?: it.chat }
 
     TGModernMaterial {
-        Box(Modifier.fillMaxSize().background(theme.background)) {
+        Box(Modifier.fillMaxSize().tgBackground(theme)) {
             Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     // 4.0.1: a bottom tab's base has no way back.
                     if (!LocalTGTabRoot.current) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
                     else androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 12.dp))
-                    Text(store.t("Contactos"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title),
+                    Text(store.t("Contactos"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
                         maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis, modifier = Modifier.tgHeading().weight(1f))
                     Box {
                         IconButton({ adding = true }) { Icon(Icons.Filled.Add, store.t("Actions"), tint = theme.controlStrong) }
@@ -402,7 +403,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                                     Spacer(Modifier.size(10.dp))
                                 }
                                 Text(contacts.failed ?: store.t(if (contacts.items == null) "Cargando..." else "Sin resultados."),
-                                    style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                                    style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                             }
                         }
                         items(rows, key = { it.id }) { contact ->
@@ -438,7 +439,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                                         TGInlineLabel(store, contact.name, contact.nameEmoji, contact.emojiStatus, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.peer(store.peerPalette.apply(contact.peerStyle)).nameColor(theme.dark) ?: theme.title),
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (contact.detail.isNotEmpty()) {
-                                            Text(contact.detail, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary),
+                                            Text(contact.detail, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush),
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
@@ -473,6 +474,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                 enter = slideInVertically(theme.spring()) { it } + fadeIn(theme.spring()),
                 exit = slideOutVertically(theme.spring()) { it } + fadeOut(theme.spring())) {
                 val chosen = contacts.selection.orEmpty()
+                val order = theme.presentation.menu(TGActionMenu.ContactSelection)
                 Column(
                     Modifier.fillMaxWidth().onSizeChanged { chooserHeight = it.height }.tgPanelEffects(theme, theme.modernSheetShape).clip(theme.modernSheetShape)
                         .background(theme.fill(theme.panel)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -481,21 +483,33 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(store.t("Selected") + ": ${chosen.size}", style = theme.style(TGTextStyle.SUBHEADLINE, bold = true),
                             modifier = Modifier.weight(1f))
-                        TextButton({ model.selectAll() }) {
-                            Text(store.t("Select all"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong))
+                        if (!order.customized) TextButton({ model.selectAll() }) {
+                            Text(store.t("Select all"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong, brush = theme.controlStrongBrush))
                         }
                         TextButton({ model.clearSelection() }) {
-                            Text(store.t("Cancelar"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong))
+                            Text(store.t("Cancelar"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong, brush = theme.controlStrongBrush))
                         }
                     }
-                    TGModernPrimaryButton({ model.newGroup() }, Modifier.fillMaxWidth(), enabled = chosen.isNotEmpty()) {
-                        Text(store.t("Nuevo grupo con seleccionados"), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
+                    val buttons = buildList {
+                        if (order.customized) add("select_all" to "Select all")
+                        add("new_group" to "Nuevo grupo con seleccionados")
+                        add("share" to "Share contact")
                     }
-                    TextButton({
-                        store.sharing.show(TGShareRequest.Contacts(chosen.sorted()))
-                        model.clearSelection()
-                    }, Modifier.align(Alignment.CenterHorizontally), enabled = chosen.isNotEmpty()) {
-                        Text(store.t("Share contact"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong))
+                    order.arrange(buttons).forEach { label ->
+                        when (label) {
+                            "Nuevo grupo con seleccionados" -> TGModernPrimaryButton({ model.newGroup() }, Modifier.fillMaxWidth(), enabled = chosen.isNotEmpty()) {
+                                Text(store.t(label), style = theme.style(TGTextStyle.HEADLINE, color = theme.accentInk))
+                            }
+                            "Select all" -> TextButton({ model.selectAll() }, Modifier.align(Alignment.CenterHorizontally)) {
+                                Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong, brush = theme.controlStrongBrush))
+                            }
+                            else -> TextButton({
+                                store.sharing.show(TGShareRequest.Contacts(chosen.sorted()))
+                                model.clearSelection()
+                            }, Modifier.align(Alignment.CenterHorizontally), enabled = chosen.isNotEmpty()) {
+                                Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong, brush = theme.controlStrongBrush))
+                            }
+                        }
                     }
                 }
             }
@@ -504,7 +518,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
             AlertDialog(
                 onDismissRequest = { deleting = null },
                 containerColor = theme.panel,
-                title = { Text(store.t("Delete contact") + ": " + contact.name + "?", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong)) },
+                title = { Text(store.t("Delete contact") + ": " + contact.name + "?", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush)) },
                 confirmButton = {
                     TextButton({
                         deleting = null
@@ -512,7 +526,7 @@ internal fun TGModernContactsScreen(store: TGStore, chats: TGChatsState, open: (
                     }) { Text(store.t("Delete contact"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.danger)) }
                 },
                 dismissButton = {
-                    TextButton({ deleting = null }) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                    TextButton({ deleting = null }) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                 },
             )
         }
@@ -640,8 +654,8 @@ internal fun TGContactFormSheet(store: TGStore, form: TGContactForm, modern: Boo
                 LaunchedEffect(Unit) { delay(300); runCatching { requesters[0].requestFocus() } }
                 Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(heading, style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.strong), modifier = Modifier.tgHeading().weight(1f))
-                        TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                        Text(heading, style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.title, brush = theme.titleBrush), modifier = Modifier.tgHeading().weight(1f))
+                        TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                     }
                     fields.forEachIndexed { index, field ->
                         TGModernFormField(field, Modifier.focusRequester(requesters[index]), imeAction(index), busy) { next(index) }
@@ -682,10 +696,10 @@ private fun TGModernFormField(field: TGFormField, modifier: Modifier, action: Im
         keyboardOptions = KeyboardOptions(keyboardType = field.keyboard, imeAction = action, autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onAny = { onAction() }),
         modifier = modifier.fillMaxWidth().tgPanelEffects(theme, theme.modernFieldShape).clip(theme.modernFieldShape)
-            .background(theme.background).padding(14.dp).semantics { contentDescription = field.label },
+            .tgBackground(theme).padding(14.dp).semantics { contentDescription = field.label },
         decorationBox = { inner ->
             Box {
-                if (value.text.isEmpty()) Text(field.label, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                if (value.text.isEmpty()) Text(field.label, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                 inner()
             }
         },

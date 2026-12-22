@@ -59,7 +59,7 @@ class NoPointerEffectsOnAMac(unittest.TestCase):
         self.assertEqual(chat.count('.tgHoverHighlight()'), 2)  # the bubble and a reaction
         modern = read('TGModernChatView.swift')
         self.assertIn('.tgHoverHighlight(Capsule())', modern)
-        self.assertIn('.tgHoverHighlight()\n        .onTapGesture(count: 2, perform: quickReact)', modern)
+        self.assertIn('.tgHoverHighlight()\n        .tgDoubleTap(theme.presentation.gestures, perform: quickReact)', modern)
 
 
 class FocusDoesNotRedrawScreens(unittest.TestCase):

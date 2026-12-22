@@ -9,6 +9,93 @@ from . import story_actions as actions
 from .i18n import tr
 
 
+def can_watch_live(app):
+    from .app_lock import is_locked
+    from .advanced_features import feature_enabled
+    from .calls import engine_available
+    return (not getattr(app, 'demo', False) and not is_locked(app) and
+            feature_enabled(app, 'stories') and feature_enabled(app, 'calls') and engine_available())
+
+
+def supported_stories(app, groups):
+    """Do not show stale live rows if the call engine was disabled during a fetch."""
+    if not any(item.get('kind') == 'live' for group in groups for item in group['stories']) or can_watch_live(app):
+        return groups
+    visible = []
+    for group in groups:
+        rows = [item for item in group['stories'] if item.get('kind') != 'live']
+        if rows:
+            unread = not group['own'] and any(item['id'] > group['read_max'] for item in rows)
+            visible.append(dict(group, stories=rows, unread=unread))
+    return visible
+
+
+def story_author_button(parent, requests, peer, name, portrait=None):
+    """Reuse the cached avatar. The only possible network read is an explicit unknown-chat tap."""
+    from PIL import ImageTk
+    from .app_lock import is_locked
+    from .desktop_discovery import account_current
+    from .desktop_story_shelf import story_photo
+    from .appearance import app_palette
+
+    app, account, backend = requests.app, requests.account, requests.backend
+    target = app if hasattr(app, 'open_resolved') else getattr(app, 'app', app)
+    cache = getattr(target, 'avatar_images', {})
+    source = cache.get((account, peer, 'avatar'))
+    shelf = getattr(target, 'story_shelf', None)
+    if getattr(shelf, 'account', None) == account:
+        group = shelf.groups.get(peer, {})
+        portrait = portrait or group.get('portrait')
+        name = name or group.get('name')
+    if not source and portrait:
+        from .desktop_list_preview import picture
+        source = picture(portrait, 34, parent)
+    chat = getattr(target, '_chat_by_id', {}).get(peer) if target.ui_account == account else None
+    if not name:
+        me = getattr(getattr(backend, 'account_profile', None), 'user', None)
+        if me is not None and me.id == peer:
+            from telethon.utils import get_display_name
+            name = get_display_name(me)
+        name = name or getattr(chat, 'name', None) or str(peer)
+    name = ' '.join(name.split())
+    color = app_palette(app.preferences.values)['line']
+    with story_photo(source, 34, color, name, peer, compact=True) as image:
+        photo = ImageTk.PhotoImage(image, master=parent)
+
+    def valid():
+        return (requests.valid() and parent.winfo_exists() and not is_locked(app)
+                and account_current(app, account, backend)
+                and (app is target or account_current(target, account, backend)))
+
+    def open_chat(result):
+        if valid() and result.id == peer:
+            requests.window.destroy()
+            target.open_resolved(result)
+
+    def activate():
+        if not valid() or 'story-author' in requests.jobs:
+            return
+        if app.preferences.values.get('story_open_profile', False):
+            requests.window.destroy()
+            target.show_contact_profile(peer)
+            return
+        current = getattr(target, '_chat_by_id', {}).get(peer)
+        if current is None:
+            current = next((item for item in getattr(target, 'chats', ()) if item.id == peer), None)
+        if current is not None:
+            open_chat(current)
+        else:
+            requests.submit('story-author', backend.resolve_chat(peer), open_chat,
+                            lambda exc: app.show_error(exc) if valid() else None)
+
+    before = parent.pack_slaves()
+    button = ttk.Button(parent, text=name, image=photo, compound='left', command=activate)
+    button.photo = photo
+    button.bind('<Destroy>', lambda _: setattr(button, 'photo', None), add='+')
+    button.pack(anchor='w', padx=12, pady=(8, 2), **({'before': before[0]} if before else {}))
+    return button
+
+
 def ago(timestamp):
     if not timestamp:
         return ''
@@ -53,7 +140,7 @@ class StoriesTab:
         scrollbar = ttk.Scrollbar(frame, command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side='right', fill='y')
-        self.tree.bind('<Double-1>', lambda _: self.view())
+        self.tree.bind('<Double-1>', self.double_click)
         self.tree.bind('<Return>', lambda _: self.view())
         self.tree.bind('<<TreeviewSelect>>', lambda _: self.update_actions())
         for sequence in ('<Button-3>', '<Button-2>', '<Control-Button-1>'):
@@ -86,7 +173,8 @@ class StoriesTab:
         return self.app.ui_account, self.app.service.backend
 
     def valid(self, context):
-        return context == self.context() and self.page.winfo_exists()
+        return (context[0] == self.app.ui_account and context[1] is self.app.service.backend
+                and self.page.winfo_exists())
 
     def client(self):
         client = getattr(self.app.service.backend, 'client', None)
@@ -107,13 +195,15 @@ class StoriesTab:
         def loaded(groups):
             if self.valid(context) and hidden == self.show_hidden.get():
                 self.show(groups)
-        self.app.call(actions.list_stories(client, hidden=hidden), loaded, tr('Cargando...'))
+        self.app.call(actions.list_stories(client, hidden=hidden, live=can_watch_live(self.app)), loaded, tr('Cargando...'))
 
     def show(self, groups):
+        groups = supported_stories(self.app, groups)
         selected = self.selected()
         keep = (selected[0]['peer'], selected[1]['id'] if selected[1] else None) if selected else None
         self.groups, self.rows, self.loaded = groups, {}, True
         self.account = self.app.ui_account
+        self.loaded_backend = self.app.service.backend
         self.tree.delete(*self.tree.get_children())
         new = 0
         for group in groups:
@@ -121,6 +211,8 @@ class StoriesTab:
             mark = '● ' if group['unread'] else ''
             label = mark + (tr('Your stories') if group['own'] else group['name'])
             count = len(group['stories'])
+            if any(row['kind'] == 'live' for row in group['stories']):
+                label += ' · ' + tr('Live')
             self.tree.insert('', 'end', iid=gid, text=label, open=group['own'] or group['unread'],
                              values=(ago(max(s['date'] or 0 for s in group['stories'])),
                                      tr('{count} stories').format(count=count) if count != 1 else tr('1 story')),
@@ -130,7 +222,7 @@ class StoriesTab:
                 sid = f"s{group['peer']}:{story['id']}"
                 fresh = not group['own'] and story['id'] > group['read_max']
                 new += fresh
-                kind = tr('Video') if story['kind'] == 'video' else tr('Photo')
+                kind = tr('Live') if story['kind'] == 'live' else tr('Video') if story['kind'] == 'video' else tr('Photo')
                 text = ('● ' if fresh else '') + kind + (' · ' + story['caption'][:80] if story['caption'] else '')
                 self.tree.insert(gid, 'end', iid=sid, text=text,
                                  values=(ago(story['date']), self.describe(story)),
@@ -186,9 +278,15 @@ class StoriesTab:
             'toggle_pinned': story is not None and own,
             'delete': story is not None and own,
         }
+        live = bool(story and story.get('kind') == 'live')
+        self.buttons['view'].configure(text=tr('Join call') if live else tr('View'))
+        if live:
+            enabled['view'] = can_watch_live(self.app)
+            for key in ('reply', 'share', 'copy_link', 'viewers', 'toggle_pinned', 'delete'):
+                enabled[key] = False
         for key, button in self.buttons.items():
             button.state(['!disabled'] if enabled[key] else ['disabled'])
-        self.react_button.state(['!disabled'] if story is not None and not own else ['disabled'])
+        self.react_button.state(['!disabled'] if story is not None and not own and not live else ['disabled'])
         if group is not None:
             self.buttons['toggle_hidden'].configure(text=tr('Show stories') if group['hidden'] else tr('Hide stories'))
         if story is not None:
@@ -203,7 +301,7 @@ class StoriesTab:
         enabled = self.update_actions()
         menu = tk.Menu(self.tree, tearoff=False)
         row = self.selected()
-        if row and row[0]['own'] and row[1]:
+        if row and row[0]['own'] and row[1] and row[1].get('kind') != 'live':
             from .desktop_cloud import show, title
             story_id = row[1]['id']
             menu.add_command(label=title('story_editor'), command=lambda: show(self.app, 'story_editor',
@@ -227,19 +325,48 @@ class StoriesTab:
         self.app.call(coroutine, finished, status or tr('Enviando...'))
 
     # -- actions ---------------------------------------------------------------------------
+    def double_click(self, event):
+        # Expanding a group or double-clicking blank space is never consent to
+        # join the first broadcast or a previously selected one.
+        target = self.tree.identify_row(event.y)
+        if target and target in self.tree.selection() and target in self.rows and self.rows[target][1]:
+            self.view()
+        elif target and target in self.tree.selection():
+            row = self.selected()
+            if row and row[1] and row[1].get('kind') != 'live':
+                self.view()
+
     def view(self):
         row = self.selected()
-        if row and row[1]:
-            self.view_item(*row)
+        if (row and row[1] and self.account == self.app.ui_account
+                and self.loaded_backend is self.app.service.backend):
+            self.view_item(*row, explicit=True)
 
-    def view_item(self, group, story):
+    def join_live(self, group, story, context, explicit):
+        if not can_watch_live(self.app):
+            return
+        if not explicit:
+            # On the avatar ring a skipped StoryItem may be the first hint
+            # that the content is live. Ask before joining the audience.
+            if not messagebox.askyesno(tr('Live'), tr('Join call'), parent=self.page.winfo_toplevel()):
+                return
+        if self.valid(context) and can_watch_live(self.app):
+            self.app.start_group_call(peer=group['peer'], live_story_id=story['id'], view_only=True)
+
+    def view_item(self, group, story, *, explicit=False):
         client = self.client()
         if client is None:
             return
         context = self.context()
+        if story.get('kind') == 'live':
+            self.join_live(group, story, context, explicit)
+            return
 
         def fetched(item):
             from telethon import types
+            if isinstance(item.media, types.MessageMediaVideoStream):
+                self.join_live(group, story, context, False)
+                return
             kind = 'image' if isinstance(item.media, types.MessageMediaPhoto) else 'video'
             document = getattr(item.media, 'document', None)
             seen = None if group['own'] else SimpleNamespace(peer=group['peer'], id=story['id'])
@@ -254,9 +381,10 @@ class StoriesTab:
                     current['read_max'] = story['id']
                     current['unread'] = any(s['id'] > story['id'] for s in current['stories'])
                     self.show(self.groups)
-            self.app.media_dialog(item.media, tr('Historia'), kind, group['name'] + '\n' + (item.caption or ''),
+            self.app.media_dialog(item.media, tr('Historia'), kind, item.caption or '',
                                   getattr(document, 'size', 0) or 0, story=seen, peer=group['peer'],
-                                  story_item=item, viewed=viewed)
+                                  story_item=item, viewed=viewed, story_name=group['name'],
+                                  story_portrait=group.get('portrait'))
         self.run(actions.story_item(client, group['peer'], story['id']), fetched, tr('Cargando...'))
 
     def react(self, emoji):

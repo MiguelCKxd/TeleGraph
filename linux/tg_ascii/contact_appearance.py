@@ -4,6 +4,9 @@ Only presentation identifiers are stored: hiding or reordering a section cannot
 make data available that the server did not supply.
 """
 import re
+from .color_gradients import stop_keys
+
+_GRADIENTS = stop_keys('contact_background') + stop_keys('contact_accent')
 
 SECTIONS = ('info', 'photos', 'files', 'audio', 'voice', 'links', 'gifs', 'saved', 'polls', 'posts', 'gifts', 'profile_music', 'similar', 'settings')
 ACTIONS = ('message', 'call', 'video_call', 'notifications', 'edit_contact', 'share', 'add_username', 'membership', 'edit_self', 'profile_design', 'refresh', 'manage')
@@ -14,6 +17,7 @@ CONTACT_DEFAULTS = {
     'contact_density': 'comfortable',
     'contact_alignment': 'left',
     'contact_round_avatar': True,
+    **dict.fromkeys(_GRADIENTS, ''),
     'contact_background': '',
     'contact_text': '',
     'contact_accent': '',
@@ -51,8 +55,7 @@ def validated_contact(values):
             result[key] = values[key]
     if type(values.get('contact_round_avatar')) is bool:
         result['contact_round_avatar'] = values['contact_round_avatar']
-    for suffix in ('background', 'text', 'accent', 'border_color'):
-        key = 'contact_' + suffix
+    for key in ('contact_background', 'contact_text', 'contact_accent', 'contact_border_color', *_GRADIENTS):
         color = values.get(key)
         if isinstance(color, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', color):
             result[key] = color.lower()
@@ -95,7 +98,14 @@ def ordered_actions(values, available):
 
 def save_contact_preferences(app, values, on_saved=None):
     """Update local preferences only; deliberately independent of the sync toggle."""
-    app.preferences.save(validated_contact(values))
+    result = validated_contact(values)
+    if 'color_motion_exceptions' in values:
+        from .color_gradients import MOTION_ROLES, motion_exceptions
+        editable = {key for key in MOTION_ROLES.values() if key.startswith('c:')}
+        retained = motion_exceptions(app.preferences.values.get('color_motion_exceptions')) - editable
+        selected = motion_exceptions(values['color_motion_exceptions']) & editable
+        result['color_motion_exceptions'] = ','.join(sorted(retained | selected))
+    app.preferences.save(result)
     if on_saved is not None:
         on_saved()
 

@@ -168,7 +168,7 @@ internal fun TGReactorsSheet(
                         val chat = TGChat(id = person.peer, name = person.name, photo = "r")
                         if (modern) TGModernChatAvatar(store, chat, 38.dp) else TGChatAvatar(store, chat, 38.dp)
                         Column(Modifier.weight(1f)) {
-                            Text(person.name, style = theme.style(TGTextStyle.BODY, color = theme.text), maxLines = 1,
+                            Text(person.name, style = theme.style(TGTextStyle.BODY, color = theme.text, brush = theme.textBrush), maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                             Text(tgReactedAt(store, person.date), style = theme.small(0.8f, theme.muted), maxLines = 1)
                         }

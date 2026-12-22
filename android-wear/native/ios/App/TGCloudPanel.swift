@@ -503,7 +503,7 @@ private struct TGCloudMonth: View {
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 7), spacing: 3) {
                 ForEach(0..<7, id: \.self) { i in
-                    Text(weekdays[(i + calendar.firstWeekday - 1) % 7]).foregroundStyle(theme.secondary)
+                    Text(weekdays[(i + calendar.firstWeekday - 1) % 7]).foregroundStyle(theme.secondaryStyle)
                 }
                 ForEach(0..<(start + days), id: \.self) { i in
                     let day = i - start + 1
@@ -633,7 +633,7 @@ private struct TGCloseFriendsForm: View {
         }
         .disabled(busy)
         .scrollDismissesKeyboard(.interactively)
-        .background(theme.background.ignoresSafeArea())
+        .background(theme.backdrop.ignoresSafeArea())
         .navigationTitle(store.panelText("Close friends"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -659,6 +659,7 @@ struct TGCloudPanel: View {
     let completed: ((JSONValue) -> Void)?
     let open: (JSONValue) -> Void
     @StateObject private var session: TGCloudSession
+    @State private var storyDestination: TGStoryDestination?
     @StateObject private var stories: TGStories
     @Environment(\.tgTheme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -682,7 +683,7 @@ struct TGCloudPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.background.ignoresSafeArea())
+        .background(theme.backdrop.ignoresSafeArea())
         .overlay { if session.busy { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
         .navigationTitle(session.current?.response["title"]?.string ?? store.panelText(entry.title))
         .navigationBarTitleDisplayMode(.inline)
@@ -744,11 +745,15 @@ struct TGCloudPanel: View {
             Button(request.title, role: request.danger ? .destructive : nil) { session.perform(request, confirmed: true) }
             Button(store.t("Cancelar"), role: .cancel) {}
         } message: { request in Text(verbatim: request.confirm) }
-        .fullScreenCover(isPresented: $stories.viewing) {
-            TGStoryViewer(store: store, stories: stories, modern: theme.modern) { chat in
-                open(["peer": .number(Double(chat.id)), "name": .string(chat.name)])
-                end()
-            }
+        .fullScreenCover(isPresented: $stories.viewing, onDismiss: {
+            defer { storyDestination = nil }
+            guard let target = storyDestination, target.valid(stories) else { return }
+            let chat = target.chat
+            open(["peer": .number(Double(chat.id)), "name": .string(chat.name),
+                  "kind": .string(chat.kind), "profile": .bool(target.profile)])
+            end()
+        }) {
+            TGStoryViewer(store: store, stories: stories, modern: theme.modern) { storyDestination = $0 }
             .environment(\.tgTheme, theme)
         }
     }
@@ -796,12 +801,12 @@ struct TGCloudPanel: View {
         let buttons = data["buttons"]?.array ?? []
         return List {
             if let notice = session.notice {
-                Text(verbatim: notice).foregroundStyle(theme.controlStrong)
+                Text(verbatim: notice).foregroundStyle(theme.controlStrongStyle)
                     .listRowBackground(theme.panel)
             }
             if let info = data["info"]?.string, !info.isEmpty {
                 Text(verbatim: info).font(theme.modern ? theme.font(.footnote) : theme.ems(0.9))
-                    .foregroundStyle(theme.secondary).textSelection(.enabled).listRowBackground(theme.panel)
+                    .foregroundStyle(theme.secondaryStyle).textSelection(.enabled).listRowBackground(theme.panel)
             }
             if let link = data["qr"]?.string, link.hasPrefix("https://t.me/"), let url = URL(string: link) {
                 TGCloudInviteCode(url: url).listRowBackground(theme.panel)
@@ -857,7 +862,7 @@ struct TGCloudPanel: View {
             if let more = frame.more { button(more).listRowBackground(theme.panel) }
         }
         .font(theme.modern ? theme.font(.body) : theme.ems(1))
-        .foregroundStyle(theme.text)
+        .foregroundStyle(theme.textStyle)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
     }
@@ -875,7 +880,7 @@ struct TGCloudPanel: View {
                 Button { session.perform(action) } label: {
                     HStack {
                         label(value)
-                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(theme.secondary)
+                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(theme.secondaryStyle)
                     }
                     .contentShape(Rectangle())
                 }
@@ -909,10 +914,10 @@ struct TGCloudPanel: View {
                 Text(verbatim: emoji).font(.title2)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: title).foregroundStyle(theme.text)
+                Text(verbatim: title).foregroundStyle(theme.textStyle)
                 if let detail = value["detail"]?.string, !detail.isEmpty {
                     Text(verbatim: detail).font(theme.modern ? theme.font(.subheadline) : theme.ems(0.88))
-                        .foregroundStyle(theme.secondary)
+                        .foregroundStyle(theme.secondaryStyle)
                 }
                 if let number = value["value"]?.double, number.isFinite {
                     ProgressView(value: max(0, min(1, number))).progressViewStyle(.linear)
@@ -920,7 +925,7 @@ struct TGCloudPanel: View {
             }
             .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
             if value["selected"]?.bool == true {
-                Image(systemName: "checkmark").foregroundStyle(theme.controlStrong)
+                Image(systemName: "checkmark").foregroundStyle(theme.controlStrongStyle)
             }
         }
         .accessibilityElement(children: .combine)
@@ -1055,30 +1060,176 @@ struct TGCloudComposer: View {
     @Environment(\.tgTheme) private var theme
     @State private var panel: TGCloudEntry?
     var body: some View {
-        if chat.canSendAs && chat.kind != "secret" {
-            Button { panel = .identity } label: {
-                HStack(spacing: 8) {
-                    if let id = chat.senderID {
-                        let sender = store.chats.chat(id) ?? TGChat(id: id, name: chat.senderName)
-                        if theme.modern { TGModernChatAvatar(store: store, chat: sender, size: 28) }
-                        else { TGChatAvatar(store: store, chat: sender, size: 26) }
-                    } else { Image(systemName: "person.crop.circle").font(.title3) }
-                    Text(store.t("Send as"))
-                    if !chat.senderName.isEmpty { Text(verbatim: chat.senderName).bold().lineLimit(1) }
-                    Image(systemName: "chevron.down").font(.caption2)
-                }
-                .font(theme.modern ? theme.font(.subheadline) : theme.ems(0.95))
-                .foregroundStyle(theme.controlStrong)
-                .padding(.horizontal, 12).frame(minHeight: 40)
-                .background(theme.fill(theme.panel), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .tgCloud(store, $panel, peer: chat.id)
-        } else if chat.kind == "user", !chat.isSelf, chat.id > 0, text.hasPrefix("/"), !text.contains("\n") {
+        if chat.kind == "user", !chat.isSelf, chat.id > 0, text.hasPrefix("/"), !text.contains("\n") {
             TGCloudLink(store: store, entry: .shortcuts, peer: chat.id)
-                .foregroundStyle(theme.controlStrong)
+                .foregroundStyle(theme.controlStrongStyle)
                 .padding(.horizontal, 12)
                 .background(theme.fill(theme.panel), in: Capsule())
+        }
+    }
+}
+
+/// The composer only offers identities returned by Telegram for this chat.
+/// The advanced panel remains responsible for one-off sending and tools.
+@available(iOS 17.0, *)
+struct TGComposerSender: View {
+    let store: TGStore
+    let chat: TGChat
+    let conversation: TGConversation
+    @Binding var anonymousSession: UUID?
+    @Environment(\.tgTheme) private var theme
+    @State private var choices: [Author] = []
+    @State private var selection: Int64?
+    @State private var showing = false
+    @State private var busy = false
+    @State private var request = UUID()
+
+    private struct Author: Identifiable {
+        let id: Int64
+        let title: String
+        let detail: String
+        let action: TGCloudAction
+        init?(_ row: JSONValue) {
+            guard let id = row["avatar"]?.int, id != 0, let title = row["title"]?.string,
+                  let action = TGCloudAction(row["action"]), action.page == "identity",
+                  action.args["picker"]?.bool == true, action.args["token"]?.string != nil else { return nil }
+            self.id = id
+            self.title = title
+            detail = row["detail"]?.string ?? ""
+            self.action = action
+        }
+    }
+
+    private var active: UUID? {
+        guard chat.canSendAs, chat.kind != "secret", !store.locked,
+              let account = store.account, account == conversation.account, chat.id == conversation.peer,
+              conversation.canReply, !conversation.preview, conversation.discussion == nil,
+              conversation.editing == nil else { return nil }
+        return conversation.readingSession
+    }
+
+    var body: some View {
+        let session = active
+        ZStack {
+            if let session, let author = choices.first(where: { $0.id == selection }) {
+                Button { showing.toggle() } label: {
+                    ZStack {
+                        if showing {
+                            Image(systemName: "xmark").font(.body.bold()).foregroundStyle(.white)
+                                .frame(width: 32, height: 32).background(theme.strong, in: Circle())
+                        } else {
+                            avatar(author)
+                        }
+                    }
+                    .frame(width: 40, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.t("Send as"))
+                .accessibilityValue(Text(verbatim: author.title))
+                .accessibilityIdentifier("TG.composer.sendAs")
+                .popover(isPresented: $showing, arrowEdge: .bottom) {
+                    picker(session).presentationCompactAdaptation(.popover)
+                }
+            } else {
+                Color.clear.frame(width: 0, height: 0)
+            }
+        }
+        .task(id: session) {
+            request = UUID()
+            showing = false
+            choices = []
+            selection = nil
+            busy = false
+            anonymousSession = nil
+            guard let session else { return }
+            await fetch(session)
+        }
+        .onChange(of: chat.senderID) { _, id in
+            if !busy, let id, choices.contains(where: { $0.id == id }) {
+                selection = id
+                anonymousSession = chat.kind == "group" && id == chat.id ? active : nil
+            }
+        }
+        .onDisappear { request = UUID(); showing = false }
+    }
+
+    private func avatar(_ author: Author) -> some View {
+        var person = store.chats.chat(author.id) ?? TGChat(id: author.id, name: author.title)
+        person.isSelf = false
+        if person.photo == nil { person.photo = "" }
+        return TGModernChatAvatar(store: store, chat: person, size: 32)
+    }
+
+    private func picker(_ session: UUID) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.t("Send as")).textCase(.uppercase).font(.caption)
+                    .foregroundStyle(.secondary).padding(.bottom, 5)
+                ForEach(choices) { author in
+                    Button {
+                        guard !busy else { return }
+                        if author.id == selection { showing = false; return }
+                        busy = true
+                        Task { await fetch(session, choosing: author) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            avatar(author).padding(2)
+                                .overlay(Circle().stroke(author.id == selection ? theme.strong : Color.clear, lineWidth: 1.5))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: author.title).font(.body).lineLimit(1)
+                                Text(verbatim: author.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(minHeight: 52).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).disabled(busy)
+                    .accessibilityAddTraits(author.id == selection ? .isSelected : [])
+                }
+                if busy { ProgressView() }
+            }
+            .padding(16)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(idealWidth: 266, maxWidth: 290,
+               idealHeight: min(390, CGFloat(choices.count) * 67 + 65), maxHeight: 390)
+    }
+
+    @MainActor private func fetch(_ session: UUID, choosing author: Author? = nil) async {
+        guard let owner = store.account, session == active else { return }
+        let revision = store.revision, nonce = UUID()
+        request = nonce
+        let topic = conversation.topic?.id
+        func current() -> Bool {
+            !Task.isCancelled && request == nonce && session == active && owner == store.account &&
+                revision == store.revision && topic == conversation.topic?.id
+        }
+        defer { if request == nonce { busy = false } }
+        do {
+            let result = try await store.client.bound(to: owner).telegramPanel(
+                account: .string(owner), page: .string("identity"), peer: .number(Double(chat.id)),
+                topicId: topic.map { .number(Double($0)) },
+                args: .object(author?.action.args ?? ["picker": .bool(true)]))
+            guard current() else { return }
+            let rows = (result["rows"]?.array ?? []).compactMap(Author.init)
+            showing = false
+            guard rows.count > 1, Set(rows.map(\.id)).count == rows.count,
+                  let selected = result["sender_id"]?.int, let person = rows.first(where: { $0.id == selected }) else {
+                choices = []
+                anonymousSession = nil
+                return
+            }
+            choices = rows
+            selection = selected
+            anonymousSession = chat.kind == "group" && selected == chat.id ? session : nil
+            if author != nil { store.chats.sender(selected, name: person.title, for: chat.id) }
+        } catch {
+            guard current(), author != nil else { return }
+            showing = false
+            choices = []
+            anonymousSession = nil
+            store.toast = store.failureText(error) ?? store.t("Error")
+            // Refresh expired action tokens. Never resend a mutation automatically.
+            await fetch(session)
         }
     }
 }

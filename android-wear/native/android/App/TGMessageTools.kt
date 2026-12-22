@@ -163,16 +163,19 @@ private fun TGMessageToolSheet(store: TGStore, tool: TGMessageTool, modern: Bool
 @Composable
 internal fun TGToolModernSheet(
     sheet: androidx.compose.material3.SheetState, title: String, leading: String, close: () -> Unit, gone: () -> Unit,
-    trailing: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit,
+    trailing: (@Composable () -> Unit)? = null, collapseOnIme: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     val theme = LocalTGTheme.current
     TGModernMaterial {
         ModalBottomSheet(onDismissRequest = gone, sheetState = sheet, containerColor = theme.fill(theme.panel),
             shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(close) { Text(leading, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
-                Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).semantics { heading() })
+            if (!collapseOnIme || !tgKeyboardUp()) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(close) { Text(leading, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
+                Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
+                    maxLines = if (LocalConfiguration.current.screenHeightDp < 420) 1 else 2,
+                    overflow = TextOverflow.Ellipsis, textAlign = theme.presentation.sheetAlign.orCentered,
+                    modifier = Modifier.weight(1f).semantics { heading() })
                 Box(Modifier.heightIn(min = 40.dp), contentAlignment = Alignment.Center) {
                     trailing?.invoke() ?: Spacer(Modifier.size(64.dp, 1.dp))
                 }
@@ -208,7 +211,7 @@ private fun TGToolReading(
         }
         // Read-only, so its words can be chosen (and «Copy» knows which) but not changed.
         BasicTextField(field, { field = it.copy(text = text) }, readOnly = true,
-            textStyle = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text),
+            textStyle = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text, brush = theme.textBrush),
             cursorBrush = SolidColor(Color.Transparent), modifier = Modifier.fillMaxWidth())
     }
     if (!modern) {
@@ -225,7 +228,7 @@ private fun TGToolReading(
         }
     } else {
         TGToolModernSheet(sheet, title, store.t("Cerrar"), close, gone, trailing = {
-            TextButton(copy) { Text(copyLabel, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong)) }
+            TextButton(copy) { Text(copyLabel, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
         }) {
             Column(Modifier.weight(1f, fill = false).tgSheetCap(0.7f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
                 .padding(top = 6.dp, bottom = 24.dp)) {

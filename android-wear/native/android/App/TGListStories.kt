@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -57,7 +58,7 @@ internal val LocalTGListStories = compositionLocalOf<TGListStories?> { null }
 
 @Composable
 internal fun rememberTGListStories(store: TGStore, chats: TGChatsState, list: LazyListState,
-                                   allowed: Boolean, modern: Boolean, open: (TGChat) -> Unit,
+                                   allowed: Boolean, modern: Boolean, open: (TGChat, Boolean) -> Unit,
                                    menu: (TGChat) -> Unit): TGListStories? {
     val account = chats.account ?: return null
     if (!allowed || !chats.loaded || store.state.value.let { it.locked || it.account != account }) return null
@@ -82,18 +83,10 @@ internal fun rememberTGListStories(store: TGStore, chats: TGChatsState, list: La
 }
 
 @Composable
-private fun TGListStoryOverlays(store: TGStore, stories: TGStories, modern: Boolean, open: (TGChat) -> Unit) {
+private fun TGListStoryOverlays(store: TGStore, stories: TGStories, modern: Boolean, open: (TGChat, Boolean) -> Unit) {
     val state by stories.state.collectAsState()
-    val scope = rememberCoroutineScope()
-    val navigate by rememberUpdatedState(open)
-    if (state.viewing) TGStoryViewer(store, stories, state, modern) { chat ->
-        stories.close()
-        scope.launch {
-            kotlinx.coroutines.delay(250)
-            if (store.state.value.let { !it.locked && it.account == stories.owner }) navigate(chat)
-        }
-    }
-    TGStorySheets(store, stories, state, modern, open)
+    if (state.viewing) TGStoryViewer(store, stories, state, modern, open)
+    TGStorySheets(store, stories, state, modern) { open(it, false) }
 }
 
 /** The existing pull-to-refresh gesture remains responsible for refreshing the chat list. */
@@ -101,7 +94,7 @@ private fun TGListStoryOverlays(store: TGStore, stories: TGStories, modern: Bool
 @Composable
 internal fun TGListStoryPull(list: LazyListState, pull: PullToRefreshState) {
     val feed = LocalTGListStories.current ?: return
-    if (feed.list !== list || !feed.header || feed.groups.isEmpty()) return
+    if (feed.list !== list || !feed.header) return
     val limit = with(LocalDensity.current) { 24.dp.roundToPx() }
     LaunchedEffect(feed, pull, limit) {
         snapshotFlow {
@@ -116,9 +109,13 @@ internal fun TGListStoryPull(list: LazyListState, pull: PullToRefreshState) {
 
 @Composable
 private fun TGStoryBadge(feed: TGListStories, store: TGStore, group: TGStoryGroup, side: Int) {
-    TGStoryRing(group.unread, feed.modern) {
-        val chat = feed.stories.avatar(group)
-        if (feed.modern) TGModernChatAvatar(store, chat, side.dp) else TGChatAvatar(store, chat, side.dp)
+    Box {
+        TGStoryRing(group.unread, feed.modern) {
+            val chat = feed.stories.avatar(group)
+            if (feed.modern) TGModernChatAvatar(store, chat, side.dp) else TGChatAvatar(store, chat, side.dp)
+        }
+        if (group.live) TGStoryLiveLabel(store, Modifier.align(if (side < 36) Alignment.TopEnd else Alignment.BottomCenter)
+            .widthIn(max = side.dp), compact = side < 36)
     }
 }
 
@@ -137,16 +134,41 @@ internal fun TGCompactStoryFaces(store: TGStore) {
 @Composable
 internal fun TGExpandedStoryFaces(store: TGStore) {
     val feed = LocalTGListStories.current ?: return
-    if (!feed.header || feed.groups.isEmpty()) return
+    if (!feed.header) return
     val theme = LocalTGTheme.current
     val duration = if (theme.reduceMotion) 0 else 210
-    val visible = remember(feed) { feed.groups.values.toList() }
+    val visible = remember(feed) { feed.groups.values.filterNot { it.own } }
+    val own = remember(feed) { feed.groups.values.firstOrNull { it.own } }
     val short = LocalConfiguration.current.screenHeightDp < 420
     AnimatedVisibility(feed.expanded, enter = expandVertically(tween(duration), Alignment.Top) + fadeIn(tween(duration)),
         exit = shrinkVertically(tween(duration), Alignment.Top) + fadeOut(tween(duration))) {
-        LazyRow(Modifier.fillMaxWidth().then(if (feed.modern) Modifier else Modifier.background(theme.bar)),
+        LazyRow(Modifier.fillMaxWidth().then(if (feed.modern) Modifier else Modifier.tgPanel(theme)),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(4.dp, theme.presentation.storyAlignment.horizontal)) {
+            item("create") {
+                val label = store.t("My story")
+                val side = if (short) 36 else 52
+                val me = store.state.value.account
+                Column(Modifier.width(if (short) 56.dp else 76.dp).clickable(role = Role.Button,
+                    onClickLabel = store.t(if (own == null) "Publish story" else "Show stories")) {
+                    feed.expanded = false
+                    if (own == null) feed.stories.create() else feed.stories.open(own.peer)
+                },
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size((side + 6).dp), contentAlignment = Alignment.Center) {
+                        if (own != null) TGStoryBadge(feed, store, own, side)
+                        else if (me != null) TGAccountPortrait(store, me, 0, side)
+                        Box(Modifier.align(Alignment.BottomEnd).size(27.dp).clickable(role = Role.Button,
+                            onClickLabel = store.t("Publish story")) { feed.expanded = false; feed.stories.create() }) {
+                            androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Add,
+                                store.t("Publish story"), tint = theme.background,
+                                modifier = Modifier.align(Alignment.BottomEnd).size(20.dp)
+                                    .background(theme.controlStrong, androidx.compose.foundation.shape.CircleShape))
+                        }
+                    }
+                    if (!short) Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = theme.style(TGTextStyle.CAPTION))
+                }
+            }
             items(visible, key = { it.peer }) { group ->
                 Column(Modifier.width(if (short) 56.dp else 76.dp).clickable(role = Role.Button) { feed.expanded = false; feed.stories.open(group.peer) },
                     horizontalAlignment = Alignment.CenterHorizontally) {
@@ -176,5 +198,6 @@ internal fun TGListStoryAvatar(store: TGStore, chat: TGChat, content: @Composabl
     }.combinedClickable(role = Role.Button, onClickLabel = store.t("Stories"),
         onLongClickLabel = store.t("More options"), onLongClick = { feed.menu(chat) }, onClick = { feed.stories.open(chat.id) })) {
         content()
+        if (group.live) TGStoryLiveLabel(store, Modifier.align(Alignment.TopEnd), compact = true)
     }
 }

@@ -208,7 +208,8 @@ class ProfileTabPane:
             story = Story(utils.get_peer(view.peer), item.id, view.profile['name'], getattr(item, 'caption', '') or '', media)
             kind = 'image' if isinstance(media, types.MessageMediaPhoto) else 'video'
             self.app.media_dialog(media, tr('Historia'), kind, story.caption,
-                                  getattr(getattr(media, 'document', None), 'size', 0) or 0, story=story)
+                                  getattr(getattr(media, 'document', None), 'size', 0) or 0, story=story,
+                                  peer=view.peer, story_name=story.name)
 
     def add_music(self):
         item = self.selected()

@@ -88,7 +88,7 @@ struct TGComposeForm<Content: View>: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                    Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrongStyle)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if busy {
@@ -143,9 +143,9 @@ struct TGComposeField: View {
     var body: some View {
         if modern {
             VStack(alignment: .leading, spacing: 6) {
-                if prompt != nil { Text(label).font(theme.font(.footnote)).foregroundStyle(theme.secondary) }
-                field(Text(prompt ?? label).foregroundStyle(theme.secondary))
-                    .font(theme.font(.body)).foregroundStyle(theme.text)
+                if prompt != nil { Text(label).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle) }
+                field(Text(prompt ?? label).foregroundStyle(theme.secondaryStyle))
+                    .font(theme.font(.body)).foregroundStyle(theme.textStyle)
                     .padding(12)
                     .tgModernField(theme)
             }
@@ -185,11 +185,11 @@ struct TGComposeToggle: View {
 
     var body: some View {
         if modern {
-            Toggle(label, isOn: $isOn).tint(theme.controlStrong).font(theme.font(.body)).foregroundStyle(theme.text)
+            Toggle(label, isOn: $isOn).tint(theme.controlStrong).font(theme.font(.body)).foregroundStyle(theme.textStyle)
         } else {
             HStack(spacing: theme.emLength(0.5)) {
                 TGToggle(isOn: $isOn, label: label)
-                Text(label).font(theme.ems(0.9)).foregroundStyle(theme.text)
+                Text(label).font(theme.ems(0.9)).foregroundStyle(theme.textStyle)
                     .fixedSize(horizontal: false, vertical: true)
                     .onTapGesture { isOn.toggle() }
             }
@@ -289,7 +289,7 @@ struct TGPollForm: View {
                 Button(action: remove) { Label(store.t("Remove last answer"), systemImage: "minus.circle") }
                     .disabled(draft.answers.count <= 2)
             }
-            .font(theme.font(.subheadline)).foregroundStyle(theme.controlStrong)
+            .font(theme.font(.subheadline)).foregroundStyle(theme.controlStrongStyle)
         } else {
             TGFlow(spacing: theme.emLength(0.3)) {
                 TGButton(store.t("Add answer"), action: add).disabled(draft.answers.count >= 12)
@@ -304,7 +304,7 @@ struct TGPollForm: View {
             Button { withAnimation(theme.spring) { more.toggle() } } label: {
                 Label(store.t("More options"), systemImage: more ? "chevron.down" : "chevron.right")
             }
-            .font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.controlStrong)
+            .font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.controlStrongStyle)
         } else {
             TGButton((more ? "▾ " : "▸ ") + store.t("More options")) { more.toggle() }
         }
@@ -444,7 +444,7 @@ struct TGContactCardSheet: View {
             List {
                 Button { manual = true } label: {
                     Label(store.t("First name") + " / " + store.t("Phone number") + "…", systemImage: "square.and.pencil")
-                        .foregroundStyle(theme.controlStrong)
+                        .foregroundStyle(theme.controlStrongStyle)
                 }
                 .listRowBackground(theme.panel)
                 Section {
@@ -452,8 +452,8 @@ struct TGContactCardSheet: View {
                     ForEach(people) { person in
                         Button { send(person) } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(person.name).font(theme.font(.body)).foregroundStyle(theme.text)
-                                Text("+" + person.phone).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                                Text(person.name).font(theme.font(.body)).foregroundStyle(theme.textStyle)
+                                Text("+" + person.phone).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
                             }
                         }
                         .listRowBackground(theme.panel)
@@ -466,7 +466,7 @@ struct TGContactCardSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                    Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrongStyle)
                 }
             }
         }
@@ -705,7 +705,11 @@ private struct TGComposeAISheet: View {
             } else {
                 row(store.t("Proofread")) { request = Request(mode: "proofread") }
                 row(store.t("Add emojis")) { request = Request(mode: "emojify") }
-                row(store.t("Translation")) { languages = true }
+                row(store.t("Translation")) {
+                    if let target = conversation.preferredTranslation {
+                        request = Request(mode: "translate", language: target)
+                    } else { languages = true }
+                }
                 if !input.text.allSatisfy(\.isWhitespace) {
                     TGAIWriterLink(store: store, conversation: conversation, input: input, modern: modern, close: close)
                 }
@@ -714,7 +718,7 @@ private struct TGComposeAISheet: View {
     }
 
     @ViewBuilder private func row(_ title: String, action: @escaping () -> Void) -> some View {
-        if modern { Button(title, action: action).foregroundStyle(theme.text) }
+        if modern { Button(title, action: action).foregroundStyle(theme.textStyle) }
         else { TGSheetItem(title, action: action) }
     }
 }
@@ -778,7 +782,7 @@ struct TGScheduleSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                        Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrongStyle)
                     }
                 }
             }
@@ -788,7 +792,7 @@ struct TGScheduleSheet: View {
         } else {
             TGSheet(title: store.t("Schedule message")) {
                 picker.datePickerStyle(.wheel).labelsHidden().frame(maxWidth: .infinity)
-                    .foregroundStyle(theme.text)
+                    .foregroundStyle(theme.textStyle)
                 TGSheetItem(store.t("Enviar")) { send(Self.stamp(when)) }
                 TGSheetItem(store.t("Cancelar"), action: close)
             }
@@ -856,7 +860,7 @@ struct TGScheduledSheet: View {
                        displayedComponents: [.date, .hourAndMinute])
                 .environment(\.locale, TGJoined.locale(store.language))
                 .font(modern ? theme.font(.body) : theme.ems(1))
-                .foregroundStyle(theme.text)
+                .foregroundStyle(theme.textStyle)
                 .tint(theme.controlStrong)
         }
     }
@@ -927,18 +931,18 @@ struct TGScheduledSheet: View {
                         }
                         ForEach(items ?? []) { message in
                             VStack(alignment: .trailing, spacing: 5) {
-                                Text(when(message)).font(.caption).foregroundStyle(theme.secondary)
+                                Text(when(message)).font(.caption).foregroundStyle(theme.secondaryStyle)
                                     .frame(maxWidth: .infinity)
                                 VStack(alignment: .trailing, spacing: 5) {
                                     TGInlineLabel(store: store, text: message.text.isEmpty ? line(message) : message.text,
-                                                  emoji: message.emoji).foregroundStyle(theme.text)
+                                                  emoji: message.emoji).foregroundStyle(theme.textStyle)
                                     HStack(spacing: 6) {
                                         if message.reminderPeriod > 0 { Image(systemName: "repeat") }
                                         if message.reminderSilent { Image(systemName: "bell.slash") }
                                         if let date = message.scheduled {
                                             Text(Date(timeIntervalSince1970: date), style: .time)
                                         }
-                                    }.font(.caption2).foregroundStyle(theme.secondary)
+                                    }.font(.caption2).foregroundStyle(theme.secondaryStyle)
                                 }
                                 .padding(11).background(theme.controlStrong.opacity(0.18), in: RoundedRectangle(cornerRadius: 16))
                                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1028,8 +1032,8 @@ struct TGScheduledSheet: View {
                     // 4.3: a tap edits it (its words and when it goes), as in Telegram.
                     Button { edit(message) } label: {
                         VStack(alignment: .leading, spacing: 3) {
-                            TGInlineLabel(store: store, text: line(message), emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.text).lineLimit(2)
-                            Label(scheduledBy(message), systemImage: "clock").font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                            TGInlineLabel(store: store, text: line(message), emoji: message.emoji).font(theme.font(.body)).foregroundStyle(theme.textStyle).lineLimit(2)
+                            Label(scheduledBy(message), systemImage: "clock").font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -1062,7 +1066,7 @@ struct TGScheduledSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(store.t("Cerrar"), action: close).foregroundStyle(theme.controlStrong)
+                    Button(store.t("Cerrar"), action: close).foregroundStyle(theme.controlStrongStyle)
                 }
             }
         }
@@ -1343,7 +1347,7 @@ struct TGArticleSheet: View {
                     if modern {
                         Button { withAnimation(theme.spring) { index -= 1 } } label: { Image(systemName: "chevron.left") }
                             .disabled(index == 0).accessibilityLabel(store.t("Previous page"))
-                        Text("\(index + 1)/\(photos)").font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                        Text("\(index + 1)/\(photos)").font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
                         Button { withAnimation(theme.spring) { index += 1 } } label: { Image(systemName: "chevron.right") }
                             .disabled(index == photos - 1).accessibilityLabel(store.t("Next page"))
                     } else {
@@ -1352,14 +1356,14 @@ struct TGArticleSheet: View {
                         TGSymbolButton("›", label: store.t("Next page")) { index += 1 }.disabled(index == photos - 1)
                     }
                 }
-                .foregroundStyle(theme.controlStrong)
+                .foregroundStyle(theme.controlStrongStyle)
             }
         }
     }
 
     @ViewBuilder private var reading: some View {
         if let text {
-            Text(text).font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.text)
+            Text(text).font(modern ? theme.font(.body) : theme.ems(1)).foregroundStyle(theme.textStyle)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -1383,7 +1387,7 @@ struct TGArticleSheet: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button(store.t("Cerrar"), action: close).foregroundStyle(theme.controlStrong)
+                            Button(store.t("Cerrar"), action: close).foregroundStyle(theme.controlStrongStyle)
                         }
                         ToolbarItem(placement: .primaryAction) {
                             Button(action: copy) { Image(systemName: "doc.on.doc") }

@@ -35,6 +35,44 @@ class ChatListStories(unittest.TestCase):
         self.assertIn('TGStoryViewer(store:', story_list)
         self.assertIn('theme.accentFill(theme.strong)', story_list)
 
+    def test_compact_header_preserves_the_profiles_when_the_title_is_wide(self):
+        compact = source('TGListStories').split('struct TGCompactStories:', 1)[1].split('// MARK:', 1)[0]
+        self.assertIn('deck.order.prefix(3)', compact)
+        self.assertIn('cluster(diameter: 24, step: 14)', compact)
+        self.assertIn('.layoutPriority(2)', compact)
+        self.assertNotIn('cluster(1)', compact)
+
+    def test_story_author_destination_and_explicit_open_chat(self):
+        from tg_ascii_mobile.presentation import validated
+        self.assertFalse(validated({})['story_open_profile'])
+        self.assertTrue(validated({'story_open_profile': True})['story_open_profile'])
+        self.assertFalse(validated({'story_open_profile': 'true'})['story_open_profile'])
+        view = source('TGStoriesViews')
+        self.assertIn('profile ? .profile(chat) : .chat(chat)', view)
+        self.assertIn('stories.currentGroup?.peer == group.peer', view)
+        self.assertIn('stories.currentStory?.id == story?.id', view)
+        self.assertIn('profile: false, revision: store.revision', view)
+        for host in (view, source('TGListStories'), source('TGCloudPanel')):
+            self.assertIn('target.valid(stories)', host)
+            self.assertIn('onDismiss:', host)
+
+    def test_the_call_history_uses_the_same_photo_shape_as_the_list(self):
+        calls = source('TGCallsViews')
+        self.assertIn('TGModernChatAvatar(store: store, chat: history.chat(record)', calls.split('private func modernRow', 1)[1])
+        self.assertIn('TGChatAvatar(store: store, chat: history.chat(record)', calls.split('private func classicRow', 1)[1])
+
+    def test_manual_ink_precedes_automatic_gradient_and_solid_colours(self):
+        theme = source('TGTheme')
+        for side in ('incoming', 'outgoing'):
+            self.assertIn(f'color("{side}_text_color")', theme)
+            self.assertIn(f'color("{side}_metadata_color")', theme)
+        ink = theme.split('public func bubbleInk(', 1)[1].split('public init()', 1)[0]
+        self.assertLess(ink.index('return manual'), ink.index('guard boxed'))
+        self.assertLess(ink.index('guard boxed'), ink.index('return paint.ink'))
+        for view in (source('TGChatView'), source('TGModernChatView')):
+            self.assertIn('bubbleInk(out: message.out, boxed:', view)
+            self.assertIn('messageMetadata(out: message.out)', view)
+
     def test_expanded_tray_gives_the_whole_search_row_space_in_both_lists(self):
         story_list = source('TGListStories')
         self.assertIn('static let height: CGFloat = 96', story_list)
@@ -66,18 +104,23 @@ class ChatListStories(unittest.TestCase):
         self.assertIn('.allowsHitTesting(false)', fade.split('struct TGListFade:', 1)[1].split('struct TGListBarBounds', 1)[0])
         chat = fade.split('struct TGChatTopFade:', 1)[1].split('struct TGListFade:', 1)[0]
         self.assertNotIn('telegramBlur', chat)
-        self.assertIn('TGHeaderBlur(length: 80, radius: 12)', chat)
+        self.assertIn('TGHeaderBlur(length: 80, radius: 1)', chat)
+        self.assertIn('max(80, height - 24)', chat)
+        self.assertIn('max(100, bar.height + 34)', chat)
         self.assertIn('if reduced {', chat)
         self.assertIn('.frame(height: bar.height)', chat)
-        self.assertNotIn('.opacity(', chat)
-        self.assertNotIn('theme.background', chat)
+        self.assertIn('TGHeaderArtLayer(sample:', chat)
+        self.assertIn('frame.intersects(band)', chat)
+        self.assertIn('bubble.shape.path(in: frame.offsetBy(dx: 0, dy: -y))', chat)
+        self.assertLess(chat.index('.blendMode(.destinationOut)'), chat.index('TGHeaderBlur(length: 80'))
+        self.assertNotIn('.opacity(', chat.split('TGHeaderBlur(length: 80', 1)[1])
         view = source('TGModernChatView')
-        self.assertIn('if theme.presentation.chatTopGradient { TGChatTopFade() }', view)
-        self.assertLess(view.index('.tgIncomingSurface('), view.index('TGChatTopFade()'))
-        for layer in (chat, view, source('TGWallpaperViews'), source('TGTerminal')):
-            self.assertNotIn('TGChatHeaderArt', layer)
-            self.assertNotIn('tgShareChatArt', layer)
-            self.assertNotIn('TGHeaderArtLayer', layer)
+        self.assertIn('if theme.presentation.chatTopGradient { TGChatTopFade(sample: art) }', view)
+        self.assertLess(view.index('.tgIncomingSurface('), view.index('TGChatTopFade(sample:'))
+        self.assertEqual(view.count('.tgProtectBubble('), 2)
+        for layer in (source('TGWallpaperViews'), source('TGTerminal')):
+            self.assertIn('TGChatHeaderArt', layer)
+            self.assertIn('tgShareChatArt', layer)
         self.assertNotIn('wallpapers.refresh', chat)
         self.assertNotIn('.task(', chat)
 

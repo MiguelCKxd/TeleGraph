@@ -30,7 +30,7 @@ function photoGestures(stage, image, swipe, onTap = null) {
     if (!pointers.has(event.pointerId)) return;
     pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
     const p = position(), dx = p.x - start.x, dy = p.y - start.y;
-    if (Math.hypot(dx, dy) > 8) dragged = true;
+    if (Math.hypot(dx, dy) > dragDistance(8)) dragged = true;
     if (pointers.size === 2 && start.distance > 0) {
       scale = Math.max(1, Math.min(6, start.scale * p.distance / start.distance));
       const factor = scale / start.scale;
@@ -49,7 +49,7 @@ function photoGestures(stage, image, swipe, onTap = null) {
     if (event.type !== 'pointerup' || pinched) return;
     if (!dragged) {
       const now = performance.now();
-      if (lastTap && now - lastTap.time < 320 && Math.hypot(p.x-lastTap.x,p.y-lastTap.y) < 25) {
+      if (lastTap && now - lastTap.time < gestureValue('double_tap_ms', 320) && Math.hypot(p.x-lastTap.x,p.y-lastTap.y) < 25) {
         if (tapTimer) { clearTimeout(tapTimer); tapTimer = 0; }
         const next = scale > 1 ? 1 : 2.5;
         x = p.x - (p.x - x) * next / scale;
@@ -59,10 +59,10 @@ function photoGestures(stage, image, swipe, onTap = null) {
         lastTap = {...p, time: now};
         if (onTap) {
           if (tapTimer) clearTimeout(tapTimer);
-          tapTimer = setTimeout(() => { tapTimer = 0; if (stage.isConnected) onTap(); }, 280);
+          tapTimer = setTimeout(() => { tapTimer = 0; if (stage.isConnected) onTap(); }, gestureValue('double_tap_ms', 280));
         }
       }
-    } else if (swipe && scale === 1 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    } else if (swipe && scale === 1 && Math.abs(dx) > swipeDistance(50) && Math.abs(dx) > Math.abs(dy) * 1.5) {
       swipe(dx < 0);
     }
   }

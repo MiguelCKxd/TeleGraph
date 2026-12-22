@@ -78,13 +78,17 @@ SOURCE_MODULES += ['bot_apps.py', 'bot_webkit.py', 'desktop_greeting.py', 'messa
                    'pattern_colors.py', 'pattern_editor.py', 'translations_v52_list.py',
                    'translations_v52_messages.py']  # 5.2
 SOURCE_MODULES += ['translations_v521.py']  # 5.2.1
-SOURCE_MODULES += ['chat_separators.py', 'color_gradients.py', 'desktop_list_heading.py', 'reaction_navigation.py',
+SOURCE_MODULES += ['chat_separators.py', 'color_gradients.py', 'gradient_controls.py', 'gradient_motion.py', 'desktop_list_heading.py', 'reaction_navigation.py',
                    'translations_v53.py', 'unread_reactions.py', 'video_quality.py']
 SOURCE_MODULES += ['desktop_saved.py', 'desktop_saved_tags.py', 'saved_dialogs.py', 'account_tools.py', 'unread_poll_votes.py', 'desktop_topic_drafts.py', 'desktop_discovery.py', 'desktop_ringtones.py', 'desktop_business.py', 'desktop_poll_votes.py', 'translations_v531.py', 'translations_cloud_531.py']
 SOURCE_MODULES += ['desktop_composition.py', 'cloud_compose.py', 'cloud_groups.py', 'cloud_personal.py']
 SOURCE_MODULES += ['desktop_cloud.py', 'desktop_mentions.py', 'cloud_panel.py', 'cloud_admin.py',
                    'cloud_stories.py', 'cloud_business.py', 'send_as.py', 'mentions.py', 'translations_tools_531.py']
 SOURCE_MODULES += ['desktop_account_picker.py', 'desktop_list_preview.py', 'desktop_story_shelf.py']
+SOURCE_MODULES += ['desktop_story_camera.py', 'desktop_story_editor.py', 'desktop_story_live.py',
+                   'desktop_story_media.py', 'desktop_story_session.py', 'story_broadcast.py', 'story_publishing.py']
+SOURCE_MODULES += ['desktop_call_history.py', 'call_links.py', 'desktop_alignment.py']
+SOURCE_MODULES += ['translations_home_icons.py', 'translations_story_author.py', 'translations_target.py', 'translations_gestures.py', 'desktop_gestures.py', 'desktop_split.py', 'action_menus.py', 'translations_menus.py']
 SOURCE_MODULES += ['incoming_controls.py', 'incoming_field.py', 'incoming_layer.py', 'translations_incoming.py']
 # 1.4.1 / 1.5. A test checks that every tg_ascii module is listed.
 SOURCE_MODULES += ['outbox.py', 'read_visibility.py', 'composer_keys.py', 'message_window.py', 'line_breaking.py',
