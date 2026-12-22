@@ -1370,7 +1370,10 @@ struct TGChatScreen: View {
     @ObservedObject private var conversation: TGConversation
     @ObservedObject private var wallpapers: TGWallpapers
     @Environment(\.tgTheme) private var baseTheme
-    private var theme: TGTheme { themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
+    private var theme: TGTheme {
+        themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark),
+                        source: wallpapers.look.source(chat.id, dark: baseTheme.dark))
+    }
     /// 5.1: the chat's theme made once, not on each of the many times the screen reads it while drawing.
     @State private var themeMemo = TGChatThemeMemo()
     @Environment(\.dismiss) private var dismiss
@@ -1780,6 +1783,7 @@ struct TGChatScreen: View {
         .tgKeyboardHeld($keyboardHold)
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
+        .tgIncomingSurface(store.wallpapers, peer: chat.id)
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: seed.id) { _, peer in watch.follow(peer) }
         .tgCloud(store, $cloud, peer: seed.id, topic: topic?.id)
@@ -3742,11 +3746,13 @@ struct TGChatAudioControls: View {
 @MainActor final class TGChatThemeMemo {
     private var base: TGTheme?
     private var palette: TGChatPalette?
+    private var source: TGIncomingSource?
     private var made: TGTheme?
 
-    func theme(_ base: TGTheme, _ palette: TGChatPalette?) -> TGTheme {
-        if let made, palette == self.palette, base == self.base { return made }
-        let next = base.conversation(palette)
+    func theme(_ base: TGTheme, _ palette: TGChatPalette?, source: TGIncomingSource?) -> TGTheme {
+        if let made, source == self.source, palette == self.palette, base == self.base { return made }
+        let next = base.conversation(palette, source: source)
+        self.source = source
         self.base = base
         self.palette = palette
         made = next

@@ -253,7 +253,30 @@ public struct TGTheme: Equatable, Sendable {
         return Color(hex: accent)
     }
 
-    func conversation(_ palette: TGChatPalette?) -> Self {
+    /// Choose a display fill without overwriting the saved palette. Resolve text
+    /// and links against that fill, even when ignoring a light manual gradient.
+    func conversation(_ palette: TGChatPalette?, source: TGIncomingSource? = nil) -> Self {
+        var copy = applyingPalette(palette)
+        guard dark, bubbles, let source, source != .telegraph else { return copy }
+        if source == .auto {
+            if incomingPaint != nil || palette?.incomingCustom == true { return copy }
+            if let manual = bubbleIn, !bubbleInHex.isEmpty {
+                copy.bubbleIn = manual
+                copy.bubbleInHex = bubbleInHex
+                copy.incomingPaint = nil
+                copy.incomingLink = palette.flatMap { legible($0.accent, on: [bubbleInHex]) }
+                return copy
+            }
+        }
+        let base = palette?.incomingOfficial ?? "#1d1d1d"
+        copy.incomingPaint = nil
+        copy.bubbleInHex = base
+        copy.bubbleIn = Color(hex: base)
+        copy.incomingLink = palette.flatMap { legible($0.accent, on: [base]) }
+        return copy
+    }
+
+    private func applyingPalette(_ palette: TGChatPalette?) -> Self {
         guard let palette else { return self }
         var copy = self
         if accentPaint == nil {
@@ -306,7 +329,9 @@ public struct TGTheme: Equatable, Sendable {
     init(_ look: JSONValue) {
         if let value = look["bg"]?.string { background = Color(hex: value) }
         if let value = look["panel"]?.string { panel = Color(hex: value) }
-        if let value = look["text"]?.string { text = Color(hex: value) }
+        if let value = look["text"]?.string {
+            text = Color(hex: value)
+        }
         if let value = look["muted"]?.string { muted = Color(hex: value) }
         if let value = look["strong"]?.string { strong = Color(hex: value) }
         if let value = look["line"]?.string { line = Color(hex: value) }

@@ -410,11 +410,13 @@ const appleFontLabel = ([value, text]) => value === 'sf_compact' && !COMPACT_INS
 const ANDROID_FONTS = [['condensed', 'Roboto Condensed'], ['light', 'Roboto Light'], ['medium', 'Roboto Medium'], ['noto_serif', 'Noto Serif'],
   ['typewriter', 'Cutive Mono'], ['casual', 'Coming Soon'], ['handwriting', 'Dancing Script'], ['smallcaps', 'Carrois Gothic SC']];
 const backgroundUrl = (name) => '/background?' + resourceAuth() + '&name=' + encodeURIComponent(name);
-function backdrop(name) {
-  if (!name) return '';
+function backdropVeil() {
   const dim = Number((state.appearance || {}).dim ?? 55);
   const veil = 'color-mix(in srgb, var(--bg) ' + dim + '%, transparent)';
-  return 'linear-gradient(' + veil + ', ' + veil + '), url("' + backgroundUrl(name) + '")';
+  return 'linear-gradient(' + veil + ', ' + veil + '), ';
+}
+function backdrop(name) {
+  return name ? backdropVeil() + 'url("' + backgroundUrl(name) + '")' : '';
 }
 function applySettings() {
   updateConnectionIndicator();
@@ -2079,6 +2081,7 @@ async function peekChat(chat,panel) {
   const account=state.account, revision=state.accountRevision;
   const live=()=>panel===currentSheetPanel&&state.accountRevision===revision&&state.account===account&&!state.locked;
   const tail=h('div',{class:'chat-peek bubbles',inert:true});
+  if (state.settings?.bubbles !== false && adaptiveIncoming(chat.id)) paintChatWallpaper(tail, chat.id);
   if(chat.preview)tail.append(h('div',{class:'msg'+(chat.out?' out':''),dir:'auto'},previewParts(chat)));
   panel.querySelector('h3')?.after(tail);
   try {
@@ -6738,11 +6741,13 @@ function dragWindow(event, win) {
   const bar = event.currentTarget, node = win.node;
   bar.setPointerCapture(event.pointerId);
   const startX = event.clientX - win.x, startY = event.clientY - win.y;
+  const body = node.querySelector('.winbody');
   windowLayer.append(node);  // to the front
   const move = (moved) => {
     win.x = Math.max(-win.w + 80, Math.min(innerWidth - 80, moved.clientX - startX));
     win.y = Math.max(0, Math.min(innerHeight - 40, moved.clientY - startY));
     node.style.left = win.x + 'px'; node.style.top = win.y + 'px';
+    incomingFields.get(body)?.place?.();
   };
   bar.addEventListener('pointermove', move);
   const done = () => { bar.removeEventListener('pointermove', move); saveWindows(); };
@@ -6830,6 +6835,7 @@ function appearanceSection(save) {
       color('accent_end_color', t('Accent gradient end'), 'strong'),
       color('bubble_in_color', t('Color de burbujas recibidas'), 'panel'),
       color('bubble_in_end_color', t('Incoming bubble gradient end'), 'panel'),
+      adaptiveIncomingControl(),
       color('bubble_out_color', t('Color de burbujas enviadas'), 'selected'),
       color('bubble_out_end_color', t('Outgoing bubble gradient end'), 'selected')],
     corners: [slider('bubble_radius', t('Bubble corners')), slider('button_radius', t('Button corners')), slider('menu_radius', t('Menu corners'))],

@@ -522,7 +522,7 @@ public final class TGSettings: ObservableObject {
     /// The sections of `tab`; while `searching`, «Telegram Premium» lists its options without asking.
     func sections(_ tab: TGSettingsTab, searching: Bool = false) -> [TGSettingSection] {
         switch tab {
-        case .appearance: appearance()
+        case .appearance: appearance(searching: searching)
         case .customization: customizationSections()
         case .chats: [TGSettingSection(title: "", rows: chats())]
         case .notifications: [TGSettingSection(title: "", rows: notifications())] + accountNotifications()
@@ -534,7 +534,7 @@ public final class TGSettings: ObservableObject {
         }
     }
 
-    private func appearance() -> [TGSettingSection] {
+    private func appearance(searching: Bool) -> [TGSettingSection] {
         var fonts = [("", t("Default")), ("courier", "Courier"), ("sans", "Sans"), ("serif", "Serif"), ("system", t("Sistema")),
                      ("rounded", "Rounded"), ("humanist", "Trebuchet / Roboto"), ("classic", "Palatino"), ("book", "Georgia"),
                      ("mono", "Monospace")]
@@ -566,6 +566,9 @@ public final class TGSettings: ObservableObject {
             colour("accent_end_color", "Accent gradient end", "strong"),
             colour("bubble_in_color", "Color de burbujas recibidas", "panel"),
             colour("bubble_in_end_color", "Incoming bubble gradient end", "panel"),
+            .toggle(key: "l:adaptive_incoming", label: t("Adapt incoming bubbles to wallpaper"),
+                    on: lookValue("adaptive_incoming")?.bool == true,
+                    note: t("Light themes keep incoming bubbles opaque.")),
             colour("bubble_out_color", "Color de burbujas enviadas", "selected"),
             colour("bubble_out_end_color", "Outgoing bubble gradient end", "selected"),
             .choice(key: "l:font", label: t("Typeface"), value: font, options: fonts.map { TGSettingOption(value: $0.0, label: $0.1) }),
@@ -575,7 +578,17 @@ public final class TGSettings: ObservableObject {
                 TGSettingOption(value: "double", label: t("Double view"))]),
             .button(key: "a:reset_panels", label: t("Reset panel sizes")),
         ])
-        return [main] + composition() + [TGSettingSection(title: "", rows: [
+        let general: TGSettingSection
+        if searching || lookValue("adaptive_incoming")?.bool == true {
+            var rows = main.rows
+            let key = "l:adaptive_incoming"
+            let index = rows.firstIndex { $0.key == key }.map { $0 + 1 } ?? rows.count
+            let options = TGIncomingSource.allCases.map { TGSettingOption(value: $0.rawValue, label: $0.label(store)) }
+            rows.insert(.choice(key: "l:incoming_source", label: t("Incoming bubble color source"),
+                                value: lookValue("incoming_source")?.string ?? "auto", options: options), at: index)
+            general = TGSettingSection(title: main.title, rows: rows)
+        } else { general = main }
+        return [general] + composition() + [TGSettingSection(title: "", rows: [
             .button(key: "a:reset:appearance", label: t("Restablecer ajustes de apariencia"))])]
     }
 
@@ -962,6 +975,21 @@ public final class TGSettings: ObservableObject {
             await refreshLanguages()
         }
         return true
+    }
+
+    /// Background and theme sheets can be dismissed onto an already-open Settings screen.
+    func followIncomingSource(_ source: TGIncomingSource) {
+        guard loaded, current(), var data = look.object,
+              data["incoming_source"]?.string != source.rawValue else { return }
+        data["incoming_source"] = .string(source.rawValue)
+        look = .object(data)
+    }
+
+    func followIncomingPreference(_ enabled: Bool) {
+        guard loaded, current(), var data = look.object,
+              data["adaptive_incoming"]?.bool != enabled else { return }
+        data["adaptive_incoming"] = .bool(enabled)
+        look = .object(data)
     }
 
     /// The appearance (api_appearance); the native look follows it.

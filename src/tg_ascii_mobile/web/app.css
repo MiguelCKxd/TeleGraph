@@ -106,7 +106,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--text); }
 .reaction.chosen { border-color: var(--text); color: var(--strong); }
 .bubbles .msg { border: 1px solid var(--line); border-radius: var(--bubble-radius, 0); margin: .15em 0; max-width: 88%; align-self: flex-start; background: var(--panel); }
 .bubbles .msg.out { align-self: flex-end; background: var(--selected); }
-.bubbles .msg:not(.service) { background: var(--bubble-in, var(--panel)); color: var(--bubble-in-ink, var(--text)); }
+.bubbles .msg:not(.service) { background: var(--bubble-in, var(--incoming-base, var(--panel))); color: var(--bubble-in-ink, var(--text)); }
 .bubbles .msg.out:not(.service) { background: var(--bubble-out, var(--selected)); color: var(--bubble-out-ink, var(--text)); }
 html[data-bubble-in] .bubbles .msg:not(.out):not(.service) :is(.head, .who, .meta, .reply) { color: var(--bubble-in-ink); }
 html[data-bubble-out] .bubbles .msg.out:not(.service) :is(.head, .who, .meta, .reply) { color: var(--bubble-out-ink); }
@@ -675,6 +675,10 @@ html[style*="--fx-menu-border:"] .sheet, html[style*="--fx-menu-border:"] .compo
 .winbody { background-size: cover; background-position: center; }
 .wallpaper-preview { display:block; max-width:100%; max-height:24vh; margin:auto; }
 .wallpaper-preview[hidden] { display:none; }
+.wallpaper-swatch { position:relative; flex:none; width:100%; align-self:center; overflow:hidden; }
+.wallpaper-swatch[data-adaptive-in] .wallpaper-preview { width:100%; height:24vh; object-fit:cover; }
+.wallpaper-swatch .msg { position:absolute; inset-inline-start:5%; top:8%; overflow-wrap:anywhere; }
+.wallpaper-swatch .msg[hidden] { display:none; }
 .wallpaper-colors { display:flex; flex-wrap:wrap; gap:.4em; align-items:center; }
 @media (prefers-reduced-motion: no-preference) {
   .moving-wallpaper { background-size:auto 115%; background-position:var(--wall-x,50%) var(--wall-y,50%); }
@@ -1140,6 +1144,23 @@ html.native-glass-on .native-glass-control { transition: none !important; }
 .bubbles[data-theme-in] .msg:not(.out,.bare-art,.service) {
   --strong:var(--bubble-in-accent); --accent:var(--bubble-in-accent); --muted:var(--bubble-in-ink);
 }
+/* The existing fill stays at 90%. The shared, pattern-free image is behind
+   the content only, so text, photos, selection and metadata stay opaque. */
+html:not([data-incoming-text],[style*="--text:"]) .bubbles[data-adaptive-in] { --incoming-base:#1d1d1d; }
+:where(.bubbles[data-adaptive-in] .msg:not(.out,.bare-art,.service), .theme-sample[data-adaptive-in] > span:first-child) {
+  position:relative; isolation:isolate;
+}
+.bubbles[data-adaptive-in] .msg:not(.out,.bare-art,.service)::before,
+.theme-sample[data-adaptive-in] > span:first-child::before {
+  content:''; pointer-events:none; position:absolute; inset:0; border-radius:inherit; z-index:-1;
+  opacity:.1; background-color:var(--bg); background-image:var(--field-image,none);
+  background-attachment:fixed; background-size:var(--field-size,cover);
+  background-position:var(--field-position,center); background-repeat:no-repeat;
+}
+.adaptive-control { display:flex; flex-direction:column; gap:.3em; min-width:0; }
+.adaptive-control .field { flex-wrap:wrap; }
+.adaptive-control .field[hidden] { display:none; }
+.adaptive-control :is(span,select) { max-width:100%; overflow-wrap:anywhere; }
 .bubbles[data-theme-out] .msg.out:not(.bare-art,.service) {
   --strong:var(--bubble-out-accent); --accent:var(--bubble-out-accent); --muted:var(--bubble-out-ink);
 }
@@ -1387,6 +1408,9 @@ html[data-list-blur] .chat-list-scroll > #tabs:not(:empty) {
 .summary-author {color:var(--text)}
 .chat-peek {display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;gap:4px;overflow:hidden;height:clamp(125px,35vh,350px);height:clamp(125px,35dvh,350px);padding:8px;isolation:isolate;border-radius:12px;background:var(--bg);pointer-events:none}
 .chat-peek:empty {display:none}
+.chat-peek[data-wallpaper-peer], .presentation-preview [data-wallpaper-peer] {
+  background-size:cover; background-position:center; background-repeat:no-repeat;
+}
 .chat-peek .msg {flex:none;display:block;max-width:90%;width:fit-content;border-radius:12px;margin:0;padding:5px 9px;overflow-wrap:anywhere;white-space:pre-wrap}
 .chat-peek .msg.out {align-self:flex-end}
 .chat-peek .peek-text {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;overflow:hidden}

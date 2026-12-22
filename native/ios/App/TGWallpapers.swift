@@ -116,10 +116,50 @@ public struct TGGalleryWallpaper: Identifiable, Hashable, Sendable {
     }
 }
 
+enum TGIncomingSource: String, CaseIterable, Sendable {
+    case telegraph, auto, telegram
+
+    @available(iOS 17.0, *)
+    @MainActor func label(_ store: TGStore) -> String {
+        switch self {
+        case .telegraph: "TeleGraph"
+        case .auto: store.t("Automatic")
+        case .telegram: store.t("Original Telegram")
+        }
+    }
+
+    /// The editor also needs to preview the tinted base before the server sees an edit.
+    static func official(_ accent: String, tinted: Bool) -> String {
+        guard tinted, accent.count == 7, let raw = Int(accent.dropFirst(), radix: 16) else { return "#1d1d1d" }
+        let rgb = raw == 0x0088ff ? 0x2ea6ff : raw
+        let r = Double((rgb >> 16) & 255) / 255
+        let g = Double((rgb >> 8) & 255) / 255
+        let b = Double(rgb & 255) / 255
+        let value = max(r,g,b), delta = value - min(r,g,b)
+        var hue = 0.0
+        if delta > 0 {
+            if value == r { hue = (g - b) / delta }
+            else if value == g { hue = (b - r) / delta + 2 }
+            else { hue = (r - g) / delta + 4 }
+            if hue < 0 { hue += 6 }
+        }
+        let h = min(6, hue * 1.024)
+        let saturation = value > 0 ? delta / value * 0.585 : 0
+        func channel(_ n: Double) -> Int {
+            let k = (n + h).truncatingRemainder(dividingBy: 6)
+            let factor = max(0.0, min(k, 4 - k, 1))
+            return Int((max(value, 0.18) * 0.25 * (1 - saturation * factor) * 255).rounded())
+        }
+        return String(format: "#%02x%02x%02x", channel(5), channel(3), channel(1))
+    }
+}
+
 /// One variant of a Telegram theme. General day/night choices may have different ids.
 public struct TGChatPalette: Hashable, Sendable {
     let id: String
     var accent, outbox, incoming: String
+    let incomingOfficial: String
+    let incomingCustom, incomingTinted: Bool
     var outgoing, colors, incomingColors, accentColors: [String]
     var animated, motion: Bool
     var pattern, photo: String
@@ -137,6 +177,10 @@ public struct TGChatPalette: Hashable, Sendable {
         outbox = color("outbox") ?? tint
         incoming = color("incoming") ?? "#ffffff"
         incomingColors = list("incoming_colors")
+        incomingTinted = value["incoming_tinted"]?.bool ?? (incoming.lowercased() == "#25354a")
+        incomingCustom = value["incoming_custom"]?.bool ?? (!incomingColors.isEmpty ||
+            !["#25354a", "#182533"].contains(incoming.lowercased()))
+        incomingOfficial = color("incoming_telegram") ?? TGIncomingSource.official(tint, tinted: incomingTinted)
         accentColors = list("accent_colors")
         if let first = incomingColors.first { incoming = first }
         if let first = accentColors.first { accent = first }
@@ -185,6 +229,26 @@ public struct TGWallpaperLook: Hashable, Sendable {
     func palette(_ peer: Int64, dark: Bool) -> TGChatPalette? {
         themes[String(peer)]?.variant(dark) ?? themes["all"]?.variant(dark)
     }
+    var incomingSource: TGIncomingSource = .auto
+    var sourceChats: [String: TGIncomingSource] = [:]
+    var sourceThemes: [String: TGIncomingSource] = [:]
+    var adaptiveIncoming = false
+    var adaptiveChats: [String: Bool] = [:]
+    var adaptiveThemes: [String: Bool] = [:]
+
+    func source(_ peer: Int64, dark: Bool) -> TGIncomingSource? {
+        guard adapts(peer, dark: dark) else { return nil }
+        if let own = sourceChats[String(peer)] { return own }
+        if let palette = palette(peer, dark: true), let own = sourceThemes[palette.id] { return own }
+        return incomingSource
+    }
+
+    func adapts(_ peer: Int64, dark: Bool) -> Bool {
+        guard dark else { return false }
+        if let own = adaptiveChats[String(peer)] { return own }
+        if let palette = palette(peer, dark: true), let value = adaptiveThemes[palette.id] { return value }
+        return adaptiveIncoming
+    }
     public var choices: [String: TGWallpaperChoice] = [:]
     /// «Usar los fondos de chat de Telegram cuando estén disponibles».
     public var follow = false
@@ -196,6 +260,15 @@ public struct TGWallpaperLook: Hashable, Sendable {
     init() {}
 
     init(_ appearance: JSONValue?) {
+        func source(_ value: JSONValue) -> TGIncomingSource? {
+            value.string.flatMap(TGIncomingSource.init(rawValue:))
+        }
+        incomingSource = appearance?["incoming_source"].flatMap(source) ?? .auto
+        sourceChats = appearance?["incoming_source_chats"]?.object?.compactMapValues(source) ?? [:]
+        sourceThemes = appearance?["incoming_source_themes"]?.object?.compactMapValues(source) ?? [:]
+        adaptiveIncoming = appearance?["adaptive_incoming"]?.bool ?? false
+        adaptiveChats = appearance?["adaptive_incoming_chats"]?.object?.compactMapValues(\.bool) ?? [:]
+        adaptiveThemes = appearance?["adaptive_incoming_themes"]?.object?.compactMapValues(\.bool) ?? [:]
         themes = appearance?["chat_themes"]?.object?.compactMapValues(TGChatTheme.init) ?? [:]
         for (key, value) in appearance?["chat_wallpapers"]?.object ?? [:] where !key.hasPrefix("_") {
             if let choice = TGWallpaperChoice(value) { choices[key] = choice }
@@ -1015,6 +1088,31 @@ public final class TGWallpapers: ObservableObject {
         let records = TGGalleryWallpaper.list(try await api.wallpaperGallery(account: .string(owner)))
         guard current(owner) else { throw CancellationError() }
         return records.filter(\.hasFile)
+    }
+
+    /// Local only. A null exception follows the next level of the preference.
+    func adapt(_ enabled: Bool?, peer: String? = nil, theme: String? = nil,
+               changeToggle: Bool = true, source: TGIncomingSource? = nil, changeSource: Bool = false) async throws {
+        guard let owner = account, current(owner) else { throw CancellationError() }
+        var changes: [String: JSONValue] = [:]
+        if let target = peer ?? theme {
+            let suffix = peer == nil ? "_theme" : "_chat"
+            if changeToggle {
+                changes["adaptive_incoming" + suffix] = .object(["target": .string(target),
+                                                                "enabled": enabled.map(JSONValue.bool) ?? .null])
+            }
+            if changeSource {
+                changes["incoming_source" + suffix] = .object(["target": .string(target),
+                                                               "source": source.map { .string($0.rawValue) } ?? .null])
+            }
+        } else {
+            if changeToggle, let enabled { changes["adaptive_incoming"] = .bool(enabled) }
+            if changeSource, let source { changes["incoming_source"] = .string(source.rawValue) }
+        }
+        guard !changes.isEmpty else { return }
+        let answer = try await api.appearance(values: .object(changes), account: .string(owner))
+        guard current(owner) else { throw CancellationError() }
+        update(answer)
     }
 
     func setTheme(_ chat: TGChat, id: String, dark: Bool, name: String = "", settings: JSONValue? = nil) async throws {
