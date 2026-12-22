@@ -136,7 +136,7 @@ class GroupCallManager(CallManager):
         from .mac_media_access import ensure_media_access
         await ensure_media_access(video)
 
-    async def start(self, peer, video=False, *, conference=False, create=False, view_only=False):
+    async def start(self, peer, video=False, *, conference=False, create=False, view_only=False, link_call=None, live_call=None):
         async with self._lock:
             if self._closed or self._call:
                 raise CallError('Another call is already active')
@@ -146,14 +146,32 @@ class GroupCallManager(CallManager):
             try:
                 if type(view_only) is not bool or (view_only and (video or conference or create)):
                     raise ValueError('Invalid view-only call option')
-                entity = await asyncio.wait_for(self.client.get_entity(peer), 15)
+                if live_call is not None:
+                    if conference or create or link_call is not None or not isinstance(live_call, types.InputGroupCall):
+                        raise CallError('Invalid live story')
+                    entity = await asyncio.wait_for(self.client.get_entity(peer), 15)
+                    if not isinstance(entity, (types.User, types.Channel)):
+                        raise CallError('Invalid story owner')
+                    if not view_only and isinstance(entity, types.User) and not entity.is_self:
+                        raise CallError('Invalid story owner')
+                elif link_call is not None:
+                    # Only the conference that the caller already created. There is
+                    # no participant to ring. Self identifies this local media session.
+                    if (conference is not True or peer != 'me' or create
+                            or not isinstance(link_call, types.InputGroupCall)):
+                        raise CallError('Invalid conference link')
+                    entity = await asyncio.wait_for(self.client.get_me(), 15)
+                    if not isinstance(entity, types.User) or not entity.is_self:
+                        raise CallError('Invalid conference owner')
+                else:
+                    entity = await asyncio.wait_for(self.client.get_entity(peer), 15)
+                    if conference:
+                        if not isinstance(entity, types.User) or entity.bot or entity.deleted or entity.is_self:
+                            raise CallError('Invalid conference participant')
+                    elif not isinstance(entity, (types.Channel, types.Chat)):
+                        raise CallError('Select a group or channel')
                 if self._closed:
                     raise CallError('Call service is closed')
-                if conference:
-                    if not isinstance(entity, types.User) or entity.bot or entity.deleted or entity.is_self:
-                        raise CallError('Invalid conference participant')
-                elif not isinstance(entity, (types.Channel, types.Chat)):
-                    raise CallError('Select a group or channel')
                 self._invited.clear()
                 with self._frame_lock:
                     self._tiles.clear()
@@ -162,7 +180,14 @@ class GroupCallManager(CallManager):
                 self.conference = bool(conference)
                 self.can_manage = bool(conference is True or getattr(entity, 'creator', False)
                     or getattr(getattr(entity, 'admin_rights', None), 'manage_call', False))
-                c = self._call = _Call(utils.get_peer_id(entity), False, bool(video))
+                # The media binding selects P2P for positive keys. A live story is a
+                # group session even for a personal profile. Use a private local key
+                # and pin every RPC to its exact InputGroupCall, never chatFull.call.
+                self.live_peer = utils.get_peer_id(entity) if live_call is not None else None
+                if live_call is not None:
+                    self.can_manage = not view_only
+                media_key = -(2**52 + (abs(live_call.id) % 2**51)) if live_call is not None else utils.get_peer_id(entity)
+                c = self._call = _Call(media_key, False, bool(video))
                 c.muted = view_only
                 with self._capture_lock:
                     if CallManager._capture_owner not in (None, c.token):
@@ -208,7 +233,12 @@ class GroupCallManager(CallManager):
                     self._receive_frame(c.token, key, mode, device, values)
                 self._engine = (self.media_engine or GroupMediaEngine)(self.client, c.peer, state, frame,
                     lambda key, value: self._set_emojis(c.token, key, value))
-                if created_call is not None:
+                if live_call is not None:
+                    self._engine.live_call = self._engine.known_call = live_call
+                elif link_call is not None:
+                    self._engine.link_call = link_call
+                    self._engine.known_call = link_call
+                elif created_call is not None:
                     self._engine.known_call = created_call
                 proxy = getattr(self._engine, 'proxy', None)
                 if proxy is not None:

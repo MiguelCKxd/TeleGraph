@@ -12,6 +12,18 @@ class NewsFeedTests(IsolatedAsyncioTestCase):
         return types.Message(id=ident, peer_id=types.PeerChannel(channel),
                              date=datetime.fromtimestamp(123, timezone.utc), message='Synthetic')
 
+    def test_mobile_name_colour_without_a_joined_dialog(self):
+        from types import SimpleNamespace
+        from tg_ascii.news_feed import _posts
+        channel = SimpleNamespace(title="Channel", broadcast=True, min=False, noforwards=False, color=types.PeerColor(color=0),
+                                  profile_color=types.PeerColor(color=15))
+        messages = [self.message(1, 26)]
+        self.assertNotIn("color", _posts(messages, {1:channel})[0])
+        self.assertEqual(_posts(messages, {1:channel}, True)[0]["color"], 0)
+        channel.color = SimpleNamespace(accent_color=0x456789, dark_accent_color=0)
+        self.assertEqual(_posts(messages, {1:channel}, True)[0]["peer_style"],
+                         {"light":["#456789"], "dark":["#000000"]})
+
     async def test_added_cursor_uses_oldest_and_preserves_channel_identity(self):
         rows = [self.message(12, 4), self.message(10, 4), self.message(10, 4)]
         feed = types.feed.FeedMessages(rows, [], [])

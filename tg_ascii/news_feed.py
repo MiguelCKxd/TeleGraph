@@ -124,6 +124,18 @@ def _posts(messages, chats, embedded_previews=False):
                      'date':int(message.date.timestamp())})
         row = rows[-1]
         row.update(views=message.views or 0, protected=not shareable, duration=0)
+        if embedded_previews:
+            # Feed recommendations need not belong to the dialog list. Carry
+            # just the channel name palette, never its unrelated profile colour.
+            name = getattr(channel, 'color', None)
+            ident = getattr(name, 'color', None)
+            if type(ident) is int and ident >= 0:
+                row['color'] = ident
+            elif type(getattr(name, 'accent_color', None)) is int:
+                light = name.accent_color
+                dark = getattr(name, 'dark_accent_color', None)
+                row['peer_style'] = {'light': ['#%06x' % (light & 0xFFFFFF)],
+                                     'dark': ['#%06x' % ((dark if type(dark) is int else light) & 0xFFFFFF)]}
         if shareable and isinstance(media, types.MessageMediaDocument):
             video = next((a for a in getattr(media.document, 'attributes', ())
                           if isinstance(a, types.DocumentAttributeVideo)), None)

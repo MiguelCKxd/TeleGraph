@@ -51,6 +51,21 @@ class GroupMediaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sender._pending_state, {})
         self.assertEqual(sender._send_queue._deque, [])
 
+    async def test_join_by_link_cannot_create_or_ring_a_second_conference(self):
+        link = self.engine.link_call = types.InputGroupCall(678, 4321)
+        for count in (0, 3):
+            adapter = NS(get_input_call=AsyncMock(), join_group_call=AsyncMock(return_value='joined'))
+            self.engine.library = NS(_app=NS(mtproto_client=adapter))
+            self.engine.client = AsyncMock(return_value=NS(call=types.GroupCall(
+                678, 4321, count, 10, 1, conference=True, creator=True)))
+            mode = await self.engine._link_conference()
+            self.assertEqual(mode, 678 if count else True)
+            self.assertIs(await adapter.get_input_call(self.engine.peer, 678 if count else None), link)
+            if not count:
+                self.assertEqual(await adapter.create_conference_call(self.engine.peer, 'data', True, b'', 1), 'joined')
+                self.assertIsInstance(adapter.join_group_call.await_args.args[3], types.InputPeerSelf)
+            self.engine.library = None
+
     async def test_server_timeout_retries_conference_with_the_original_random_id(self):
         from telethon import errors
 
