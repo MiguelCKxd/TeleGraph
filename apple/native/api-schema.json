@@ -8181,6 +8181,7 @@
    "method": "GET",
    "path": "/background",
    "query": [
+    "bubble",
     "name"
    ]
   },
@@ -8189,6 +8190,7 @@
    "path": "/chat-wallpaper",
    "query": [
     "account",
+    "bubble",
     "name",
     "preview"
    ]

@@ -241,12 +241,14 @@ private fun TGToolReading(
 internal fun TGToolChoices(
     store: TGStore, sheet: androidx.compose.material3.SheetState, modern: Boolean, title: String,
     items: List<Pair<String, () -> Unit>>, gone: () -> Unit, close: () -> Unit,
+    footer: @Composable () -> Unit = {},
 ) {
     val theme = LocalTGTheme.current
     if (!modern) {
         TGSheet(gone, sheet, title) {
             Column(Modifier.weight(1f, fill = false).tgSheetCap(0.55f).verticalScroll(rememberScrollState())) {
                 items.forEach { (text, action) -> TGSheetItem(text, onClick = action) }
+                footer()
             }
             TGSheetItem(store.t("Cancelar"), onClick = close)
         }
@@ -259,6 +261,7 @@ internal fun TGToolChoices(
                         modifier = Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                             .clickable(role = Role.Button, onClick = action).padding(horizontal = 8.dp, vertical = 13.dp))
                 }
+                footer()
             }
         }
     }

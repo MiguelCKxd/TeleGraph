@@ -34,13 +34,60 @@ window.tgChatThemes = (() => {
     const readable = valid(accent) && !mixed && (a < lo ? (lo+.05)/(a+.05) : (a+.05)/(hi+.05)) >= 4.5;
     return {value, ink, accent:readable ? accent : ink};
   }
+  function customIncoming(palette) {
+    if (typeof palette?.incoming_custom === 'boolean') return palette.incoming_custom;
+    return colors(palette?.incoming_colors).length > 0 ||
+      (valid(palette?.incoming) && !['#182533','#25354a'].includes(palette.incoming.toLowerCase()));
+  }
+  // Match Telegram's tinted night preset while the accent picker is being dragged.
+  function tintedIncoming(accent) {
+    const hex = accent.toLowerCase() === '#0088ff' ? '#2ea6ff' : accent;
+    const [r,g,b] = hex.slice(1).match(/../g).map(c=>parseInt(c,16)/255);
+    const high = Math.max(r,g,b), delta = high - Math.min(r,g,b);
+    const hue = !delta ? 0 : high === r ? (g-b)/delta : high === g ? 2+(b-r)/delta : 4+(r-g)/delta;
+    const h = Math.min(6,(hue < 0 ? hue + 6 : hue) * 1.024);
+    const s = high ? delta/high * .585 : 0, v = Math.max(.18, high) * .25;
+    return '#' + [5,3,1].map(n=>{
+      const k = (n+h)%6, channel = v * (1-s*Math.max(0,Math.min(k,4-k,1)));
+      return Math.round(channel*255).toString(16).padStart(2,'0');
+    }).join('');
+  }
+  // Resolve only the painted colour. The user's stored stops remain untouched.
+  function adaptiveStyle(peer, palette, slot, theme) {
+    if (!adaptiveIncoming(peer,theme,slot)) return null;
+    const source = incomingChoice('incoming_source', peer, theme, slot);
+    if (source === 'telegraph') return null;
+    if (source !== 'telegram') {
+      const gradient = state.settings?.color_gradients?.[slot]?.bubble_in;
+      if (gradient && [gradient.start,gradient.end,gradient.ink].every(valid)) {
+        return {value:'linear-gradient(135deg, ' + gradient.start + ', ' + gradient.end + ')', ink:gradient.ink, accent:gradient.ink};
+      }
+      if (customIncoming(palette)) return null;
+      const manual = state.settings?.bubble_in_color;
+      if (valid(manual)) return bubble([manual], palette?.accent);
+    }
+    const tinted = palette?.incoming_tinted ?? (valid(palette?.incoming) && palette.incoming.toLowerCase() === '#25354a');
+    const official = valid(palette?.incoming_telegram) ? palette.incoming_telegram :
+      tinted && valid(palette?.accent) ? tintedIncoming(palette.accent) : '#1d1d1d';
+    return {...bubble([official], palette?.accent), official};
+  }
   function paint(node, peer) {
     const themes = state.appearance?.chat_themes;
     const palette = themes?.[String(peer)]?.[mode()] || themes?.all?.[mode()];
-    if (!palette && !node.hasAttribute('data-chat-theme')) return;
+    const incoming = state.settings?.bubbles !== false && adaptiveStyle(peer,palette,mode());
+    if (!palette && !incoming && !node.hasAttribute('data-chat-theme') && !node.hasAttribute('data-theme-in')) return;
     const root = document.documentElement;
     const effect = (key, value) => value ? node.style.setProperty(key, value) : node.style.removeProperty(key);
     node.toggleAttribute('data-chat-theme', !!palette);
+    for (const key of ['text','metadata']) {
+      const ink = state.appearance?.presentation?.['incoming_' + key + '_color'];
+      let replacement = '';
+      if (incoming?.official && valid(ink)) {
+        const a = luminance(ink), b = luminance(incoming.official);
+        if ((Math.max(a,b)+.05) / (Math.min(a,b)+.05) < 4.5) replacement = incoming.ink;
+      }
+      effect('--ui-incoming-' + key, replacement);
+    }
     const custom = root.hasAttribute('data-accent-gradient');
     const accent = !custom && valid(palette?.accent) ? palette.accent : '';
     effect('--accent', accent);
@@ -52,7 +99,8 @@ window.tgChatThemes = (() => {
                                             ['out', colors(palette?.outgoing), palette?.outbox]]) {
       const prefix = 'bubble-' + direction;
       // As on native, only a deliberate local gradient takes precedence over a Telegram palette.
-      const style = stops.length && !root.hasAttribute('data-' + prefix + '-gradient') ? bubble(stops, accent, animated) : null;
+      const style = direction === 'in' && incoming ? incoming :
+        stops.length && !root.hasAttribute('data-' + prefix + '-gradient') ? bubble(stops, accent, animated) : null;
       node.toggleAttribute('data-theme-' + direction, !!style);
       if (direction === 'out') node.toggleAttribute('data-moving-bubbles', !!style && !!animated && stops.length > 1);
       effect('--' + prefix, style?.value);
@@ -83,18 +131,24 @@ window.tgChatThemes = (() => {
       else ask(chat.name + ' · ' + t('Visible to everyone in this chat.'), submit, back);
     }
     const themeTitle = row => row ? [...new Set([row.emoticon,row.name].filter(Boolean))].join(' ') : t('Default');
+    function adaptation(row, box, surface) {
+      box.updateIncoming?.(row || {});
+      paintIncomingField(box, adaptiveIncoming(target, row || {}, slot), surface || {background:box.style.backgroundImage});
+    }
     function preview(palette, large = false) {
       const box = h('div', {class:'theme-sample' + (large ? ' large' : ''), 'aria-hidden':'true'});
       box.style.backgroundImage = background(palette);
       for (const [stops, accent, label] of [[colors(palette?.incoming_colors || [palette?.incoming]),palette?.accent,t('Reply to your message')],
                                            [colors(palette?.outgoing),palette?.outbox,t('Messages')]]) {
         const sample = h('span', {}, large ? label : '');
-        if (stops.length) {
-          const style = bubble(stops, accent);
-          sample.style.background = style.value;
-          sample.style.color = style.ink;
-          sample.style.borderInlineStartColor = style.accent;
-        }
+        const base = stops.length ? bubble(stops, accent) : null;
+        const fill = style => {
+          sample.style.background = style?.value || '';
+          sample.style.color = style?.ink || '';
+          sample.style.borderInlineStartColor = style?.accent || '';
+        };
+        fill(base);
+        if (large && !box.firstChild) box.updateIncoming = theme => fill(adaptiveStyle(target,palette,slot,theme) || base);
         box.append(sample);
       }
       return box;
@@ -135,8 +189,15 @@ window.tgChatThemes = (() => {
       if (row && !row[slot]) slot = slot === 'dark' ? 'light' : 'dark';
       function detail() {
         const link = /^https:\/\/t\.me\/addtheme\/[a-zA-Z0-9_-]+$/.test(row?.link || '') ? row.link : null;
+        const palette = row?.[slot], id = palette?.id || row?.id;
+        const box = preview(palette, true);
+        const file = palette?.file || (id && id === current() && installed()?.[slot]?.file);
+        const surface = file && wallpaperSurface(file);
+        if (surface) box.style.backgroundImage = surface.background;
+        const update = () => adaptation(row, box, surface);
         show(themeTitle(row), [
-          variant(detail), preview(row?.[slot], true),
+          variant(detail), box,
+          id && palette && adaptiveIncomingControl('theme', id, update),
           !general && h('p', {class:'muted'}, t('Visible to everyone in this chat.')),
           (!row || row[slot]) && button(t('Apply'), () => apply(row?.id || '', detail), 'primary'),
           general && row && button(t(row.creator ? 'Edit theme' : 'Edit a copy'), () => edit(row)),
@@ -145,6 +206,7 @@ window.tgChatThemes = (() => {
             catch (err) { if (active() && err.name !== 'AbortError') await copy(link); }
           })
         ], catalog);
+        update();
       }
       detail();
     }
@@ -158,6 +220,7 @@ window.tgChatThemes = (() => {
       const initialColors = colors(source?.colors);
       const initialOutgoing = colors(source?.outgoing);
       const draft = {
+        incoming_tinted:source?.incoming_tinted,
         accent:source?.accent || (dark ? '#78bdff' : '#1884cb'),
         outbox:source?.outbox || (dark ? '#dfedff' : '#166141'),
         incoming:original?.incoming || (dark ? '#182533' : '#ffffff'),
@@ -169,9 +232,16 @@ window.tgChatThemes = (() => {
         accent_colors:colors(source?.accent_colors || [source?.accent || (dark?'#78bdff':'#1884cb')])
       };
       const before = draft.colors.slice();
+      const beforeIncoming = draft.incoming_colors.join();
       const name = h('input', {type:'text', maxlength:128, required:true, value:row?.name || ''});
       name.oninput = () => name.setCustomValidity('');
       const canvas = h('div', {});
+      let renderedSurface;
+      function rendered(file) {
+        renderedSurface = wallpaperSurface(file,true);
+        canvas.firstChild.style.backgroundImage = renderedSurface.background;
+        adaptation(row, canvas.firstChild, renderedSurface);
+      }
       const angle = h('input', {type:'range', min:0, max:315, step:45, value:draft.rotation});
       const strength = h('input', {type:'range', min:0, max:100, step:1, value:Math.abs(draft.intensity)});
       const [silhouetteRow, silhouettes] = check(t('Colored silhouettes'), draft.intensity < 0);
@@ -194,7 +264,7 @@ window.tgChatThemes = (() => {
         if(draft.photo)photoRow.append(blurRow,labelled(t('Dimming'),dim),button(t('Preview'),()=>{
           run(async()=>{await patterns();if(active())return api('apply_chat_wallpaper',{account,target,source:'gallery',
             catalog_id:draft.photo,preview:true,options:{blur:blur.checked,motion:motion.checked,dimming:Number(dim.value)}},reads.signal);
-          },result=>{if(result?.file)canvas.firstChild.style.backgroundImage='url("'+wallpaperUrl(result.file,true)+'")';});
+          },result=>{if(result?.file)rendered(result.file);});
         }));
       };
       const reduced = () => state.settings?.reduce_animations || matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -213,7 +283,11 @@ window.tgChatThemes = (() => {
         play.disabled = draft.colors.length < 2 || reduced() || !Element.prototype.animate;
         animated.disabled = draft.outgoing.length < 2;
         draft.accent=draft.accent_colors[0];
+        draft.incoming_telegram = source?.accent === draft.accent ? source?.incoming_telegram : undefined;
+        draft.incoming_custom = customIncoming(source) || draft.incoming_colors.join() !== beforeIncoming;
         canvas.replaceChildren(preview(draft,true));
+        renderedSurface = undefined;
+        adaptation(row, canvas.firstChild);
       };
       angle.oninput = () => { draft.rotation = Number(angle.value); sample(); };
       silhouettes.onchange = () => {
@@ -267,7 +341,7 @@ window.tgChatThemes = (() => {
             return api('apply_chat_wallpaper', {account,target,source:'gallery',catalog_id:draft.pattern,preview:true,
               options:{colors:draft.colors,rotation:draft.rotation,intensity:draft.intensity}}, reads.signal);
           }, result => {
-            if (result?.file) canvas.firstChild.style.backgroundImage = 'url("' + wallpaperUrl(result.file, true) + '")';
+            if (result?.file) rendered(result.file);
           });
         }));
       }
@@ -279,7 +353,8 @@ window.tgChatThemes = (() => {
           original.intensity === (draft.photo?Number(dim.value):draft.intensity) && original.pattern === draft.pattern.split('-d')[0];
         const settings = {keep_background:keep, colors:draft.colors, rotation:draft.rotation,
           intensity:draft.photo?Number(dim.value):draft.intensity, pattern:draft.pattern,photo:draft.photo, outgoing:draft.outgoing,
-          motion:motion.checked,blur:blur.checked,incoming_colors:draft.incoming_colors,accent_colors:draft.accent_colors,
+          motion:motion.checked,blur:blur.checked,accent_colors:draft.accent_colors,
+          ...(draft.incoming_custom ? {incoming_colors:draft.incoming_colors} : {}),
           accent:draft.accent, outbox:draft.outbox, animated:animated.checked && draft.outgoing.length > 1,
           source_id:row && !row.creator ? row.id : ''};
         run(async () => {
@@ -295,6 +370,8 @@ window.tgChatThemes = (() => {
         h('div', {class:'theme-stops'}, stops('accent_colors',t('Accent colors')+' · '+t('Only on this device')),
           labelled(t('Messages'),color(t('Messages'),draft.outbox,c => {draft.outbox=c;}))),
         stops('incoming_colors',t('Incoming messages')+' · '+t('Only on this device')),
+        row?.creator && adaptiveIncomingControl('theme', original?.id || row.id,
+          () => adaptation(row, canvas.firstChild, renderedSurface)),
         stops('outgoing', t('Messages')), animatedRow, button(t('Save to Telegram'), save, 'primary')
       ], catalog);
     }

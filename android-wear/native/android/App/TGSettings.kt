@@ -428,7 +428,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
         val font = (look("font") as? String).orEmpty()
         if (fonts.none { it.first == font }) (apple + android).firstOrNull { it.first == font }?.let { fonts += it }
         val colour = { key: String, label: String, fallback: String -> TGSettingRow.Colour("s:$key", t(label), text(key), fallback) }
-        val main = TGSettingSection("", listOf(
+        val main = TGSettingSection("", listOfNotNull(
             TGSettingRow.Choice("s:language", t("Idioma"), text("language"), mutable.value.languages),
             TGSettingRow.Field("s:app_display_name", t("Nombre visible de la app"), text("app_display_name"), "TeleGraph", 64),
             TGSettingRow.Button("a:reset_name", t("Restablecer nombre")),
@@ -441,6 +441,11 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
             colour("accent_end_color", "Accent gradient end", "strong"),
             colour("bubble_in_color", "Color de burbujas recibidas", "panel"),
             colour("bubble_in_end_color", "Incoming bubble gradient end", "panel"),
+            TGSettingRow.Toggle("l:adaptive_incoming", t("Adapt incoming bubbles to wallpaper"),
+                look("adaptive_incoming") == true, t("Light themes keep incoming bubbles opaque.")),
+            if (look("adaptive_incoming") == true) TGSettingRow.Choice("l:incoming_source", t("Incoming bubble color source"),
+                (TGIncomingMode.parse(look("incoming_source")) ?: TGIncomingMode.AUTO).code,
+                TGIncomingMode.entries.map { TGSettingOption(it.code, it.title(t)) }) else null,
             colour("bubble_out_color", "Color de burbujas enviadas", "selected"),
             colour("bubble_out_end_color", "Outgoing bubble gradient end", "selected"),
             TGSettingRow.Choice("l:font", t("Typeface"), font, fonts.map { TGSettingOption(it.first, it.second) }),
@@ -689,6 +694,47 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     /** A switch: the setting, the appearance, the composition or a complex feature, the other way round. */
     suspend fun flip(row: TGSettingRow.Toggle) = set(row.key, !row.on)
 
+    /** Patch a single override. Null removes it without rewriting other chats or the Telegram theme. */
+    internal suspend fun setIncoming(peer: String?, palette: String?, enabled: Boolean?): Boolean {
+        val target = peer ?: palette ?: return enabled != null && set("l:adaptive_incoming", enabled)
+        if (target.isBlank()) return false
+        return set(if (peer != null) "l:adaptive_incoming_chat" else "l:adaptive_incoming_theme",
+            JSONObject().put("target", target).put("enabled", enabled ?: JSONObject.NULL))
+    }
+
+    internal suspend fun setIncomingSource(peer: String?, palette: String?, source: TGIncomingMode?): Boolean {
+        val target = peer ?: palette ?: return source != null && set("l:incoming_source", source.code)
+        if (target.isBlank()) return false
+        return set(if (peer != null) "l:incoming_source_chat" else "l:incoming_source_theme",
+            JSONObject().put("target", target).put("source", source?.code ?: JSONObject.NULL))
+    }
+
+    /** One local write after Telegram assigns an ID. The draft's settings never contain these keys. */
+    internal suspend fun setIncomingDraft(id: String, draft: TGThemeDraft): Boolean {
+        if (id.isBlank() || !current()) return false
+        val changes = JSONObject()
+        if (draft.incomingChanged) changes.put("adaptive_incoming_theme",
+            JSONObject().put("target", id).put("enabled", draft.adaptiveIncoming ?: JSONObject.NULL))
+        if (draft.sourceChanged) changes.put("incoming_source_theme",
+            JSONObject().put("target", id).put("source", draft.incomingSource?.code ?: JSONObject.NULL))
+        return changes.length() == 0 || writes.withLock { current() && saveLook(changes) }
+    }
+
+    /** A wallpaper editor may sit over another Settings instance, including an active search. */
+    internal fun reflectIncoming(enabled: Boolean, source: TGIncomingMode? = null) {
+        if (!current()) return
+        val switch = "l:adaptive_incoming" !in pending && (look("adaptive_incoming") == true) != enabled
+        val mode = source != null && "l:incoming_source" !in pending &&
+            (TGIncomingMode.parse(look("incoming_source")) ?: TGIncomingMode.AUTO) != source
+        if (!switch && !mode) return
+        mutable.update { state ->
+            val copy = JSONObject(state.look.toString())
+            if (switch) copy.put("adaptive_incoming", enabled)
+            if (mode) copy.put("incoming_source", source?.code)
+            state.copy(look = copy)
+        }
+    }
+
     // 5.1: a switch did not move until the core answered, three quick «+» counted from the same old value, and two
     // quick «Composición» changes each sent a copy of the whole presentation, so the second undid the first. The
     // settings, look and composition values now change here at once ([pending] keeps them over answers that
@@ -775,6 +821,7 @@ class TGSettings(private val store: TGStore, private val platform: String = "And
     /** The appearance (api_appearance); the native look follows it. */
     suspend fun saveLook(values: JSONObject): Boolean {
         val result = call { api.appearance(values = values, account = account) as? JSONObject }?.getOrNull() ?: return false
+        if (values.keys().asSequence().any { it.startsWith("adaptive_incoming") || it.startsWith("incoming_source") }) store.wallpapers.update(result)
         adopt(result)
         return true
     }

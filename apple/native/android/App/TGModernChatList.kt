@@ -21,7 +21,6 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
@@ -101,8 +100,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
@@ -110,7 +107,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -135,7 +131,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -1213,16 +1208,9 @@ private class TGModernFirstRow { var id: Long? = null }
 @Composable
 private fun TGModernSwipeRow(store: TGStore, chat: TGChat, enabled: Boolean, menu: (TGChat) -> Unit,
                              folders: (TGChat) -> Unit, profile: (TGChat) -> Unit, content: @Composable ((String) -> Unit) -> Unit) {
-    val theme = LocalTGTheme.current
-    val haptic = LocalHapticFeedback.current
     val current by rememberUpdatedState(chat)
-    // The web reads the finger's direction on screen; in right-to-left layouts «start» is the right.
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val toEnd = if (rtl) theme.swipeLeft else theme.swipeRight
-    val toStart = if (rtl) theme.swipeRight else theme.swipeLeft
     val perform: (String) -> Unit = { action ->
         val row = current
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         // 5.1: the work ran in the row's own scope; archiving takes the row out of the list at once, which cancelled
         // the call to Telegram halfway and the chat came back. It runs in the store's, as the chat's sheet does.
         when (action) {
@@ -1236,58 +1224,8 @@ private fun TGModernSwipeRow(store: TGStore, chat: TGChat, enabled: Boolean, men
             else -> menu(row)
         }
     }
-    val swipe = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            when (value) {
-                SwipeToDismissBoxValue.StartToEnd -> perform(toEnd)
-                SwipeToDismissBoxValue.EndToStart -> perform(toStart)
-                SwipeToDismissBoxValue.Settled -> Unit
-            }
-            false
-        },
-        positionalThreshold = { it * 0.32f },
-    )
-    SwipeToDismissBox(
-        // 4.2: the card grows from the row's photo (TGModernChatRowView); from the row when photos are hidden.
-        modifier = if (LocalTGTheme.current.presentation.listAvatars) Modifier else Modifier.tgHeroSource(LocalTGHero.current, chat.id),
-        state = swipe,
-        enableDismissFromStartToEnd = enabled && toEnd != "none",
-        enableDismissFromEndToStart = enabled && toStart != "none",
-        backgroundContent = {
-            val direction = swipe.dismissDirection
-            val action = if (direction == SwipeToDismissBoxValue.StartToEnd) toEnd else toStart
-            val armed = swipe.targetValue != SwipeToDismissBoxValue.Settled
-            val color by animateColorAsState(
-                if (direction == SwipeToDismissBoxValue.Settled) Color.Transparent else when (action) {
-                    "read" -> Color(0xFF2F7DE1)
-                    "pin" -> Color(0xFFF0932B)
-                    "archive" -> Color(0xFF6D7A72)
-                    "mute" -> Color(0xFF5B5FC7)
-                    else -> theme.selected
-                }, label = "swipe")
-            val grow by animateFloatAsState(if (armed) 1.15f else 0.85f, theme.spring(), label = "icon")
-            Box(Modifier.fillMaxSize().background(color).padding(horizontal = 28.dp),
-                contentAlignment = if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd) {
-                if (direction != SwipeToDismissBoxValue.Settled) {
-                    val (icon, label) = when (action) {
-                        "read" -> (if (chat.hasUnread) TGModernIcons.Read else Icons.Filled.Email) to
-                            (if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido")
-                        "pin" -> TGModernIcons.Pin to (if (chat.pinned) "Desfijar" else "Fijar")
-                        "archive" -> (if (chat.archived) TGModernIcons.Unarchive else TGModernIcons.Archive) to
-                            (if (chat.archived) "Desarchivar" else "Archivar")
-                        "mute" -> (if (chat.muted) TGModernIcons.Sound else TGModernIcons.Muted) to
-                            (if (chat.muted) "Activar sonido" else "Silenciar")
-                        else -> Icons.Filled.MoreVert to "Menú del chat"
-                    }
-                    val tint = if (action in setOf("read", "pin", "archive", "mute")) Color.White else theme.strong
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.scale(grow)) {
-                        Icon(icon, null, tint = tint)
-                        Text(store.t(label), style = theme.style(TGTextStyle.CAPTION2, color = tint), maxLines = 1)
-                    }
-                }
-            }
-        },
-    ) { content(perform) }
+    TGChatSwipe(store, chat, enabled, perform,
+        modifier = if (LocalTGTheme.current.presentation.listAvatars) Modifier else Modifier.tgHeroSource(LocalTGHero.current, chat.id)) { content(perform) }
 }
 
 /** One chat: photo, name, time and ticks over the last message, typing or draft, and its badges. */

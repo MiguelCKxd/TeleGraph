@@ -1,12 +1,12 @@
-# TeleGraph 5.3.2
+# TeleGraph 5.3.2 (5)
 
 TeleGraph es un cliente independiente de Telegram para ordenadores, teléfonos, tabletas y relojes. En Apple TV puedes leer las conversaciones y publicaciones que elijas compartir desde el iPhone. En iPhone, iPad y Android puedes elegir entre los diseños Web, Clásico y Moderno.
 
 Noticias reúne publicaciones para las cuentas con acceso al servicio de Telegram. Al abrir una publicación puedes volver al mensaje de origen. Las historias ofrecen las reacciones y acciones que Telegram permite en cada una. El escritorio incorpora comunidades con temas y un gestor de descargas por cuenta. Las conversaciones se pueden exportar a HTML o JSON. En Apple TV se puede pedir la exportación en el iPhone y responder dentro de TeleGraph a avisos de chats autorizados.
 
-La versión 5.3.2 incorpora mejoras en la vista previa de los chats, las historias y la selección de amigos cercanos en los clientes compatibles.
+En temas oscuros puedes adaptar las burbujas recibidas al fondo. En Android se ha actualizado el gesto de deslizar en la lista de chats.
 
-Esta versión usa la compilación 3 para iOS, iPadOS y Apple Watch y la compilación 1 para las demás plataformas.
+Esta entrega reúne la compilación 5 de iOS, iPadOS y Apple Watch, la 3 de Android y Wear OS y la 4 de escritorio. Apple TV sigue en la compilación 1.
 
 ## Instalación e inicio de sesión
 
@@ -29,7 +29,7 @@ Si tienes TeleGraph de escritorio 3.5.1 o anterior, actualiza con el instalador,
 
 ## Compilar el proyecto
 
-Android, Wear OS y Wear OS Legacy comparten la revisión móvil [5f5549b](https://github.com/MiguelCKxd/TeleGraph/tree/5f5549b072b53897451260d6769bf8ad189c227b).
+Fuentes de Android [744fec7](https://github.com/MiguelCKxd/TeleGraph/tree/744fec7a503fdefa7b9679cdca59bfc22e8b72c3) y de Wear OS y Wear OS Legacy [a4b5b0a](https://github.com/MiguelCKxd/TeleGraph/tree/a4b5b0a8ac32058cf0467d04d04d636211a88f63).
 
 Las cuatro carpetas proceden exclusivamente de las revisiones públicas indicadas en [SOURCE-REVISIONS.json](SOURCE-REVISIONS.json). Las guías de cada plataforma explican herramientas, dependencias y configuración de compilación.
 

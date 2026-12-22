@@ -241,38 +241,24 @@ private struct TGHeaderBlur: UIViewRepresentable {
 /// The conversation preference is independent of every list preference.
 @available(iOS 17.0, *)
 struct TGChatTopFade: View {
-    let art: TGChatHeaderArt.Sample?
     @Environment(\.tgTheme) private var theme
     @Environment(\.accessibilityReduceTransparency) private var reduced
 
     var body: some View {
         GeometryReader { proxy in
             let bar = TGListBarBounds(proxy)
-            // ChatControllerNode and WallpaperEdgeEffectNodeImpl use a
-            // different falloff from the list, tied to the wallpaper itself.
-            let height = max(100, bar.height + 34)
-            let y = bar.height + 34 - height - bar.offset
-            let alpha: Double = art == nil ? 0.85 : art?.pattern == true ? 0.75 : 0.7
-            ZStack(alignment: .top) {
-                theme.background
-                    .overlay(alignment: .topLeading) {
-                        if let art {
-                            let rect = proxy[art.bounds]
-                            TGHeaderArtLayer(sample: art, size: rect.size)
-                                .offset(x: rect.minX, y: rect.minY - y)
-                        }
-                    }
-                    .clipped()
-                    .compositingGroup()
-                    .opacity(reduced ? 1 : alpha)
-                    .mask(TGTopEdge.tintMask(height: height, length: 80))
-                if !reduced {
-                    TGHeaderBlur(length: 80, radius: 1)
-                        .frame(height: max(80, height - 24))
-                }
+            if reduced {
+                theme.bar
+                    .frame(height: bar.height)
+                    .offset(y: -bar.offset)
+            } else {
+                // Blur the already composited conversation. Painting its wallpaper
+                // again here would cover the bubbles as they cross the header.
+                let height = max(100, bar.height + 34)
+                TGHeaderBlur(length: 80, radius: 12)
+                    .frame(height: height)
+                    .offset(y: bar.height + 34 - height - bar.offset)
             }
-            .frame(height: height)
-            .offset(y: y)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

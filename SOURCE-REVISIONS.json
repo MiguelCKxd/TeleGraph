@@ -9,33 +9,34 @@
     "tree": "020b795193089148f17b950f71a493bb41b33ded"
   },
   "sources": {
-    "desktop": "7bfbfae006dff05881110ea19219efb19edba4c2",
-    "linux": "0bccdd7f45ff823a4a831056f43d357a529ce459",
-    "android-wear": "5f5549b072b53897451260d6769bf8ad189c227b",
-    "apple": "51750edaebdcc2ed1b476af125dcbd3d6b0fd3b2"
+    "desktop": "75ddfb6f110c4e30651d9a6b10c6895e4eb5d80e",
+    "linux": "52e296661a135faf481ac21d080546b2d22bcac8",
+    "android-wear": "744fec7a503fdefa7b9679cdca59bfc22e8b72c3",
+    "apple": "56aacd6a3ec908f4bbe118eb31260628fd503bbc"
   },
   "source_branches": {
-    "desktop": "escritorio-v5.3.2-build1",
-    "linux": "linux-v5.3.2-build1",
-    "android-wear": "movil-v5.3.2-build1",
-    "apple": "apple-v5.3.2-build3"
+    "desktop": "escritorio-v5.3.2-build4",
+    "linux": "linux-v5.3.2-build4",
+    "android-wear": "movil-v5.3.2-build3",
+    "apple": "apple-v5.3.2-build5"
   },
   "platform_builds": {
-    "ios_ipados_watchos_notification_extension": 3,
-    "android_wearos": 1
+    "ios_ipados_watchos_notification_extension": 5,
+    "android_wearos": 3
   },
   "public_core_branch": "nucleo-movil-v5.3.2",
   "desktop_and_linux": {
     "version": "5.3.2",
-    "build": 1
+    "build": 4
   },
   "tvos": {
     "version": "5.3.2",
     "build": 1
   },
   "wearos_sources": {
-    "branch": "movil-v5.3.2-build1",
-    "commit": "5f5549b072b53897451260d6769bf8ad189c227b",
-    "tree": "d4f92e0dbc2f274d6a7a052b1e7b6194fc38f7cb"
-  }
+    "branch": "wear-v5.3.2-build3",
+    "commit": "a4b5b0a8ac32058cf0467d04d04d636211a88f63",
+    "tree": "9769327dcb686574bfb4c2d8853c5414e5d30172"
+  },
+  "release_tag": "v5.3.2.5"
 }

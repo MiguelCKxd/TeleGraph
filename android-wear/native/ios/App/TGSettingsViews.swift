@@ -4,6 +4,7 @@
 // settings over any screen. As native/android/App/TGSettingsViews.kt.
 import PhotosUI
 import SwiftUI
+import Combine
 import UIKit
 
 @available(iOS 17.0, *)
@@ -848,6 +849,12 @@ private struct TGSettingsSheets: ViewModifier {
                 TGSettingsSheetView(store: store, settings: settings, modern: modern, sheet: sheet, open: open)
             }
             .tgSettingQuestion(store, modern: modern, question: $settings.question)
+            .onReceive(store.wallpapers.$look.map(\.incomingSource).removeDuplicates()) { source in
+                settings.followIncomingSource(source)
+            }
+            .onReceive(store.wallpapers.$look.map(\.adaptiveIncoming).removeDuplicates()) { enabled in
+                settings.followIncomingPreference(enabled)
+            }
             // Phase 3p: a colour row opens the system's picker; each colour chosen there is saved.
             .onChange(of: settings.colouring) { _, row in
                 guard let row, case .colour(_, let label, let value, let fallback) = row else { return }

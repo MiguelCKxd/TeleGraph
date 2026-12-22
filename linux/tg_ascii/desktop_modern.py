@@ -1113,12 +1113,25 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         backend=None if self.demo else self.service.backend
         chat=next((c for c in self.chats if c.id==peer),None)
         private=bool(chat and chat.kind=='user')
-        window,frame=self.dialog('Chat background','540x360')
+        window,frame=self.dialog('Chat background','540x530')
         scope=Choice(frame,values=[tr('All chats in this app')] if global_default else ([tr('Only me'),tr('For both participants')] if private and sync_enabled(self.preferences) else [tr('Only me')])); scope.current(0); scope.pack(fill='x',pady=8)
         ttk.Label(frame,text=tr('Preview before applying. Telegram may require Premium for both participants.'),wraplength=460).pack(pady=10)
         if not sync_enabled(self.preferences) or global_default or not private:
             ttk.Label(frame,text=label('This background is local to this app.', 'Este fondo es local a esta app.'),wraplength=460).pack(fill='x')
-        def persist(path):
+        from .incoming_controls import switch, choice, notice
+        from .incoming_field import save_fill
+        if global_default:
+            switch(self, frame)
+        else:
+            ttk.Label(frame, text=tr('Adapt incoming bubbles to wallpaper') + ' · ' +
+                      label('On this device', 'En este dispositivo'), wraplength=460).pack(fill='x')
+            row = ttk.Frame(frame)
+            row.pack(fill='x', pady=4)
+            source_row = ttk.Frame(frame)
+            source_row.pack(fill='x')
+            choice(self, row, 'chat', peer, source_parent=source_row).pack(fill='x')
+            notice(frame)
+        def persist(path, fill=None):
             key=f'{account}:default' if global_default else f'{account}:{peer}'
             updated=dict(self.wallpapers)
             if path is None: updated[key]=''
@@ -1128,6 +1141,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                 target=folder/(uuid.uuid4().hex+'.jpg')
                 import shutil
                 shutil.copyfile(path,target); updated[key]=str(target)
+            save_fill(updated, key, fill)
             if not self.demo: write_json(self.wallpapers_file,updated)
             if not global_default:
                 mark_wallpaper_scope(self,account,peer,self.demo or not private or not sync_enabled(self.preferences))
@@ -1135,12 +1149,12 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             share_view_value(self, 'wallpapers', updated)
             if window.winfo_exists(): window.destroy()
             if account==self.ui_account: self.refresh_wallpaper()
-        def apply(path):
+        def apply(path, fill=None):
             if self.busy or account!=self.ui_account: return
             both=scope.current()==1 and not global_default
-            if global_default or self.demo or not private or not sync_enabled(self.preferences): persist(path); return
+            if global_default or self.demo or not private or not sync_enabled(self.preferences): persist(path, fill); return
             if not messagebox.askyesno(tr('Chat background'),tr('For both participants') if both else tr('Only me'),parent=window): return
-            self.call(backend.apply_wallpaper(peer,path,both),lambda _:persist(path),tr('Saving...'))
+            self.call(backend.apply_wallpaper(peer,path,both),lambda _:persist(path, fill),tr('Saving...'))
         def choose():
             path=filedialog.askopenfilename(parent=window,filetypes=[(tr('Images'),'*.png *.jpg *.jpeg')])
             if not path: return
@@ -1150,13 +1164,14 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         ttk.Button(frame,text=tr('Choose file'),command=choose).pack(fill='x',pady=8)
         if self.preferences.values.get('telegram_backgrounds',False):
             from .telegram_wallpapers import open_gallery
-            ttk.Button(frame,text=tr('Telegram backgrounds'),command=lambda:open_gallery(self,on_choose=apply)).pack(fill='x',pady=8)
+            ttk.Button(frame,text=tr('Telegram backgrounds'),command=lambda:open_gallery(self,on_choose=apply,with_fill=True)).pack(fill='x',pady=8)
         ttk.Button(frame,text=tr('Remove background'),command=lambda:apply(None)).pack(fill='x',pady=8)
         if not global_default:
             def use_default():
                 if self.busy or account!=self.ui_account: return
                 def done(_):
                     key=f'{account}:{peer}'; updated=dict(self.wallpapers); updated.pop(key,None)
+                    save_fill(updated, key, None)
                     if not sync_enabled(self.preferences):
                         from .telegram_wallpapers import selected_default
                         updated[key]=selected_default(self,account) or ''
@@ -1594,6 +1609,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             if not sync_enabled(self.preferences) or wallpaper_is_local(self,account,peer): return
             if key in self.wallpapers:
                 updated=dict(self.wallpapers); updated.pop(key)
+                updated.pop(key + ':fill', None)
                 try:
                     write_json(self.wallpapers_file,updated)
                     from .interface_windows import share_view_value

@@ -5,6 +5,8 @@
 // TGWallpaperViews.kt draws it.
 package org.tgas.nativeui
 
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -128,6 +130,8 @@ data class TGChatPalette(
     val name: String, val creator: Boolean, val link: String,
     val photo: String = "", val blur: Boolean = false,
     val incomingColors: List<String> = emptyList(), val accentColors: List<String> = emptyList(),
+    val incomingTelegram: String = "#1d1d1d", val incomingTinted: Boolean = false,
+    val incomingCustom: Boolean = incomingColors.isNotEmpty() || incoming?.lowercase()?.let { it != "#182533" && it != "#25354a" } == true,
 ) {
     companion object {
         fun from(item: JSONObject?, theme: String): TGChatPalette? {
@@ -144,7 +148,11 @@ data class TGChatPalette(
                 item.optInt("intensity", 50).coerceIn(-100, 100), item.optInt("rotation").mod(360),
                 (item.opt("name") as? String).orEmpty(), item.optBoolean("creator"), item.themeLink(),
                 (item.opt("photo") as? String).orEmpty(), item.optBoolean("blur"),
-                colors("incoming_colors"), colors("accent_colors"))
+                colors("incoming_colors"), colors("accent_colors"), color("incoming_telegram") ?: "#1d1d1d",
+                item.opt("incoming_tinted") == true).let { palette ->
+                    val custom = item.opt("incoming_custom") as? Boolean
+                    if (custom == null) palette else palette.copy(incomingCustom = custom)
+                }
         }
     }
 }
@@ -179,6 +187,65 @@ data class TGChatTheme(
     }
 }
 
+/** Choice of incoming fill is independent from whether adaptation is enabled. */
+enum class TGIncomingMode(val code: String, val label: String) {
+    TELEGRAPH("telegraph", "TeleGraph"), AUTO("auto", "Automatic"), TELEGRAM("telegram", "Original Telegram");
+
+    fun official(custom: Boolean) = this == TELEGRAM || this == AUTO && !custom
+    fun title(t: (String) -> String) = if (this == TELEGRAPH) label else t(label)
+
+    companion object {
+        fun parse(value: Any?) = entries.firstOrNull { it.code == value }
+    }
+}
+
+/** Local, account-specific overrides. False is an explicit choice, JSON null means inherit. */
+data class TGIncomingOptions(
+    val enabled: Boolean = false,
+    val chats: Map<String, Boolean> = emptyMap(),
+    val themes: Map<String, Boolean> = emptyMap(),
+    val source: TGIncomingMode = TGIncomingMode.AUTO,
+    val chatSources: Map<String, TGIncomingMode> = emptyMap(),
+    val themeSources: Map<String, TGIncomingMode> = emptyMap(),
+) {
+    fun sourceFor(chat: String?, palette: String?) = chatSources[chat] ?: themeSources[palette] ?: source
+    fun requested(chat: String?, palette: String?): Boolean = chats[chat] ?: themes[palette] ?: enabled
+    fun active(dark: Boolean, chat: String?, palette: String?): Boolean = dark && requested(chat, palette)
+
+    companion object {
+        fun from(look: JSONObject?): TGIncomingOptions {
+            fun overrides(key: String): Map<String, Boolean> {
+                val items = look?.optJSONObject(key) ?: return emptyMap()
+                return items.keys().asSequence().filter { it.isNotBlank() }.mapNotNull { target ->
+                    (items.opt(target) as? Boolean)?.let { target to it }
+                }.toMap()
+            }
+            fun sources(key: String): Map<String, TGIncomingMode> {
+                val items = look?.optJSONObject(key) ?: return emptyMap()
+                return items.keys().asSequence().filter { it.isNotBlank() }.mapNotNull { target ->
+                    TGIncomingMode.parse(items.opt(target))?.let { target to it }
+                }.toMap()
+            }
+            return TGIncomingOptions(look?.opt("adaptive_incoming") == true,
+                overrides("adaptive_incoming_chats"), overrides("adaptive_incoming_themes"),
+                TGIncomingMode.parse(look?.opt("incoming_source")) ?: TGIncomingMode.AUTO,
+                sources("incoming_source_chats"), sources("incoming_source_themes"))
+        }
+    }
+}
+
+/** Source rect in the bubble's coordinates. The wallpaper and its clean field share one tilt sensor. */
+internal data class TGIncomingRect(val left: Float, val top: Float, val width: Float, val height: Float)
+
+internal fun tgIncomingRect(left: Float, top: Float, width: Float, height: Float, imageWidth: Int,
+                           imageHeight: Int, stretch: Boolean, moving: Boolean, x: Float, y: Float): TGIncomingRect {
+    val crop = maxOf(width / imageWidth, height / imageHeight)
+    val zoom = if (moving) 1.15f else 1f
+    val w = (if (stretch) width else imageWidth * crop) * zoom
+    val h = (if (stretch) height else imageHeight * crop) * zoom
+    return TGIncomingRect(left + (width - w) / 2f + x * width * .07f, top + (height - h) / 2f + y * height * .07f, w, h)
+}
+
 /** What the account's appearance says of chat backgrounds (Core.appearance). */
 data class TGWallpaperLook(
     /** By chat id, and «all» for every chat. */
@@ -190,6 +257,7 @@ data class TGWallpaperLook(
     /** The interface's picture of Personalization. */
     val background: String = "",
     val themes: Map<String, TGChatTheme> = emptyMap(),
+    val incoming: TGIncomingOptions = TGIncomingOptions(),
 ) {
     fun palette(peer: Long, dark: Boolean) = themes[peer.toString()]?.palette(dark) ?: themes["all"]?.palette(dark)
 
@@ -199,6 +267,7 @@ data class TGWallpaperLook(
             val chats = appearance?.optJSONObject("chats")
             val themes = appearance?.optJSONObject("chat_themes")
             return TGWallpaperLook(
+                incoming = TGIncomingOptions.from(appearance),
                 themes = themes?.keys()?.asSequence()?.mapNotNull { key ->
                     TGChatTheme.from(themes.optJSONObject(key))?.let { key to it }
                 }?.toMap().orEmpty(),
@@ -300,6 +369,39 @@ data class TGWallpaperEditor(
     }
 }
 
+/** Recreate Telegram's tinted night base only for unsaved edits to the accent. */
+internal fun tgTintedIncoming(accent: String): String {
+    if (!TG_COLOR.matches(accent)) return "#1d1d1d"
+    val rgb = if (accent.equals("#0088ff", true)) 0x2ea6ff else accent.drop(1).toInt(16)
+    val r = (rgb shr 16) / 255.0
+    val g = ((rgb shr 8) and 255) / 255.0
+    val b = (rgb and 255) / 255.0
+    val value = maxOf(r, g, b)
+    val delta = value - minOf(r, g, b)
+    val sector = when {
+        delta == 0.0 -> 0.0
+        value == r -> ((g - b) / delta).mod(6.0)
+        value == g -> (b - r) / delta + 2.0
+        else -> (r - g) / delta + 4.0
+    }
+    val h = minOf(6.0, sector * 1.024)
+    val s = if (value == 0.0) 0.0 else delta / value * .585
+    val brightness = maxOf(.18, value) * .25
+    val c = brightness * s
+    val x = c * (1.0 - abs(h % 2.0 - 1.0))
+    val components = when (h.toInt()) {
+        0, 6 -> listOf(c, x, 0.0)
+        1 -> listOf(x, c, 0.0)
+        2 -> listOf(0.0, c, x)
+        3 -> listOf(0.0, x, c)
+        4 -> listOf(x, 0.0, c)
+        else -> listOf(c, 0.0, x)
+    }
+    return components.joinToString("", prefix = "#") {
+        ((brightness - (c - it)) * 255).roundToInt().toString(16).padStart(2, '0')
+    }
+}
+
 /** Only account themes can be edited. A new one starts from the preview without reusing another author's ID. */
 data class TGThemeDraft(
     val id: String, val name: String, val dark: Boolean, val colors: List<String>, val rotation: Int,
@@ -307,7 +409,18 @@ data class TGThemeDraft(
     val incoming: String, val outgoing: List<String>, val animated: Boolean, val sourceId: String,
     val photo: String = "", val motion: Boolean = false, val blur: Boolean = false,
     val incomingColors: List<String> = emptyList(), val accentColors: List<String> = emptyList(),
+    // Not part of settings(): a new theme has no local key until Telegram assigns its ID.
+    val incomingChanged: Boolean = false, val adaptiveIncoming: Boolean? = null,
+    val sourceChanged: Boolean = false, val incomingSource: TGIncomingMode? = null,
+    val incomingTelegram: String = "#1d1d1d", val customIncomingBase: Boolean = false,
+    val tintedBaseAccent: String? = null,
 ) {
+    fun officialIncoming(): String {
+        val current = accentColors.firstOrNull() ?: accent
+        return if (tintedBaseAccent != null && !current.equals(tintedBaseAccent, true)) tgTintedIncoming(current)
+            else incomingTelegram
+    }
+
     fun settings() = JSONObject().put("colors", JSONArray(colors)).put("rotation", rotation)
         .put("pattern", if (photo.isEmpty()) pattern else "").put("photo", photo)
         .put("motion", motion && (pattern.isNotEmpty() || photo.isNotEmpty())).put("blur", photo.isNotEmpty() && blur)
@@ -348,7 +461,10 @@ data class TGThemeDraft(
                 palette?.outgoing.orEmpty().ifEmpty { listOf(if (dark) "#2b5278" else "#effdde") },
                 palette?.animated == true, if (own == null) source?.id.orEmpty() else "",
                 palette?.photo.orEmpty(), palette?.motion == true, palette?.blur == true,
-                palette?.incomingColors.orEmpty(), palette?.accentColors.orEmpty())
+                palette?.incomingColors.orEmpty(), palette?.accentColors.orEmpty(),
+                incomingTelegram = source?.palette(dark)?.incomingTelegram ?: "#1d1d1d",
+                customIncomingBase = palette?.incomingCustom == true && palette.incomingColors.isEmpty(),
+                tintedBaseAccent = accent.takeIf { source?.palette(dark)?.incomingTinted == true })
         }
     }
 }
@@ -775,28 +891,36 @@ class TGWallpapers(private val store: TGStore) {
 
     suspend fun saveTheme(draft: TGThemeDraft) {
         val picker = mutable.value.picker ?: return
+        val owner = account ?: return
         if (!picker.chat.isAll || draft.name.isBlank()) return
         if (draft.id.isNotEmpty() && picker.records?.any { it.id == draft.id && it.creator } != true) return
         val source = picker.records?.firstOrNull { it.id == draft.id.ifEmpty { draft.sourceId } }
-        submitTheme(picker) { owner ->
-            api.saveChatTheme(account = owner, themeId = draft.id, name = draft.name.trim(), dark = draft.dark,
+        val saved = submitTheme(picker) { target ->
+            api.saveChatTheme(account = target, themeId = draft.id, name = draft.name.trim(), dark = draft.dark,
                 settings = draft.settings().put("keep_background", draft.keepsBackground(source)))
+        } ?: return
+        // The upload is final. A local settings error must never cause a duplicate theme on retry.
+        if ((draft.incomingChanged || draft.sourceChanged) && current(owner)) {
+            val id = saved.themes["all"]?.palette(draft.dark)?.id ?: return
+            store.tabModel("settings") { TGSettings(store) }.setIncomingDraft(id, draft)
         }
     }
 
-    private suspend fun submitTheme(picker: TGThemePicker, send: suspend (String) -> Any?) {
-        val owner = account ?: return
-        if (!current(owner) || picker.saving || picker.records == null) return
+    private suspend fun submitTheme(picker: TGThemePicker, send: suspend (String) -> Any?): TGWallpaperLook? {
+        val owner = account ?: return null
+        if (!current(owner) || picker.saving || picker.records == null) return null
         val request = picker.copy(saving = true, error = null)
         mutable.update { it.copy(picker = request) }
         try {
             val look = send(owner)
-            if (!current(owner)) return
+            if (!current(owner)) return null
             update(look)
             if (mutable.value.picker === request) dismissThemes()
             store.play(TGHaptic.SUCCESS)
+            return mutable.value.look
         } catch (error: Exception) {
             themeFailed(error, owner, request)
+            return null
         }
     }
 

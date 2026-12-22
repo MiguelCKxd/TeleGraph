@@ -1,6 +1,6 @@
 # TeleGraph para escritorio
 
-TeleGraph 5.3.2 para Windows, macOS y Linux mejora la vista previa de los chats, las historias y la selección de amigos cercanos. Los archivos que se instalan se llaman `TeleGraph.app`, `TeleGraph.exe` y `telegraph` en Linux. La versión de la aplicación figura en `pyproject.toml`.
+TeleGraph 5.3.2 para Windows, macOS y Linux añade la opción de adaptar las burbujas recibidas al fondo en los temas oscuros. Los archivos que se instalan se llaman `TeleGraph.app`, `TeleGraph.exe` y `telegraph` en Linux. La versión de la aplicación figura en `pyproject.toml`.
 
 ## Primer inicio en las descargas de escritorio de GitHub
 

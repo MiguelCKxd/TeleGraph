@@ -104,6 +104,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -147,6 +149,10 @@ private fun rememberSettingsModel(store: TGStore, account: String?): TGSettings 
 @Composable
 private fun rememberSettingSections(store: TGStore, settings: TGSettings, state: TGSettings.State, shell: TGState):
     List<Pair<String, TGSettingSection>>? {
+    LaunchedEffect(settings) {
+        store.wallpapers.state.map { it.look.incoming.enabled to it.look.incoming.source }.distinctUntilChanged()
+            .collect { (enabled, source) -> settings.reflectIncoming(enabled, source) }
+    }
     val searching = state.query.isNotBlank()
     val section = if (searching) null else remember(state, shell.texts, shell.accounts, shell.lock) {
         settings.sections(state.tab).map { it.title to it }

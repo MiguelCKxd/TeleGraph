@@ -69,7 +69,8 @@ struct TGReadOnlyChatPeek: View {
     @Environment(\.horizontalSizeClass) private var widthClass
 
     private var theme: TGTheme {
-        themeMemo.theme(store.theme, store.wallpapers.look.palette(chat.id, dark: store.theme.dark))
+        themeMemo.theme(store.theme, store.wallpapers.look.palette(chat.id, dark: store.theme.dark),
+                        source: store.wallpapers.look.source(chat.id, dark: store.theme.dark))
     }
     private var visible: Bool {
         !store.locked && account != nil && account == store.account
@@ -136,6 +137,7 @@ struct TGReadOnlyChatPeek: View {
         .overlay(alignment: .top) {
             if visible && !classic { header.allowsHitTesting(false) }
         }
+        .tgIncomingSurface(wallpapers, peer: chat.id, visible: visible, extend: false)
         .clipShape(RoundedRectangle(cornerRadius: classic ? 12 : 26, style: .continuous))
         .environment(\.tgTheme, theme)
         .environment(\.tgMenuPreview, true)

@@ -226,7 +226,8 @@ private struct TGWindowConversation: View {
     }
     private var theme: TGTheme {
         guard model.account == store.account else { return baseTheme }
-        return baseTheme.conversation(wallpapers.look.palette(model.id, dark: baseTheme.dark))
+        return baseTheme.conversation(wallpapers.look.palette(model.id, dark: baseTheme.dark),
+                                      source: wallpapers.look.source(model.id, dark: baseTheme.dark))
     }
     @State private var bottomVisible = true
     @State private var cloud: TGCloudEntry?
@@ -292,6 +293,7 @@ private struct TGWindowConversation: View {
                     }
                 }
                 .background { TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: model.id) }
+                .tgIncomingSurface(store.wallpapers, peer: model.id)
                 composer
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -36,11 +36,38 @@ struct TGGlobalFilter: Hashable, Sendable {
 }
 
 @available(iOS 17.0, *)
+private struct TGPostSearchScope: View {
+    @ObservedObject var store: TGStore
+
+    var body: some View {
+        if store.stage == .ready, !store.locked, let owner = store.account,
+           store.accounts.contains(where: { $0.key == owner && $0.current && $0.premium }) {
+            TGPostSearchPicker(store: store).id(owner)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGPostSearchPicker: View {
+    let store: TGStore
+    @State private var selectedScope: TGCloudEntry?
+
+    var body: some View {
+        Picker(store.t("Buscar"), selection: $selectedScope) {
+            Text(store.t("Chats")).tag(TGCloudEntry?.none)
+            Text(store.t("Public posts")).tag(TGCloudEntry?.some(.posts))
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("global.scope")
+        .tgCloud(store, $selectedScope)
+    }
+}
+
+@available(iOS 17.0, *)
 struct TGGlobalFilters: View {
     @ObservedObject var chats: TGChatList
     @Environment(\.tgTheme) private var theme
     @State private var draft = TGGlobalFilter()
-    @State private var selectedScope: TGCloudEntry?
     @State private var editing = false
     @State private var revision = 0
 
@@ -48,13 +75,7 @@ struct TGGlobalFilters: View {
         let store = chats.store
         let filter = chats.globalFilter
         VStack(alignment: .leading, spacing: 2) {
-            Picker(store.t("Buscar"), selection: $selectedScope) {
-                Text(store.t("Chats")).tag(TGCloudEntry?.none)
-                Text(store.t("Public posts")).tag(TGCloudEntry?.some(.posts))
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("global.scope")
-            .tgCloud(store, $selectedScope)
+            TGPostSearchScope(store: store)
             HStack {
                 Button {
                     draft = filter

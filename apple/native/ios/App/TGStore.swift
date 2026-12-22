@@ -779,6 +779,8 @@ public final class TGStore: ObservableObject {
         "Mark all reactions as read",
         "Accent gradient end",
         "Incoming bubble gradient end",
+        "Adapt incoming bubbles to wallpaper", "Light themes keep incoming bubbles opaque.",
+        "Incoming bubble color source", "Original Telegram",
         "Outgoing bubble gradient end",
         "Chat separator intensity (%)",
         "Add music",

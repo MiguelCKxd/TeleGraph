@@ -662,7 +662,6 @@ struct TGBackdrop: View {
 /// every later screen, where `AsyncImage` loaded and decoded it again each time (plain colour, then the picture).
 @available(iOS 17.0, *)
 private struct TGBackdropPicture: View {
-    @Environment(\.tgShareChatArt) private var shareHeader
     let url: URL
     let dim: Color
     @State private var loaded: UIImage?
@@ -678,9 +677,6 @@ private struct TGBackdropPicture: View {
                 ZStack {
                     Image(uiImage: image).resizable().scaledToFill()
                     dim
-                }
-                .anchorPreference(key: TGChatHeaderArt.self, value: .bounds) { bounds in
-                    shareHeader ? .init(image: image, dim: dim, pattern: false, tilt: nil, bounds: bounds) : nil
                 }
             }
         }

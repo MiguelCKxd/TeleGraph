@@ -105,13 +105,17 @@ def palette_for_chat(app, fallback):
 
 
 async def rendered_theme(backend, theme, directory, dark=False):
+    from .incoming_field import wallpaper_fill
     settings = theme_settings(theme, dark)
     wallpaper = getattr(settings, 'wallpaper', None)
     path = None
     if wallpaper is not None:
         path = await render_cached_wallpaper(backend, wallpaper, directory)
-    return {'emoticon': getattr(theme, 'emoticon', '') or '', 'palette': theme_palette(settings, dark),
-            'wallpaper': str(path) if path else None}
+    palette = theme_palette(settings, dark)
+    tinted = isinstance(getattr(settings, 'base_theme', None), t.BaseThemeTinted)
+    return {'emoticon': getattr(theme, 'emoticon', '') or '', 'palette': palette,
+            'tinted_accent': palette['strong'] if tinted else None,
+            'wallpaper': str(path) if path else None, 'fill': wallpaper_fill(wallpaper)}
 
 
 async def render_cached_wallpaper(backend, wallpaper, directory):
@@ -138,7 +142,9 @@ async def server_chat_appearance(backend, peer, directory, dark=False):
         result = await rendered_theme(backend, theme, directory, dark)
     wallpaper = profile.get('wallpaper')
     if wallpaper is not None:
+        from .incoming_field import wallpaper_fill
         result['wallpaper'] = str(await render_cached_wallpaper(backend, wallpaper, directory))
+        result['fill'] = wallpaper_fill(wallpaper)
     return result
 
 
@@ -186,6 +192,10 @@ def open_chat_themes(app):
         'Local only: this theme stays on this device. Telegram is not changed.',
         'Solo local: este tema se queda en este dispositivo. Telegram no cambia.')
     ttk.Label(frame, text=explanation, wraplength=490).pack(fill='x', pady=8)
+    from .incoming_controls import choice, notice
+    ttk.Label(frame, text=tr('Adapt incoming bubbles to wallpaper') + ' · ' +
+              label('On this device', 'En este dispositivo'), wraplength=490).pack(fill='x')
+    notice(frame)
     body = scrollable(frame)
     loading = ttk.Label(body, text=tr('Loading...')); loading.pack(fill='x')
     def valid():
@@ -214,5 +224,10 @@ def open_chat_themes(app):
         loading.destroy()
         ttk.Button(body, text=tr('Use default background'), command=lambda:apply(None)).pack(fill='x', pady=4)
         for theme in items:
-            ttk.Button(body, text=f'{theme.emoticon}  {theme.title}', command=lambda item=theme:apply(item)).pack(fill='x', pady=4)
+            group = ttk.Frame(body)
+            group.pack(fill='x', pady=4)
+            row = ttk.Frame(group)
+            row.pack(fill='x')
+            choice(app, row, 'theme', theme.emoticon, source_parent=group).pack(side='right', padx=(6, 0))
+            ttk.Button(row, text=f'{theme.emoticon}  {theme.title}', command=lambda item=theme:apply(item)).pack(fill='x')
     app.worker.submit(backend.chat_themes(), loaded, lambda exc:app.show_error(exc) if valid() else None)

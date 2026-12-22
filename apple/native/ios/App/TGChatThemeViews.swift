@@ -10,7 +10,12 @@ extension EnvironmentValues {
 extension View {
     /// Only gradient bubbles track position, locally. Scrolling never changes the conversation's state.
     @ViewBuilder func tgChatBubble<S: Shape>(_ theme: TGTheme, out: Bool, fill: Color, shape: S) -> some View {
-        if theme.bubbles, fill != .clear, let paint = out ? theme.outgoingPaint : theme.incomingPaint {
+        if !out, theme.bubbles, fill != .clear {
+            background {
+                TGIncomingFill(theme: theme, fill: fill).clipShape(shape)
+                    .accessibilityHidden(true).allowsHitTesting(false)
+            }
+        } else if out, theme.bubbles, fill != .clear, let paint = theme.outgoingPaint {
             background(paint.style, in: shape)
         } else if out && theme.bubbles && theme.outgoingGradient.count > 1 {
             background {
@@ -111,12 +116,28 @@ struct TGChatThemeViews: View {
         } catch { if !Task.isCancelled { problem = store.failureText(error) } }
     }
 
+    private func tilePaint(_ palette: TGChatPalette?, adaptive: Bool, source: TGIncomingSource) -> AnyShapeStyle {
+        let fallback = palette.map { Color(hex: $0.incoming) } ?? theme.panel
+        if adaptive {
+            var base = store.theme
+            base.dark = true
+            base.bubbles = true
+            let result = base.conversation(palette, source: source)
+            if let paint = result.incomingPaint { return AnyShapeStyle(paint.style) }
+            return AnyShapeStyle(result.bubbleIn ?? fallback)
+        }
+        return AnyShapeStyle(fallback)
+    }
+
     private func tile(_ entry: TGChatTheme?) -> some View {
         let id = entry?.id ?? ""
         let chosen = selected == id
         let palette = entry?.variant(dark) ?? entry?.variant(!dark)
         let background = palette?.colors.map { Color(hex: $0) } ?? []
         let shape = RoundedRectangle(cornerRadius: modern ? 15 : theme.buttonRadius)
+        let adaptive = dark && (wallpapers.look.adaptiveThemes[palette?.id ?? id] ?? wallpapers.look.adaptiveIncoming)
+        let source = wallpapers.look.sourceThemes[palette?.id ?? id] ?? wallpapers.look.incomingSource
+        let paint = tilePaint(palette, adaptive: adaptive, source: source)
         return Button { select(entry) } label: {
             VStack(spacing: 5) {
                 ZStack {
@@ -128,7 +149,8 @@ struct TGChatThemeViews: View {
                         Image(systemName: "icloud.and.arrow.down").font(.title2)
                     } else {
                         VStack(spacing: 8) {
-                            Capsule().fill(palette.map { Color(hex: $0.incoming) } ?? theme.panel)
+                            Capsule().fill(paint)
+                                .opacity(adaptive ? 0.9 : 1)
                                 .frame(width: 46, height: 18).frame(maxWidth: .infinity, alignment: .leading)
                             Capsule().fill(LinearGradient(colors: palette?.outgoing.map { Color(hex: $0) } ?? [theme.strong],
                                                           startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -162,6 +184,9 @@ struct TGChatThemeViews: View {
         let saved = choices.filter { chat.isAll && $0.saved }
         let shared = choices.filter { (!chat.isAll || !$0.saved) && $0.variant(dark) != nil }
         return ScrollView {
+            TGIncomingPreference(wallpapers: wallpapers, chat: chat,
+                                 themeID: choice?.variant(dark)?.id ?? choice?.id, night: dark)
+                .id(selected).padding(.bottom, 10)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 10)], spacing: 14) {
                 if !saved.isEmpty {
                     Section {
@@ -274,6 +299,8 @@ private struct TGThemeDraft: Hashable {
     private let initialColors: [String]
     var colors, outgoing, incoming, accent: [String]
     private let baselineIncoming: String
+    var manualIncoming: Bool { incoming != [baselineIncoming] || original?.incomingCustom == true }
+    var tinted: Bool { original?.incomingTinted == true }
     var outbox, pattern, photo: String
     var motion, blur: Bool
     var intensity, rotation: Int
@@ -286,7 +313,7 @@ private struct TGThemeDraft: Hashable {
         id = copy ? "" : choice?.id ?? ""
         sourceID = copy ? choice?.id ?? "" : ""
         name = choice?.name ?? ""
-        baselineIncoming = dark ? "#182533" : "#ffffff"
+        baselineIncoming = dark ? (palette?.incomingTinted == true ? "#25354a" : "#182533") : "#ffffff"
         incoming = palette?.incomingColors ?? []
         if incoming.isEmpty { incoming = [palette?.incoming ?? baselineIncoming] }
         let background = palette?.colors ?? []
@@ -318,7 +345,7 @@ private struct TGThemeDraft: Hashable {
                  "outgoing": .array(outgoing.map(JSONValue.string)),
                  "accent": .string(accent[0]),
                  "accent_colors": .array(accent.count == 1 ? [] : accent.map(JSONValue.string)),
-                 "incoming_colors": .array(incoming == [baselineIncoming] ? [] : incoming.map(JSONValue.string)),
+                 "incoming_colors": .array(manualIncoming ? incoming.map(JSONValue.string) : []),
                  "photo": .string(photo), "blur": .bool(!photo.isEmpty && blur), "motion": .bool(motion),
                  "outbox": .string(outbox), "pattern": .string(pattern),
                  "rotation": .number(Double(rotation)), "intensity": .number(Double(intensity)),
@@ -372,6 +399,10 @@ private struct TGCloudThemeEditor: View {
     @State private var index = 0
     @State private var page = 0
     @State private var received = false
+    @State private var adaptation: Bool?
+    @State private var changedAdaptation = false
+    @State private var sourceOverride: TGIncomingSource?
+    @State private var changedSource = false
     @State private var photoGallery = false
     @State private var patterns: [TGGalleryWallpaper] = []
     @State private var preview: String?
@@ -475,7 +506,53 @@ private struct TGCloudThemeEditor: View {
         }
     }
 
+    private var adaptive: Bool {
+        let own = changedAdaptation ? adaptation : wallpapers.look.adaptiveThemes[draft.id]
+        return draft.dark && (own ?? wallpapers.look.adaptiveIncoming)
+    }
+
+    private var localSource: TGIncomingSource? {
+        changedSource ? sourceOverride : wallpapers.look.sourceThemes[draft.id]
+    }
+
+    // Resolve the unsaved draft with the same priority and contrast rules as an open chat.
+    private var sampleTheme: TGTheme {
+        let palette = TGChatPalette([
+            "accent": .string(draft.accent[0]), "incoming": .string(draft.incoming[0]),
+            "incoming_colors": .array(draft.manualIncoming ? draft.incoming.map(JSONValue.string) : []),
+            "incoming_custom": .bool(draft.manualIncoming), "incoming_tinted": .bool(draft.tinted)
+        ], id: draft.id)
+        var base = store.theme
+        base.dark = draft.dark
+        base.bubbles = true
+        if !adaptive { base.incomingPaint = nil }
+        return base.conversation(palette, source: adaptive ? (localSource ?? wallpapers.look.incomingSource) : nil)
+    }
+
+    @Namespace private var sampleSpace
+    @ViewBuilder private func sampleIncoming(_ palette: TGTheme) -> some View {
+        let fill = palette.bubbleIn ?? Color(hex: draft.incoming[0])
+        let paint = palette.incomingPaint?.style ?? LinearGradient(colors: [fill, fill], startPoint: .top, endPoint: .bottom)
+        if adaptive && !draft.photo.isEmpty {
+            TGIncomingFill(theme: palette, fill: fill)
+        } else if adaptive && !draft.pattern.isEmpty {
+            // In the editor the preview file contains only a white mask. Use the
+            // live, unmasked gradient below the sample, including while dragging.
+            GeometryReader { proxy in
+                if let rect = proxy.bounds(of: .named(sampleSpace)) {
+                    patternFill(draft.colors.compactMap { UInt32($0.dropFirst(), radix: 16) })
+                        .saturation(draft.colors.count >= 3 ? 1.7 : 1)
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX, y: rect.minY)
+                }
+            }.overlay { paint.opacity(0.9) }
+        } else {
+            paint.opacity(adaptive ? 0.9 : 1)
+        }
+    }
+
     private var sample: some View {
+        let incoming = sampleTheme
         let bubble = RoundedRectangle(cornerRadius: modern ? 15 : theme.bubbleRadius)
         return ZStack {
             backdrop
@@ -485,10 +562,9 @@ private struct TGCloudThemeEditor: View {
                         Text("TeleGraph").bold().foregroundStyle(LinearGradient(colors: draft.accent.map { Color(hex: $0) },
                             startPoint: .topLeading, endPoint: .bottomTrailing))
                         Text(store.t("Preview"))
-                    }.foregroundStyle(TGTheme.gradientInk(draft.incoming))
+                    }.foregroundStyle(incoming.bubbleInk(out: false) ?? theme.text)
                         .padding(.horizontal, 13).padding(.vertical, 7)
-                        .background(LinearGradient(colors: draft.incoming.map { Color(hex: $0) }, startPoint: .topLeading,
-                                                   endPoint: .bottomTrailing), in: bubble)
+                        .background { sampleIncoming(incoming).clipShape(bubble).allowsHitTesting(false) }
                     Spacer()
                 }
                 HStack {
@@ -505,6 +581,8 @@ private struct TGCloudThemeEditor: View {
                 }
             }.font(theme.font(.subheadline)).padding(14)
         }.frame(minHeight: 148).clipped()
+        .coordinateSpace(name: sampleSpace)
+        .tgSampleSurface(wallpapers, file: draft.photo.isEmpty ? nil : preview, enabled: adaptive)
     }
 
     private var colorRow: some View {
@@ -631,7 +709,16 @@ private struct TGCloudThemeEditor: View {
                     Text(store.panelText("Incoming messages")).tag(true)
                 }.pickerStyle(.segmented).onChange(of: received) { _, _ in index = 0 }
                 if received {
-                    Text(store.panelText("Only on this device")).font(.footnote).foregroundStyle(theme.secondary)
+                    TGIncomingChoice(store: store, dark: draft.dark, value: Binding(get: {
+                        changedAdaptation ? adaptation : wallpapers.look.adaptiveThemes[draft.id]
+                    }, set: { adaptation = $0; changedAdaptation = true }))
+                    if (changedAdaptation ? adaptation : wallpapers.look.adaptiveThemes[draft.id]) != false {
+                        TGIncomingSourcePicker(store: store, inherited: wallpapers.look.incomingSource,
+                                               selection: Binding(get: { localSource }, set: {
+                            sourceOverride = $0
+                            changedSource = true
+                        }))
+                    }
                 } else {
                     Toggle(store.t("Animated"), isOn: $draft.animated).disabled(draft.outgoing.count < 2)
                 }
@@ -661,6 +748,14 @@ private struct TGCloudThemeEditor: View {
             defer { saving = false }
             do {
                 try await wallpapers.setTheme(chat, id: draft.id, dark: draft.dark, name: draft.name, settings: draft.settings)
+                if changedAdaptation || changedSource, let key = wallpapers.look.themes["all"]?.variant(draft.dark)?.id {
+                    // The server assigned a new id. Keep a retry from creating a second theme.
+                    do {
+                        try await wallpapers.adapt(adaptation, theme: key, changeToggle: changedAdaptation,
+                                                   source: sourceOverride, changeSource: changedSource)
+                    }
+                    catch { store.toast = store.failureText(error) }
+                }
                 await saved()
             } catch { problem = store.failureText(error) }
         }

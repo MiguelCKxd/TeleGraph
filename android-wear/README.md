@@ -1,6 +1,6 @@
 # TeleGraph 5.3.2 para móviles, relojes y Apple TV
 
-Las aplicaciones de teléfono y reloj comparten el núcleo de escritorio de TeleGraph. Apple TV muestra las conversaciones y publicaciones que elijas compartir desde un iPhone o iPad vinculado. La versión 5.3.2 usa la compilación 3 para iOS, iPadOS y Apple Watch y la compilación 1 para Apple TV, Android y Wear OS. En iPhone, iPad y Android puedes elegir el diseño Web, Clásico o Moderno.
+Las aplicaciones de teléfono y reloj comparten el núcleo de escritorio de TeleGraph. Apple TV muestra las conversaciones y publicaciones que elijas compartir desde un iPhone o iPad vinculado. La entrega 5.3.2 (5) reúne iOS, iPadOS y Apple Watch (5) con Android y Wear OS (3). Apple TV sigue en la compilación 1. En iPhone, iPad y Android puedes elegir el diseño Web, Clásico o Moderno.
 
 ## Preparar el código
 
@@ -8,7 +8,7 @@ Desde una misma carpeta, clona el escritorio y esta rama. El sincronizador selec
 
 ```sh
 git clone --branch nucleo-movil-v5.3.2 https://github.com/MiguelCKxd/TeleGraph escritorio
-git clone --branch movil-v5.3.2-build1 https://github.com/MiguelCKxd/TeleGraph movil
+git clone --branch movil-v5.3.2-build3 https://github.com/MiguelCKxd/TeleGraph movil
 cd movil
 export TG_ASCII_DESKTOP="$PWD/../escritorio"
 ```

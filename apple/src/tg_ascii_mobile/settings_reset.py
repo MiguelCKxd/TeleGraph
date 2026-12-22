@@ -13,7 +13,7 @@ CUSTOMIZATION_PREFS = ('reduce_animations', 'bubble_radius', 'button_radius', 'm
                        'interface_background', 'custom_icon', 'official_icon_label',
                        'logo_theme', 'logo_variant', 'logo_color', 'telegram_backgrounds',
                        *EFFECT_DEFAULTS)
-APPEARANCE_LOOK = ('font', 'layout', 'side_width', 'windows', 'presentation')
+APPEARANCE_LOOK = ('adaptive_incoming', 'incoming_source', 'font', 'layout', 'side_width', 'windows', 'presentation')
 # 4.0: «native» is the native designs' own options (material, movements, vibration, floating button),
 # which Personalization shows with the designs.
 CUSTOMIZATION_LOOK = ('background', 'dim', 'chats', 'chat_sync', 'background_sync', 'effects',
@@ -50,6 +50,9 @@ async def reset_settings(core, scope, account):
             # 4.1: every account's own interface background goes too.
             stored.pop('backgrounds', None)
         write_json(core.appearance_path(), stored)
+        if 'adaptive_incoming' in keys:
+            for path in (core.root / 'chat-wallpapers').glob('*/incoming-bubbles.json'):
+                write_json(path, {})
         if scope in ('customization', 'all'):
             # Reset local per-account choices without editing a Telegram
             # wallpaper or deleting the user's source image, session or cache.
