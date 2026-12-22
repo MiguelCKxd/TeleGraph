@@ -96,6 +96,43 @@ class AutomaticTranslationTests(IsolatedAsyncioTestCase):
             self.assertFalse(self.core.histories[channel])
             self.assertEqual(self.core.histories[secret], [message])
 
+    async def test_scope_filters_rpc_and_cache_but_not_manual_translation(self):
+        from tg_ascii.backend import Message
+        messages = [Message(i, 'QA', str(i), '12:00', outgoing=i == 2) for i in (1, 2)]
+        self.core.histories[5] = messages
+        backend = SimpleNamespace(translate_messages=AsyncMock(return_value={
+            i: SimpleNamespace(text='T' + str(i), entities=()) for i in (1, 2)}))
+        self.core.accounts = SimpleNamespace(current='account', services={'account': SimpleNamespace(backend=backend)})
+        self.core.translations().set_language(5, 'es')
+        scope = {'translation_scope': 'sent'}
+        with patch.object(self.core, 'stored_appearance', return_value={'presentation':scope}):
+            for direction, allowed in [('sent', 2), ('received', 1)]:
+                scope['translation_scope'] = direction
+                result = await self.core.api_translate(5, [1, 2, 99], 'es', chat=True)
+                self.assertEqual(list(result), [str(allowed)])
+                backend.translate_messages.assert_awaited_with(5, [allowed], 'es', premium=True)
+                self.assertEqual(self.core.translation_state(5, messages)['translated'], result)
+            scope['translation_scope'] = 'all'
+            self.assertEqual(set(self.core.translation_state(5, messages)['translated']), {'1','2'})
+            self.assertEqual(backend.translate_messages.await_count, 2)
+            scope['translation_scope'] = 'received'
+            await self.core.api_translate(5, [2], 'es')
+            backend.translate_messages.assert_awaited_with(5, [2], 'es', premium=False)
+
+    async def test_translation_scope_changed_in_flight_discards_reply(self):
+        from tg_ascii.backend import Message
+        scope = {'translation_scope':'received'}
+        async def change(*args, **kwargs):
+            scope['translation_scope'] = 'sent'
+            return {1: SimpleNamespace(text='Hola', entities=())}
+        backend = SimpleNamespace(translate_messages=change)
+        self.core.accounts = SimpleNamespace(current='account', services={'account': SimpleNamespace(backend=backend)})
+        self.core.histories[5] = [Message(1,'QA','Hello','12:00')]
+        self.core.translations().set_language(5,'es')
+        with patch.object(self.core,'stored_appearance',return_value={'presentation':scope}):
+            self.assertEqual(await self.core.api_translate(5,[1],'es',chat=True), {})
+        self.assertFalse(self.core.translation_state(5,self.core.histories[5])['translated'])
+
     async def test_saved_translations_are_not_requested_again(self):
         self.core.histories[5] = [SimpleNamespace(id=9, raw_text='Hello', text='Hello')]
         backend = SimpleNamespace(premium_enabled=AsyncMock(return_value=True),

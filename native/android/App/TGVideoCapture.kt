@@ -93,7 +93,7 @@ private suspend fun exportVideoNote(context: Context, clips: List<TGVideoClip>, 
  * a 59.96 s recording into an invalid 60.35 s MP4. Clip the encoded packets without a
  * second encode, marking the actual last sample duration on each affected track.
  */
-private suspend fun limitTrackEnds(file: File, output: File, ms: Long): File = withContext(Dispatchers.IO) {
+internal suspend fun limitTrackEnds(file: File, output: File, ms: Long): File = withContext(Dispatchers.IO) {
     val endUs = minOf(ms, VIDEO_NOTE_MAX_MS) * 1000L
     val extractor = MediaExtractor()
     try {

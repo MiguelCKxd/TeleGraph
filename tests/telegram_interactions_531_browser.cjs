@@ -10,9 +10,13 @@ const user = {id:14,name:'Ana',kind:'user'};
 const draft = {text:'',custom:[],reply:null,files:[],formats:[]};
 const messages = [{id:7,text:'Message',out:true,reactions:[['❤',1,true]]}];
 
+let readResult=false, selected=9, tokenGeneration=0, single=false, writable=true;
+const authors=[{avatar:9,title:'Ada',detail:'Personal account'},{avatar:10,title:'Tom',detail:'Other'},
+  {avatar:group.id,title:'Group',detail:'Linked discussion group'}];
 function response(name,p) {
   switch(name) {
-    case 'open': return {chat:[group,user,saved].find(c=>c.id===p.peer),messages,draft,outbox:{items:[]}};
+    case 'read': return readResult;
+    case 'open': return {can_send:writable,chat:[group,user,saved].find(c=>c.id===p.peer),messages,draft,outbox:{items:[]}};
     case 'reaction_list': return {people:[{name:'Ada',peer:2,date:1000}],total:1};
     case 'mentions': return {count:1};
     case 'forum_topics': return {topics:[topic]};
@@ -22,6 +26,16 @@ function response(name,p) {
     case 'saved_history': return {me:saved.id,premium:false,messages:p.query?[]:messages,next:0};
     case 'telegram_panel':
       switch(p.page) {
+        case 'identity': {
+          if (!p.args.picker) return {title:'Send as',rows:[{title:'Next message'}]};
+          if (p.args.token) {
+            selected=authors.find(row=>p.args.token===tokenGeneration+'/'+row.avatar).avatar;
+            tokenGeneration++;
+          }
+          return {done:!!p.args.token,sender_id:selected,sender_name:authors.find(a=>a.avatar===selected).title,
+            rows:authors.slice(0,single?1:3).map(row=>({...row,selected:row.avatar===selected,
+              action:{page:'identity',args:{picker:true,token:tokenGeneration+'/'+row.avatar}}}))};
+        }
         case 'shortcuts': return {title:'Shortcuts',rows:[{title:'/Shortcut',action:{page:'shortcut'}}]};
         case 'shortcut': return {title:'/Shortcut',buttons:[{title:'Send',page:'quick_send',confirm:'Send?'}]};
         case 'quick_send': return {done:true};
@@ -47,9 +61,96 @@ verify(response, async ({page,calls,last,tap,panel,controls})=>{
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     };
   };
-  await page.evaluate(id=>openChat(id),group.id);
   const author=page.locator('#author-choice');
+  const picks=()=>calls.filter(c=>c.name==='telegram_panel' && c.args.page==='identity' && c.args.args.picker);
+  const enter=()=>page.evaluate(id=>openChat(id),group.id);
+  writable=false;
+  await enter();
+  writable=true;
+  await page.evaluate(id=>openChat(id,true,null,true),group.id);
+  assert.equal(picks().length,0);
+  assert.equal(await author.count(),0);
+  const readOwners=[];
+  const reads=()=>calls.filter(c=>c.name==='read').map(c=>c.args.peer);
+  page.on('request',req=>{
+    if(req.url().endsWith('/api/read')) readOwners.push(req.headers()['x-tg-window-account']);
+  });
+  const mark=page.locator('#preview-bar button');
+  const denied=await hold('read',()=>mark.click());
+  await page.evaluate(()=>render());
+  await mark.click();
+  await denied();
+  assert.equal(await mark.count(),1);
+  assert.deepEqual(reads(),[group.id]);
+  assert.equal(picks().length,0);
+  readResult=true;
+  const oldChat=await hold('read',()=>mark.click());
+  await page.evaluate(id=>openChat(id,true,null,true),user.id);
+  await oldChat();
+  assert.equal(await mark.count(),1);
+  readResult={queued:false};
+  const accepted=await hold('read',()=>mark.click());
+  await accepted();
+  assert.equal(await mark.count(),0);
+  assert.deepEqual(reads(),[group.id,group.id,user.id]);
+  assert.deepEqual(readOwners,['a','a','a']);
+  const stale=await hold('telegram_panel',enter);
+  assert.equal(await author.count(),0);
+  await page.evaluate(()=>render());
+  await page.evaluate(id=>openChat(id),user.id);
+  await stale();
+  assert.equal(picks().length,1);
+  assert.equal(await author.count(),0);
+  single=true;
+  const one=await hold('telegram_panel',enter);
+  await one();
+  assert.equal(await author.count(),0);
+  single=false;
+  const fail=await hold('telegram_panel',enter);
+  controls.fail='telegram_panel';
+  await fail();
+  controls.fail=null;
+  assert.equal(await author.count(),0);
+  const start=picks().length;
+  await enter();
   assert.equal(await author.getAttribute('title'),'Send as · Ada');
+  assert.equal(await author.locator('.avatar').count(),1);
+  await page.evaluate(()=>{render();render();EVENTS.chat_patch({...state.open.chat,sender_id:null,sender_name:''});});
+  assert.equal(await author.getAttribute('title'),'Send as · Ada');
+  assert.equal(picks().length,start+1);
+  const typed=await page.locator('#field').elementHandle();
+  await author.click();
+  const options=panel.locator('.author-rows button');
+  assert.equal(await options.count(),3);
+  assert.equal(await options.first().getAttribute('aria-pressed'),'true');
+  await options.last().click();
+  await panel.waitFor({state:'hidden'});
+  assert.equal(await author.getAttribute('title'),'Send as · Group');
+  assert.equal(await page.locator('#field').getAttribute('placeholder'),'Send anonymously');
+  assert.equal(await page.locator('.composer-prompt').textContent(),'Send anonymously');
+  assert.equal(await page.locator('#field').getAttribute('aria-label'),'Send anonymously');
+  assert.ok(await page.locator('.composer-prompt').evaluate(el =>
+    el.scrollHeight<=el.clientHeight+1 && el.scrollWidth<=el.clientWidth+1));
+  assert.deepEqual(picks().at(-1).args.args,{picker:true,token:'0/'+group.id});
+  await author.click();
+  assert.equal(await options.last().getAttribute('aria-pressed'),'true');
+  await options.first().click();
+  await panel.waitFor({state:'hidden'});
+  assert.deepEqual(picks().at(-1).args.args,{picker:true,token:'1/9'});
+  assert.equal(await author.getAttribute('title'),'Send as · Ada');
+  assert.equal(picks().length,start+3);
+  assert.equal(await page.locator('#field').getAttribute('placeholder'),'Escribe un mensaje');
+  assert.ok(await typed.evaluate(n=>n===document.querySelector('#field')));
+  await author.click();
+  await page.evaluate(()=>EVENTS.header({peer:state.open.peer,can_send:false}));
+  assert.equal(await author.count(),0);
+  assert.equal(await panel.count(),0);
+  await page.evaluate(()=>EVENTS.header({peer:state.open.peer,can_send:true}));
+  assert.equal(await author.count(),1);
+  assert.equal(picks().length,start+3);
+  await page.evaluate(()=>telegramTools('identity',state.open.peer));
+  await panel.getByText('Next message').waitFor();
+  await page.evaluate(()=>closeSheet(true));
   await page.evaluate(()=>EVENTS.chat({...state.open.chat,sender_id:10,sender_name:'Tom'}));
   assert.equal(await author.getAttribute('title'),'Send as · Tom');
   await page.evaluate(c=>EVENTS.chats([c]),group);
@@ -59,7 +160,7 @@ verify(response, async ({page,calls,last,tap,panel,controls})=>{
   await page.evaluate(c=>EVENTS.chat_patch(c),group);
   assert.equal(await author.count(),1);
   assert.deepEqual(await page.evaluate(()=>[false,true].map(can_view_stats=>
-    chatTools({...state.open.chat,can_view_stats},true).some(([title])=>title==='Statistics'))),[false,true]);
+    chatTools({...state.open.chat,can_view_stats},true).some(([id,title])=>id==='stats' && title==='Statistics'))),[false,true]);
 
   // Avatar, attach and jump buttons must fit together. Text edits may not attach a file.
   await page.evaluate(()=>{
@@ -157,7 +258,7 @@ verify(response, async ({page,calls,last,tap,panel,controls})=>{
   await page.evaluate(()=>conversationMenu(state.open.chat));
   const before=calls.filter(c=>c.name==='forum_open').length;
   await chooseDate();
-  assert.equal(last('telegram_panel').topic_id,null);
+  assert.equal(calls.filter(c=>c.args.page==='open_media').at(-1).args.topic_id,null);
   assert.equal(calls.filter(c=>c.name==='forum_open').length,before+1);
   assert.equal(last('forum_open').topic_id,topic.id);
 

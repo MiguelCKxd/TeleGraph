@@ -17,8 +17,10 @@ class ChatPreview(unittest.TestCase):
     def test_ios_opens_without_reading_and_ends_with_read(self):
         conversation = read(IOS / 'TGConversation.swift')
         self.assertIn('let previewing = topic == nil && previewNext == peer', conversation)
-        self.assertIn('api.open(peer: Self.number(peer), read: previewing ? .bool(false) : nil)', conversation)
-        self.assertIn('_ = try await api.read(peer: Self.number(peer))', conversation)
+        self.assertIn('api.open(peer: Self.number(peer), read: previewing ? .bool(false) : nil, account: account.map(JSONValue.string))', conversation)
+        self.assertIn('api.bound(to: account).read(peer: Self.number(peer))', conversation)
+        self.assertIn('result.bool == true || result.object != nil', conversation)
+        self.assertIn('api.open(peer: Self.number(peer), read: preview ? .bool(false) : nil, account: account.map(JSONValue.string))', conversation)
         # A chat opened normally after a preview is a normal opening again.
         self.assertIn('previewNext = nil', conversation)
         self.assertIn('preview = false', conversation.split('private func reset()', 1)[1].split('}', 1)[0])
@@ -34,8 +36,9 @@ class ChatPreview(unittest.TestCase):
     def test_android_opens_without_reading_and_ends_with_read(self):
         conversation = read(ANDROID / 'TGConversation.kt')
         self.assertIn('val previewing = topic == null && previewNext == peer', conversation)
-        self.assertIn('api.open(peer = peer, read = if (previewing) false else Unset)', conversation)
-        self.assertIn('api.read(peer = peer)', conversation)
+        self.assertIn('api.open(peer = peer, read = if (previewing) false else Unset, account = account)', conversation)
+        self.assertIn('forAccount(owner).callOnce("read", params("peer" to peer))', conversation)
+        self.assertIn('open(peer = peer, read = !mutable.value.preview, account = owner)', conversation)
         self.assertIn('if (!now.preview) return', conversation)
         for name in ('TGChatList.kt', 'TGModernChatList.kt'):
             source = read(ANDROID / name)
@@ -57,7 +60,7 @@ class ChatPreview(unittest.TestCase):
         conversation = read(IOS / 'TGConversation.swift')
         # Only the chat the list asked for: a topic or another chat opens normally.
         self.assertNotIn('previewing = previewNext != nil', conversation)
-        self.assertIn('guard preview, let peer else { return }', conversation)
+        self.assertIn('guard preview, let peer, let account, current(peer, account), !store.locked else { return }', conversation)
 
     def test_modern_swipe_menu_is_the_long_press_menu(self):
         modern = read(IOS / 'TGModern.swift')
@@ -86,6 +89,25 @@ class ChatPreview(unittest.TestCase):
         self.assertIn('!Task.isCancelled', peek)
         self.assertNotIn('store.conversation.', peek)
         self.assertNotIn('markRead(', peek)
+
+    def test_telegraph_returns_only_the_lifted_row(self):
+        peek = read(IOS / 'TGChatPreview.swift')
+        modern = read(IOS / 'TGModern.swift')
+        self.assertIn('peek.lifted == chat.id && peek.request != nil ? 0 : 1', modern)
+        self.assertIn('target.source != nil, current != nil', peek)
+        self.assertIn('presentation.lifted = target.chat.id', peek)
+        self.assertIn('lifted = nil', peek)
+        self.assertIn('returning ? presentation.destination : target.source', peek)
+        self.assertIn('!store.theme.reduceMotion && !reduceMotion', peek)
+        self.assertIn('content.opacity(compact ? 1 : 0)', peek)
+        self.assertIn('content.opacity(compact ? 0 : 1)', peek)
+
+    def test_preview_injects_playback_context_for_lazy_voice_and_music_rows(self):
+        peek = read(IOS / 'TGChatPreview.swift').split('struct TGReadOnlyChatPeek:', 1)[1].split('final class TGPeekPresentation:', 1)[0]
+        self.assertIn('@State private var previewAudio = TGChatAudio()', peek)
+        self.assertIn('transcript.environment(previewAudio).allowsHitTesting(false)', peek)
+        self.assertNotIn('previewAudio.toggle(', peek)
+        self.assertIn('LazyVStack', peek)
 
     def test_menu_order_and_dismissal(self):
         modern = read(IOS / 'TGModern.swift')

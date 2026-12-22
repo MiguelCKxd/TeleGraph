@@ -532,6 +532,8 @@ if platform == 'android':
         if '"android.permission.RECORD_AUDIO"' not in text:
             text = text.replace('<application', '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <application', 1)
     else:
+        from home_icons import install_home_icons
+        text = install_home_icons(text, manifest.parent / 'res')
         # Notifications, calls, screen sharing, and the service that keeps the connection in the background.
         permissions = ('android.permission.CAMERA', 'android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS',
                        'android.permission.POST_NOTIFICATIONS', 'android.permission.FOREGROUND_SERVICE',
@@ -839,12 +841,12 @@ elif platform == 'ios':
         data.pop('ITSAppUsesNonExemptEncryption', None)
         # iPad: split view, Stage Manager and resizable windows on a Mac.
         data['UIRequiresFullScreen'] = False
-        # Camera and microphone are used only when the person takes a photo
-        # or records a video to send (the gallery uses the system picker).
+        # The gallery uses the system picker. A photo taken for the icon stays local.
         data['NSCameraUsageDescription'] = 'TeleGraph uses the camera only when you take a photo or video to send.'
         data['NSMicrophoneUsageDescription'] = 'TeleGraph uses the microphone only while you record a voice message or a video to send.'
         data['NSFaceIDUsageDescription'] = 'TeleGraph uses Face ID only to unlock the app when you turn that on.'
         if 'Watch' not in info.name:
+            data['NSCameraUsageDescription'] = 'TeleGraph uses the camera to take a photo for a custom icon or capture photos and videos to send.'
             services = data.setdefault('NSApplicationServices', {}).setdefault('Advertises', [])
             if not any(entry.get('NSApplicationServiceIdentifier') == 'telegraph-companion' for entry in services):
                 services.append({'NSApplicationServiceIdentifier': 'telegraph-companion'})
@@ -853,7 +855,7 @@ elif platform == 'ios':
             if os.environ.get('TELEGRAPH_IOS_CALLS_FRAMEWORK'):
                 modes.add('screen-capture')
                 data['NSScreenCaptureUsageDescription'] = 'TeleGraph shares your screen in a call when you choose to start sharing.'
-                data['NSCameraUsageDescription'] = 'TeleGraph uses the camera for video calls and to take photos or videos you choose to send.'
+                data['NSCameraUsageDescription'] = 'TeleGraph uses the camera for video calls, custom icon photos and photos or videos you choose to send.'
                 data['NSMicrophoneUsageDescription'] = 'TeleGraph uses the microphone for calls and to record voice messages or videos you choose to send.'
             else:
                 modes.discard('screen-capture')

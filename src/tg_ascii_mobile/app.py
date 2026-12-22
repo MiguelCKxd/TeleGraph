@@ -157,6 +157,12 @@ class TgAsciiMobile(toga.App):
         core = self.core
         visibility = WindowVisibility(core, self.resumed)
         self.chat_window_visibility = visibility.changed
+        if system in ('Android', 'iOS'):
+            try:
+                from .home_icons import HomeIcons
+                HomeIcons(self).install()
+            except Exception as exc:
+                print('home icons:', type(exc).__name__)
         self.adapt_chrome(system)
         self.main_window.on_hide = lambda widget, **kw: visibility.changed('main', False)
         self.main_window.on_show = lambda widget, **kw: visibility.changed('main', True)
@@ -1335,6 +1341,12 @@ class TgAsciiMobile(toga.App):
                                                            PackageManager.DONT_KILL_APP)
                     if app.core.prefs:
                         app.update_android_home(app.core.prefs.values.get('app_display_name') or 'TeleGraph')
+                    icons = getattr(app.core, 'home_icons', None)
+                    if icons:
+                        try:
+                            icons.host.rebind(activity)
+                        except Exception as exc:
+                            print('home icon alias:', type(exc).__name__)
                     done(True)
                 except Exception as exc:
                     print('icon:', exc)

@@ -1,8 +1,10 @@
 // User-facing appearance options. Defaults preserve the existing interface.
 (() => {
-  const labels = ['Chat list header buttons', 'The main menu stays available. Extra buttons are grouped when space is limited.',
-    'Stories in the chat list header', 'Chat header gradient', 'App name', 'Account name', 'Custom text', 'Show my emoji status in the chat list header',
-    'Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors',
+  const labels = [
+    'Expanded story alignment', 'Left', 'Centered', 'Right', 'Text and element alignment', 'Chat names', 'Chat previews', 'Message text', 'Message field', 'Conversation title', 'News text', 'Menu items', 'Panel titles',
+    'Chat list header buttons', 'The main menu stays available. Extra buttons are grouped when space is limited.',
+    'Stories in the chat list header', 'Open profile instead of chat when tapping a story author', 'Chat header gradient', 'App name', 'Account name', 'Custom text', 'Show my emoji status in the chat list header',
+    'Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors', 'Use channel colors in News',
     'Bottom bar style', 'Custom', 'Search bubble', 'Show tab labels', 'Tab color', 'Tab order',
     'Folder tags in the chat list', 'Estilo de controles', 'Entre corchetes', 'Sin corchetes', 'Iconos', 'Navegación', 'Menú',
     'Pestañas inferiores', 'Alineación de cabecera', 'Izquierda', 'Centrada', 'Separadores de chats',
@@ -75,6 +77,13 @@
     const p = options(), html = document.documentElement, style = html.style;
     html.dataset.controls = p.controls || 'brackets';
     html.dataset.headerAlignment = p.header_alignment || 'left';
+    html.dataset.storyAlignment = p.story_alignment || 'center';
+    for (const target of ['list_name','list_preview','message','composer','chat_header','news','menu','sheet']) {
+      const value = p['align_' + target], key = '--align-' + target.replace('_','-');
+      if (['left','right','center'].includes(value)) style.setProperty(key, value);
+      else style.removeProperty(key);
+    }
+    html.toggleAttribute('data-aligned-chat-title', !!style.getPropertyValue('--align-chat-header'));
     html.dataset.separators = p.separators || 'dashed';
     style.setProperty('--chat-separator-opacity', Math.max(0, Math.min(100, p.separator_intensity ?? 10)) / 100);
     style.setProperty('--chat-separator-base', html.dataset.theme === 'light' ? '#000000' : '#ffffff');
@@ -112,7 +121,7 @@
     style.setProperty('--list-avatar', Math.round((android ? 54 : 49) * scale * photo) + 'px');
     html.toggleAttribute('data-message-gap', !!p.message_gap);
     html.dataset.bubbleAlignment = p.bubble_alignment || 'direction';
-    for (const [key, variable] of [['title_color','--ui-title'], ['secondary_color','--ui-secondary'],
+    for (const [key, variable] of [['missed_call_color','--ui-missed-call'], ['title_color','--ui-title'], ['secondary_color','--ui-secondary'],
       ['panel_color','--ui-panel'], ['separator_color','--chat-separator-color'], ['badge_color','--ui-badge'], ['control_color','--ui-control']]) {
       if (p[key]) style.setProperty(variable, p[key]); else style.removeProperty(variable);
     }
@@ -222,7 +231,7 @@
     const {left, right} = headerSides(p);
     const actions = {
       edit: () => { state.chatSelection = state.chatSelection ? null : new Set(); drawChatSelection(); drawChatList(); },
-      camera: () => composeStory(true), compose: newChat, stories: openStories, search,
+      camera: composeStory, compose: newChat, stories: openStories, search,
       saved: () => {
         const account = state.accountRevision;
         return attempt(() => api('saved_messages'), me => {
@@ -258,6 +267,40 @@
     if (!leading && !trailing) return null;
     return {left:leading, right:trailing, compose:left.includes('compose') || right.includes('compose')};
   }
+  function updateTabCounter() {
+    const button = root.querySelector('.app-navigation button[data-ui-icon="chats"]');
+    if (!button) return;
+    let count = 0;
+    for (const chat of state.chats || []) if (!chat.muted && (chat.unread > 0 || chat.unread_mark)) count++;
+    const p = options(), ramps = state.appearance?.color_stops;
+    const label = t(tabNames.chats);
+    let dot = button.querySelector('.chats-tab-counter');
+    if (!count) {
+      dot?.remove();
+      if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+      return;
+    }
+    if (!dot) {
+      dot = h('b',{class:'chats-tab-counter','aria-hidden':'true'},h('bdi'));
+      button.append(dot);
+    }
+    const signature = [label, count, p.tab_badge_shape, p.tab_badge_text_color, p.tab_badge_color,
+      ramps?.['p:tab_badge_color'], ramps?.['p:tab_badge_text_color'],
+      rampMoves('p:tab_badge_color'), rampMoves('p:tab_badge_text_color')].join('|');
+    if (dot.counterSignature === signature) return;
+    dot.counterSignature = signature;
+    button.setAttribute('aria-label', label + ', ' + count);
+    dot.dataset.shape = p.tab_badge_shape || 'auto';
+    const bare = dot.dataset.shape === 'number';
+    const ink = dot.firstElementChild;
+    ink.textContent = count > 99 ? '99+' : String(count);
+    dot.style.background = bare ? 'none' : rampPaint(ramps?.['p:tab_badge_color'],'p:tab_badge_color')
+      || p.tab_badge_color || '#ff3b30';
+    ink.style.color = p.tab_badge_text_color || (bare ? 'var(--strong)' : '#fff');
+    const fill = rampPaint(ramps?.['p:tab_badge_text_color'],'p:tab_badge_text_color');
+    ink.style.backgroundImage = fill;
+    ink.classList.toggle('multicolor', !!fill);
+  }
   function mount() {
     const p = options();
     headerSizes.disconnect();
@@ -270,7 +313,7 @@
     root.querySelectorAll('.app-navigation').forEach(node => node.remove());
     if (p.navigation !== 'tabs' || state.locked || state.stage !== 'ready' || WINDOW_CHAT !== null) return;
     const mode = WIDE() ? listMode() : state.view;
-    if (!['chats','contacts','settings','stories','news'].includes(mode)) return;
+    if (!['chats','contacts','settings','stories','news','calls'].includes(mode)) return;
     const actions = {
       contacts: () => go('contacts', {contacts:null, search:''}),
       calls: feature('call_history') ? () => callsView(false) : null,
@@ -297,7 +340,13 @@
     const navigation = h('nav', {class:'app-navigation', 'data-style':p.tab_style || 'current',
       'aria-label':t('Navegación principal')}, h('div', {class:'tab-strip'}, tabs), search);
     if (custom && p.tab_color) navigation.style.setProperty('--tab-color', p.tab_color);
-    (root.querySelector('.pane.side') || root).append(navigation);
+    const pane = root.querySelector('.pane.side') || root;
+    pane.append(navigation);
+    if (TOUCH && mode !== 'chats' && ['folders','mixed'].includes(p.chat_swipe_mode)) {
+      const surface = pane.querySelector(':scope > .scroll');
+      installFolderPaging(surface, null, surface);
+    }
+    updateTabCounter();
   }
   // 5.0: a tab held down (or right-clicked) opens its actions in the web's own sheet, as the native bars do:
   // the folders on «Chats», a new contact, a new call, the News settings and the accounts on «Settings».
@@ -306,8 +355,8 @@
     const items = [];
     if (key === 'chats') {
       const choose = id => () => go('chats', {search:'', folder:id});
-      items.push([mark(state.folder == null) + t('Todos los chats'), choose(null)]);
-      for (const folder of state.folders || []) {
+      for (const folder of orderedTabs()) {
+        if (folder.id === null) { items.push([mark(state.folder == null) + folder.title, choose(null)]); continue; }
         const peers = new Set(folder.chats || []);
         let unread = 0;
         for (const chat of state.chats || []) {
@@ -345,14 +394,16 @@
     button.addEventListener('pointerdown', event => {
       if (event.button !== 0) return;
       held = false; start = [event.clientX, event.clientY]; stop();
-      timer = setTimeout(() => { timer = null; open(); }, 450);
+      timer = setTimeout(() => { timer = null; open(); }, gestureValue('long_press_ms', 450));
     });
     button.addEventListener('pointermove', event => {
-      if (timer && start && Math.hypot(event.clientX - start[0], event.clientY - start[1]) > 10) stop();
+      if (timer && start && Math.hypot(event.clientX - start[0], event.clientY - start[1]) > dragDistance(10)) stop();
     });
     button.addEventListener('pointerup', () => { stop(); if (held) holdUp = Date.now(); });
     for (const name of ['pointercancel', 'pointerleave']) button.addEventListener(name, stop);
-    button.addEventListener('contextmenu', event => { event.preventDefault(); stop(); open(); held = false; });
+    button.addEventListener('contextmenu', event => { event.preventDefault();
+      if (event.pointerType === 'touch' && state.appearance?.presentation?.long_press_ms > 0) return;
+      stop(); open(); held = false; });
     return button;
   }
   function preview() {
@@ -362,6 +413,7 @@
       h('div', {class:'meta message-footer'}, h('time', {class:'bubble-clock'}, out ? '12:46' : '12:45'), out ? '✓✓' : ''));
     const bubbles = h('div', {class:'messages bubbles'}, message(false, 'Así se verá un mensaje recibido con tus ajustes.'),
       message(true, 'Y así se verá tu respuesta.'));
+    if (bubbleTailsEnabled()) for (const msg of bubbles.children) shapeBubble(msg, {});
     if (state.settings?.bubbles !== false && adaptiveIncoming('all')) paintChatWallpaper(bubbles, 'all');
     return h('div', {class:'presentation-preview', 'aria-label':t('Vista previa del aspecto')},
       h('div', {class:'bar'}, h('div', {class:'title'}, t('Conversación de ejemplo'))),
@@ -404,6 +456,7 @@
     };
     const color = (key, label, fallback) => h('div', {class:'setting', 'data-presentation-key':key}, h('span', {}, t(label)),
       h('input', {type:'color', 'aria-label':t(label), value:p[key] || fallbackColor(fallback), onchange:event => save({[key]:event.target.value})}),
+      rampButton('p:'+key,t(label),p[key] || fallbackColor(fallback)),
       p[key] ? button(t('Restablecer'), () => save({[key]:''})) : null);
     const toggle = (key, label, initial = true) => h('div', {'data-presentation-key':key},
       switchSetting(t(label), p[key] ?? initial, () => save({[key]:!(p[key] ?? initial)})));
@@ -419,6 +472,11 @@
         number('metadata_font_size','Tamaño de metadatos (px)',0,0,40,8),
         number('message_line_height','Interlineado de mensajes (%)',0,0,240,100),
         number('title_weight','Grosor de títulos',700,400,800)),
+      group('alignment','Text and element alignment',
+        ...[['list_name','Chat names'],['list_preview','Chat previews'],['message','Message text'],
+          ['composer','Message field'],['chat_header','Conversation title'],['news','News text'],
+          ['menu','Menu items'],['sheet','Panel titles']].map(([key,label]) =>
+            choose('align_' + key, label, [['auto','Automatic'],['left','Left'],['center','Centered'],['right','Right']], 'auto'))),
       group('navigation','Navegación y controles',
         choose('controls','Estilo de controles',[['brackets','Entre corchetes'],['plain','Sin corchetes'],['icons','Iconos']], 'brackets'),
         choose('navigation','Navegación',[['menu','Menú'],['tabs','Pestañas inferiores']], 'menu'),
@@ -427,6 +485,11 @@
           toggle('tab_search','Search bubble',false),
           p.tab_style === 'custom' ? toggle('tab_labels','Show tab labels') : null,
           p.tab_style === 'custom' ? color('tab_color','Tab color','--strong') : null,
+          group('counter', 'Chats tab counter',
+            choose('tab_badge_shape','Counter shape',[['auto','Automatic'],['capsule','Pill'],
+              ['rounded','Rounded square'],['square','Square'],['number','Number only']], 'auto'),
+            p.tab_badge_shape === 'number' ? null : color('tab_badge_color','Counter background','--danger'),
+            color('tab_badge_text_color','Counter number','--text')),
           tabEditor(p, save)] : null,
         choose('list_title_mode','Título de la lista de chats',
           [['app','App name'],['chats','Chats'],['account','Account name'],['custom','Custom text']], p.list_title ? 'custom' : 'app'),
@@ -438,6 +501,8 @@
           ['badge', t('Foto')+' + '+t('Emoji status')],['unicode', t('Foto')+' + '+t('Emoji')+' (Unicode)'],
           ['photo',t('Foto')]], 'badge'),
         toggle('header_stories', 'Stories in the chat list header', false),
+        choose('story_alignment','Expanded story alignment',[['left','Left'],['center','Centered'],['right','Right']], 'center'),
+        toggle('story_open_profile', 'Open profile instead of chat when tapping a story author', false),
         toggle('list_status', 'Show my emoji status in the chat list header'),
         choose('primary_action','Acción de cabecera',[['menu','Menú'],['compose','Nuevo chat']], 'menu'),
         headerEditor(p, save),
@@ -460,6 +525,7 @@
         number('separator_inset','Margen de separadores (px)',0,0,160),
         toggle('list_avatars','Fotos en la lista de chats'), toggle('list_times','Horas en la lista de chats'),
         toggle('list_badges','Contadores en la lista de chats'), toggle('archive_row','Archived chats in the chat list')),
+      group('news','Noticias', toggle('news_peer_colors','Use channel colors in News')),
       group('messages','Mensajes y burbujas',
         toggle('chat_top_gradient', 'Chat header gradient', false),
         choose('bubble_alignment','Alineación de burbujas', [['direction','Según remitente'], ['start','Todas al inicio'],
@@ -468,7 +534,8 @@
         number('message_gap','Separación entre mensajes (px)',0,0,48),
         number('message_padding_x','Relleno horizontal de mensajes (px)',0,0,40),
         number('message_padding_y','Relleno vertical de mensajes (px)',0,0,32),
-        toggle('private_sender_names','Nombres de remitentes en chats privados'), toggle('bubble_border','Bordes de burbujas'),
+        toggle('private_sender_names','Nombres de remitentes en chats privados'), toggle('bubble_border','Bordes de burbujas'), toggle('bubble_tails','Bubble tails',false),
+        toggle('animate_color_stops','Animate custom gradients',false),
         toggle('classic_chat_search','Classic in-chat search')),
       group('formatting','Formatting',
         choose('default_photo_quality','Default photo quality',[['sd','SD · Standard'],['hd','HD · High quality'],['original','Original as file']], 'sd'),
@@ -481,6 +548,7 @@
       group('colors','Colores de interfaz y mensajes',
         color('title_color','Color de títulos','--strong'), color('secondary_color','Color secundario','--muted'),
         color('panel_color','Color de paneles','--panel'),
+        color('missed_call_color','Missed call color','--danger'),
         color('badge_color','Color de contadores','--text'), color('control_color','Color de controles','--text'),
         color('incoming_text_color','Texto de mensajes recibidos','--bubble-in-ink'),
         color('outgoing_text_color','Texto de mensajes enviados','--bubble-out-ink'),
@@ -490,5 +558,5 @@
       h('p', {class:'muted small'}, t('Cero mantiene el tamaño habitual. Estas opciones solo cambian el aspecto en este dispositivo.')),
       button(t('Restablecer composición'), () => saveLook({presentation:{}})));
   }
-  window.tgPresentation = {apply, mount, settings, iconize, listHeader, labels};
+  window.tgPresentation = {apply, mount, updateTabCounter, settings, iconize, listHeader, labels};
 })();

@@ -144,6 +144,9 @@ struct TGPhotoEditor: View {
 
     private func original() async -> Data? {
         if let bytes = sticker?.localPhoto { return bytes }
+        if let source, source.isFileURL {
+            return await Task.detached(priority: .userInitiated) { try? Data(contentsOf: source, options: .mappedIfSafe) }.value
+        }
         guard let source, let (bytes, response) = try? await URLSession.shared.data(from: source),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else { return nil }
         return bytes

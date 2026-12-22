@@ -80,7 +80,8 @@ struct TGListStorySource: View {
     let deck: TGListStoryDeck
     @ObservedObject var stories: TGStories
     let showHeader: Bool
-    let openChat: (TGChat) -> Void
+    let openRoute: (TGRoute) -> Void
+    @State private var destination: TGStoryDestination?
     @Environment(\.tgTheme) private var theme
     @Environment(\.scenePhase) private var phase
 
@@ -100,7 +101,11 @@ struct TGListStorySource: View {
                     do { try await Task.sleep(for: .seconds(360)) } catch { break }
                 }
             }
-            .fullScreenCover(isPresented: $stories.viewing) {
+            .fullScreenCover(isPresented: $stories.viewing, onDismiss: {
+                defer { destination = nil }
+                guard deck.owner === stories, let target = destination, target.valid(stories) else { return }
+                openRoute(target.route)
+            }) {
                 if let zoom = deck.zoom {
                     viewer.tgZoom(zoom.peer, in: zoom.source, true)
                 } else { viewer }
@@ -108,13 +113,7 @@ struct TGListStorySource: View {
     }
 
     private var viewer: some View {
-        TGStoryViewer(store: store, stories: stories, modern: theme.modern) { chat in
-            Task {
-                try? await Task.sleep(for: .milliseconds(350))
-                guard !store.locked, store.account == stories.account, deck.owner === stories else { return }
-                openChat(chat)
-            }
-        }
+        TGStoryViewer(store: store, stories: stories, modern: theme.modern) { destination = $0 }
         .environment(\.tgTheme, theme)
     }
 }
@@ -205,6 +204,9 @@ private struct TGStoryFace: View {
             .overlay {
                 if let group { TGStorySegments(group: group, small: size <= 24).padding(size <= 24 ? -2 : -4) }
             }
+            .overlay(alignment: .bottom) {
+                if group?.live == true { TGStoryLiveBadge(title: store.t("Live"), compact: size <= 24) }
+            }
     }
 }
 
@@ -220,10 +222,12 @@ struct TGCompactStories: View {
     var body: some View {
         if deck.current && (!deck.order.isEmpty || deck.own != nil) {
             Button { motion.toggle() } label: {
+                // Keep one group per peer even when a status emoji or custom
+                // title competes for width. Compress the step, never the feed.
                 ViewThatFits(in: .horizontal) {
-                    cluster(3)
-                    cluster(2)
-                    cluster(1)
+                    cluster(diameter: 24, step: 14)
+                    cluster(diameter: 22, step: 11)
+                    cluster(diameter: 18, step: 9)
                 }
                 .frame(height: 40)
                 .contentShape(Rectangle())
@@ -235,14 +239,15 @@ struct TGCompactStories: View {
             .allowsHitTesting(!motion.expanded)
             .opacity(max(0, 1 - (motion.reduced ? 1 : 2.5) * motion.progress))
             .frame(width: motion.expanded ? 0 : nil)
+            .layoutPriority(2)
         }
     }
 
-    private func cluster(_ maxCount: Int) -> some View {
-        let groups = deck.order.isEmpty ? [deck.own].compactMap { $0 } : deck.order.prefix(maxCount).compactMap { deck.peers[$0] }
-        return HStack(spacing: -10) {
+    private func cluster(diameter: CGFloat, step: CGFloat) -> some View {
+        let groups = deck.order.isEmpty ? [deck.own].compactMap { $0 } : deck.order.prefix(3).compactMap { deck.peers[$0] }
+        return HStack(spacing: step - diameter) {
             ForEach(groups) { group in
-                TGStoryFace(store: store, group: group, size: 24)
+                TGStoryFace(store: store, group: group, size: diameter)
                     .onGeometryChange(for: CGPoint.self) { proxy in
                         let frame = proxy.frame(in: .global)
                         return CGPoint(x: frame.midX, y: frame.midY)
@@ -424,6 +429,17 @@ private struct TGExpandedStories: View {
     let refresh: @MainActor () async -> Void
     @Namespace private var source
     @Environment(\.tgTheme) private var theme
+    @Environment(\.layoutDirection) private var direction
+
+    /// Left and right refer to physical edges; do not reverse the stories or
+    /// alter the scrolling order in right-to-left languages.
+    private var trayAlignment: Alignment {
+        switch theme.presentation.storyAlignment {
+        case "left": direction == .rightToLeft ? .trailing : .leading
+        case "right": direction == .rightToLeft ? .leading : .trailing
+        default: .center
+        }
+    }
 
     var body: some View {
         Group {
@@ -443,6 +459,7 @@ private struct TGExpandedStories: View {
                         // in a single line of text, behind the navigation bar.
                         .frame(height: TGStoryPull.height - 2, alignment: .top)
                         .padding(.horizontal, 8)
+                        .frame(minWidth: proxy.size.width, alignment: trayAlignment)
                     }
                     .scrollIndicators(.hidden)
                     .scrollClipDisabled(motion.progress < 1)
@@ -450,9 +467,9 @@ private struct TGExpandedStories: View {
                     // A scroll view flush to the edge expands into the top
                     // safe area and centres the photos behind the toolbar.
                     .padding(.vertical, 1)
-                    .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { value in
+                    .simultaneousGesture(DragGesture(minimumDistance: theme.presentation.gestures.drag(12)).onEnded { value in
                         let delta = value.translation
-                        if motion.expanded && delta.height < -32 && abs(delta.height) > abs(delta.width) {
+                        if motion.expanded && delta.height < -theme.presentation.gestures.swipe(32) && abs(delta.height) > abs(delta.width) {
                             motion.toggle()
                         }
                     })
@@ -497,13 +514,29 @@ private struct TGExpandedStories: View {
                 Text(verbatim: name).font(theme.font(.caption))
                     .opacity(motion.progress)
                     .foregroundStyle(group?.unread == true && group?.own == false ? theme.text : theme.secondary)
+                    .minimumScaleFactor(group?.own == false ? 1 : 0.78)
                     .lineLimit(1).truncationMode(.tail)
             }
             .frame(width: width, height: TGStoryPull.height - 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(name)
+        .accessibilityLabel(group == nil ? store.t("Publish story") : name)
+        .accessibilityValue(group?.live == true ? store.t("Live") : "")
+        .overlay(alignment: .top) {
+            if group?.own == true {
+                // The avatar still opens my existing stories. Only the plus adds another one.
+                Button { picker = true } label: {
+                    Image(systemName: "plus.circle.fill").font(.system(size: 19, weight: .bold))
+                        .symbolRenderingMode(.palette).foregroundStyle(.white, theme.strong)
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.t("Publish story"))
+                .frame(width: 64, height: 66, alignment: .bottomTrailing)
+                .opacity(motion.progress)
+            }
+        }
     }
 }
 

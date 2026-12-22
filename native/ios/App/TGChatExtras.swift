@@ -241,7 +241,7 @@ struct TGJoinBar: View {
                 TGButton(store.t("Unirse"), primary: true, action: join)
                     .frame(maxWidth: .infinity)
                     .padding(theme.emLength(0.6))
-                    .background(theme.bar)
+                    .background(theme.barStyle)
                     .tgSeparator(theme, style: "solid", color: theme.line)
             }
         }

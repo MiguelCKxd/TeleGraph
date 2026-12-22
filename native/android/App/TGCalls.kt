@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -594,7 +595,8 @@ class TGCalls(private val store: TGStore) {
         if (info.active) lines += t("Participants") + ": ${info.participants}"
         else if (!info.admin) lines += t("No active call")
         info.scheduled?.let { seconds ->
-            val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
+            val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM,
+                if (store.state.value.showSeconds) java.text.DateFormat.MEDIUM else java.text.DateFormat.SHORT,
                 tgLocale(store.state.value.language))
             lines += format.format(java.util.Date((seconds * 1000).toLong()))
         }
@@ -753,10 +755,55 @@ class TGCalls(private val store: TGStore) {
     }
 }
 
+/** A conference is its own invitation. Only adjacent calls to one person on one local day
+ * with the same missed status collapse, including across page boundaries. */
+internal class TGCallGroup(val rows: List<TGCallRecord>) {
+    val first = rows.first()
+    val key = first.id
+
+    companion object {
+        fun from(rows: List<TGCallRecord>, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): List<TGCallGroup> {
+            val groups = ArrayList<TGCallGroup>()
+            var start = 0
+            var previousDay: Long? = null
+            for ((index, row) in rows.withIndex()) {
+                val previous = rows.getOrNull(index - 1)
+                val milliseconds = (row.date * 1000).toLong()
+                val day = if (milliseconds > 0) (milliseconds + zone.getOffset(milliseconds)).floorDiv(86_400_000L) else null
+                if (previous != null && (previous.peer != row.peer || row.conference || previous.conference ||
+                        row.missed != previous.missed || day == null || previousDay != day)) {
+                    groups.add(TGCallGroup(rows.subList(start, index)))
+                    start = index
+                }
+                previousDay = day
+            }
+            if (start < rows.size) groups.add(TGCallGroup(rows.subList(start, rows.size)))
+            return groups
+        }
+    }
+}
+
+/** Scope the revocation token to this unlocked model. It must not be shared with the public URL. */
+internal class TGCreatedCallLink(val url: String, val token: String, val data: JSONObject) {
+    companion object {
+        fun from(data: JSONObject): TGCreatedCallLink? {
+            val url = data.callText("link")
+            val token = data.callText("token")
+            val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+            if (uri.scheme != "https" || uri.rawAuthority != "t.me" || uri.rawQuery != null || uri.rawFragment != null ||
+                !uri.rawPath.orEmpty().matches(Regex("/call/[A-Za-z0-9_-]+")) ||
+                token.isBlank()) return null
+            return TGCreatedCallLink(url, token, data)
+        }
+    }
+}
+
 /** The history of calls (callsView): every call or only the missed ones, in pages. */
 class TGCallHistory(private val store: TGStore) {
     data class State(
         val missed: Boolean = false,
+        val busy: Boolean = false,
+        val picking: Boolean = false,
         val items: List<TGCallRecord> = emptyList(),
         val loading: Boolean = false,
         val more: Boolean = false,
@@ -771,7 +818,10 @@ class TGCallHistory(private val store: TGStore) {
     private var next: Any? = null
     private var serial = 0
 
-    private fun current(): Boolean = store.state.value.let { it.account == account && !it.locked }
+    private val revision = store.state.value.revision
+    internal fun current(): Boolean = store.state.value.let {
+        it.account == account && it.revision == revision && it.stage == TGStage.READY && !it.locked
+    }
 
     suspend fun appear() {
         if (!mutable.value.tried) load()
@@ -779,7 +829,7 @@ class TGCallHistory(private val store: TGStore) {
 
     /** «All» or «Missed»: that list from its newest call. */
     suspend fun choose(missed: Boolean) {
-        if (missed == mutable.value.missed || !current()) return
+        if (missed == mutable.value.missed || mutable.value.busy || !current()) return
         next = null
         mutable.value = State(missed = missed)
         load()
@@ -788,11 +838,12 @@ class TGCallHistory(private val store: TGStore) {
     /** The first page, or with [page] the next one («More»). */
     suspend fun load(page: Boolean = false) {
         val before = mutable.value
-        if (!current() || before.loading || (page && !before.more)) return
+        if (!current() || account == null || before.busy || before.loading || (page && !before.more)) return
         val asked = ++serial
         mutable.update { it.copy(tried = true, loading = true, status = "") }
         try {
-            val value = store.client.api.calls(offset = if (page && next != null) next else Unset, missed = before.missed) as? JSONObject
+            val value = store.client.forAccount(account).api.calls(offset = if (page && next != null) next else Unset,
+                missed = before.missed, account = account) as? JSONObject
                 ?: JSONObject()
             if (!current() || asked != serial) return
             val rows = value.optJSONArray("items")
@@ -820,13 +871,14 @@ class TGCallHistory(private val store: TGStore) {
     }
 
     /** When it was, short, in the app's language (app.js toLocaleString with short date and time). */
-    fun date(record: TGCallRecord): String {
+    fun date(record: TGCallRecord, seconds: Boolean = store.state.value.showSeconds): String {
         if (record.date <= 0) return ""
-        // 5.1: one format per language, not a new one for every row drawn.
         val language = store.state.value.language
-        val format = dateFormat?.takeIf { it.first == language }?.second
-            ?: java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT, tgLocale(language))
-                .also { dateFormat = language to it }
+        val style = if (seconds) java.text.DateFormat.MEDIUM else java.text.DateFormat.SHORT
+        val key = language to style
+        val format = dateFormat?.takeIf { it.first == key }?.second
+            ?: java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, style, tgLocale(language))
+                .also { dateFormat = key to it }
         return format.format(java.util.Date((record.date * 1000).toLong()))
     }
 
@@ -839,6 +891,148 @@ class TGCallHistory(private val store: TGStore) {
         record.outcome.ifEmpty { if (record.missed) t("Missed") else "" },
         record.duration?.let { if (it > 0) tgClockTime(it) else "" } ?: "",
     ).filter { it.isNotEmpty() }.joinToString(" · ")
+
+    internal fun summary(group: TGCallGroup): String {
+        if (group.first.conference) return t("Conference call")
+        if (group.first.missed) return t("Perdida")
+        return group.rows.map { it.outgoing }.distinct().joinToString(", ") { t(if (it) "Outgoing" else "Incoming") }
+    }
+
+    /** Explicitly distinguish clear-all from an empty selection. Check every ID against the
+     * account's current history before making any request, and only remove confirmed batches. */
+    internal suspend fun delete(rows: List<TGCallRecord>, everyone: Boolean, clear: Boolean = false): Boolean {
+        val before = mutable.value
+        if (!current() || before.busy || before.loading || !store.calls.historyOn || account == null ||
+            clear != rows.isEmpty()) return false
+        val ids = rows.mapTo(LinkedHashSet()) { it.id }
+        val visible = before.items.filter { it.id in ids }
+        if (visible.size != ids.size || visible.any { it.peer == 0L || it.message <= 0L }) return false
+        val api = store.client.forAccount(account).api
+        mutable.update { it.copy(busy = true) }
+        var done = false
+        try {
+            if (clear) {
+                check(api.callHistoryDelete(account, clear = true, everyone = everyone) == true)
+                if (!current()) return false
+                next = null
+                mutable.update { it.copy(items = emptyList(), more = false, status = "") }
+            } else {
+                for (group in TGCallGroup.from(visible)) for (batch in group.rows.chunked(100)) {
+                    if (!current()) return false
+                    val messages = JSONArray(batch.map { it.message })
+                    check(api.callHistoryDelete(account, group.first.peer, messages, everyone = everyone) == true)
+                    if (!current()) return false
+                    val removed = batch.mapTo(HashSet()) { it.id }
+                    mutable.update { it.copy(items = it.items.filterNot { row -> row.id in removed }) }
+                }
+            }
+            done = true
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (current()) store.showToast((error as? TGClientError.Core)?.message ?: t("Error"))
+        } finally {
+            mutable.update { it.copy(busy = false) }
+        }
+        // A partial failure or changed cursor must reload from the server, never replay a deletion.
+        if (current() && (!done || (!clear && before.more))) load()
+        return done
+    }
+
+    internal fun picking(value: Boolean) {
+        if (current()) mutable.update { it.copy(picking = value) }
+    }
+
+    internal var link: TGCreatedCallLink? = null
+        private set
+
+    /** New invitations are created only after a tap, never from recomposition or a tab refresh. */
+    internal suspend fun changeLink(revoke: TGCreatedCallLink? = null): Boolean {
+        if (!current() || account == null || mutable.value.busy || !store.calls.featureOn ||
+            (revoke != null && revoke !== link)) return false
+        if (revoke == null && link != null) return true
+        mutable.update { it.copy(busy = true) }
+        try {
+            val api = store.client.forAccount(account).api
+            if (revoke == null) {
+                val data = api.callLink(account, "create") as? JSONObject ?: error("link")
+                if (!current()) return false
+                link = checkNotNull(TGCreatedCallLink.from(data))
+            } else {
+                check(api.callLink(account, "revoke", token = revoke.token) == true)
+                if (!current()) return false
+                link = null
+            }
+            return true
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (current()) store.showToast((error as? TGClientError.Core)?.message ?: t("Error"))
+            return false
+        } finally {
+            mutable.update { it.copy(busy = false) }
+        }
+    }
+
+    /** Open the generated conference in the call engine. Do not send the link to an external
+     * handler and never replace a second call that started while the request was in flight. */
+    internal suspend fun joinLink(entry: TGCreatedCallLink): Boolean {
+        val calls = store.calls
+        val before = calls.state.value
+        if (!current() || account == null || mutable.value.busy || entry !== link) return false
+        if (!calls.featureOn || !before.groupAvailable || before.call != null || before.group != null) {
+            store.showToast(t("Calls are unavailable on this device."))
+            return false
+        }
+        mutable.update { it.copy(busy = true) }
+        try {
+            val result = store.client.forAccount(account).api.callLink(account, "join", token = entry.token)
+            if (!current()) return false
+            val joined = TGCall.from(result) ?: error("call")
+            val now = calls.state.value
+            if (now.call != null || (now.group != null && now.group.token != joined.token)) return false
+            if (now.group?.active != true) calls.receiveGroup(result)
+            return true
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (current()) store.showToast((error as? TGClientError.Core)?.message ?: t("Error"))
+            return false
+        } finally {
+            mutable.update { it.copy(busy = false) }
+        }
+    }
+
+    /** Check capability and ownership again on each command, particularly after waiting for the
+     * first participant. Never invite someone to a replacement call or to a later account. */
+    internal suspend fun dial(people: List<TGChat>, video: Boolean) {
+        val calls = store.calls
+        val selected = people.distinctBy { it.id }
+        val state = calls.state.value
+        if (!current() || mutable.value.busy || !calls.featureOn || selected.isEmpty() ||
+            state.call != null || state.group != null || selected.any { it.kind != "user" || it.isSelf || it.id <= 0L }) return
+        if (selected.size == 1 && !state.available || selected.size > 1 && !state.groupAvailable) return
+        mutable.update { it.copy(busy = true, picking = false) }
+        try {
+            if (selected.size == 1) {
+                calls.start(selected.first().id, video)
+                return
+            }
+            if (!calls.groupAct("conference", peer = selected.first().id, video = video)) return
+            val joined = calls.state.value.group ?: return
+            if (!joined.conference || joined.token.isEmpty()) return
+            if (!joined.active) {
+                val live = kotlinx.coroutines.withTimeoutOrNull(45_000L) {
+                    calls.state.first { it.group?.token != joined.token || it.group.active }
+                }
+                if (live == null && current()) store.showToast(t("Error"))
+            }
+            for (person in selected.drop(1)) {
+                val active = calls.state.value.group
+                if (!current() || active?.token != joined.token || !active.active || !calls.featureOn) break
+                calls.groupAct("invite", user = person.id)
+            }
+        } finally {
+            mutable.update { it.copy(busy = false) }
+        }
+    }
 
     /** The chat a call opens: the list's, or one made from the call. */
     fun chat(record: TGCallRecord): TGChat = store.chats.state.value.chat(record.peer)

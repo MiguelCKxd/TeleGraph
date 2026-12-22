@@ -148,7 +148,7 @@ fun TGModernLoginView(store: TGStore, state: TGState) {
                     when (stage) {
                         TGStage.PHONE -> Column(verticalArrangement = Arrangement.spacedBy(14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(store.t("Iniciar sesion"), style = theme.style(TGTextStyle.TITLE2, bold = true), modifier = Modifier.tgHeading())
+                            Text(store.t("Iniciar sesion"), style = theme.style(TGTextStyle.TITLE2, bold = true, color = theme.title, brush = theme.titleBrush), modifier = Modifier.tgHeading())
                             TGModernField(store.t("Numero de telefono"), phone, { phone = it },
                                 help = store.t("Include + and your country calling code. Example: +1 202 555 0123"),
                                 keyboard = KeyboardType.Phone, shake = shake.value, busy = state.busy, store = store) {
@@ -195,7 +195,7 @@ fun TGModernLoginView(store: TGStore, state: TGState) {
                         Text(store.t("Cuentas"), style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.muted))
                         others.forEach { account ->
                             TGModernSecondaryButton({ scope.launch { store.select(account) } }, enabled = !state.busy) {
-                                Text(account.title, style = theme.style(TGTextStyle.BODY, color = theme.strong))
+                                Text(account.title, style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush))
                             }
                         }
                     }
@@ -272,7 +272,7 @@ private fun TGModernSignupStep(store: TGStore, state: TGState) {
     val scope = rememberCoroutineScope()
     val links = LocalUriHandler.current
     Column(verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(store.t("New account"), style = theme.style(TGTextStyle.TITLE2, bold = true), modifier = Modifier.tgHeading())
+        Text(store.t("New account"), style = theme.style(TGTextStyle.TITLE2, bold = true, color = theme.title, brush = theme.titleBrush), modifier = Modifier.tgHeading())
         Text(store.t("Create your account in the official Telegram app for iPhone or Android, then return here to sign in."),
             style = theme.style(TGTextStyle.BODY), textAlign = TextAlign.Center)
         TGModernPrimaryButton({ runCatching { links.openUri("https://telegram.org/apps") } }) {
@@ -411,7 +411,7 @@ fun TGModernChooserView(store: TGStore, state: TGState) {
     }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (!compact) TGModernWordmark(Modifier.padding(top = 40.dp))
-        Text(store.t("Choose account"), style = theme.style(TGTextStyle.TITLE3, bold = true), modifier = Modifier.tgHeading())
+        Text(store.t("Choose account"), style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.title, brush = theme.titleBrush), modifier = Modifier.tgHeading())
         LazyColumn(
             Modifier
                 .weight(1f)
@@ -434,7 +434,7 @@ fun TGModernChooserView(store: TGStore, state: TGState) {
                     ) {
                         TGModernAccountAvatar(store, account)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(account.title, style = theme.style(TGTextStyle.HEADLINE, color = theme.strong))
+                            Text(account.title, style = theme.style(TGTextStyle.HEADLINE, color = theme.title, brush = theme.titleBrush))
                             if (account.alias.isNotEmpty()) {
                                 Text(account.label, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.muted))
                             }

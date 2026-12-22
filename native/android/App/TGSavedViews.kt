@@ -54,7 +54,7 @@ internal fun TGSavedBrowser(navigation: TGSavedNavigation, modern: Boolean, modi
                 .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Search, null, tint = theme.secondary)
                 Spacer(Modifier.width(10.dp))
-                Text(store.t("Search Saved Messages"), style = theme.style(TGTextStyle.BODY, color = theme.secondary),
+                Text(store.t("Search Saved Messages"), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush),
                     maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis)
             }
             SavedOrigins(navigation, modern)
@@ -89,7 +89,7 @@ private fun <T> SavedRows(
             }
         } else if (page.items.isEmpty()) item("empty") {
             Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                Text(store.t("Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
             }
         }
     }
@@ -122,14 +122,14 @@ private fun SavedOrigins(navigation: TGSavedNavigation, modern: Boolean) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis,
-                        style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title))
+                        style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title, brush = theme.titleBrush))
                     origin.date?.let {
                         Text(TGChatTime.short(it), Modifier.padding(start = 8.dp), style = theme.small(0.76f, theme.muted))
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(origin.preview, Modifier.weight(1f), maxLines = tgReadableLines(), overflow = TextOverflow.Ellipsis,
-                        style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary))
+                        style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush))
                     if (origin.pinned) Icon(TGModernIcons.Pin, store.t("Pinned messages"), Modifier.size(16.dp), tint = theme.muted)
                 }
             }
@@ -233,7 +233,7 @@ private fun TGSavedHistory(session: TGSavedSession, peer: Long?, modern: Boolean
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             TGReactionEmoji(store, value, theme.style(TGTextStyle.BODY), 20.dp, session.client)
-                            if (label.isNotBlank()) Text(label, style = theme.small(0.86f, theme.controlStrong), maxLines = 1)
+                            if (label.isNotBlank()) Text(label, style = theme.small(0.86f, theme.controlStrong, brush = theme.controlStrongBrush), maxLines = 1)
                         }
                     }
                 }

@@ -105,6 +105,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
@@ -132,9 +136,10 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.min
 
-/** «Historias»: [openChat] goes to someone's chat, [close] back to the list of chats. */
+/** «Historias»: the header can go directly to a profile. Explicit chat actions always go to the chat. */
 @Composable
-internal fun TGStoriesScreen(store: TGStore, modern: Boolean, openChat: (TGChat) -> Unit, close: () -> Unit) {
+internal fun TGStoriesScreen(store: TGStore, modern: Boolean, navigate: (TGChat, Boolean) -> Unit, close: () -> Unit) {
+    val openChat: (TGChat) -> Unit = { navigate(it, false) }
     // 5.1: only the account and the lock; the whole shell composed this screen again on every toast or busy change.
     val account by store.rememberShell { it.account }
     val locked by store.rememberShell { it.locked }
@@ -146,15 +151,7 @@ internal fun TGStoriesScreen(store: TGStore, modern: Boolean, openChat: (TGChat)
     LaunchedEffect(stories) { stories.refresh() }
     LaunchedEffect(locked) { if (locked) stories.close() }
     if (modern) TGModernStories(store, stories, state, openChat, close) else TGClassicStories(store, stories, state, close)
-    if (state.viewing) {
-        TGStoryViewer(store, stories, state, modern) { chat ->
-            stories.close()
-            store.launch {
-                delay(250)
-                openChat(chat)
-            }
-        }
-    }
+    if (state.viewing) TGStoryViewer(store, stories, state, modern, navigate)
     TGStorySheets(store, stories, state, modern, openChat)
 }
 
@@ -169,6 +166,15 @@ internal fun TGStoryRing(unread: Boolean, modern: Boolean, content: @Composable 
         else -> Modifier.border(1.dp, if (modern) theme.muted.copy(alpha = 0.5f) else theme.line, CircleShape)
     }
     Box(ring.padding(3.dp).clip(CircleShape)) { content() }
+}
+
+@Composable
+internal fun TGStoryLiveLabel(store: TGStore, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val tint = Color(0xffcf2448)
+    if (compact) Box(modifier.size(9.dp).background(tint, CircleShape)
+        .semantics { contentDescription = store.t("Live") })
+    else Text(store.t("Live"), modifier.background(tint, CircleShape).padding(horizontal = 5.dp, vertical = 1.dp),
+        color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 // ---- Clásico
@@ -190,7 +196,7 @@ private fun TGClassicStories(store: TGStore, stories: TGStories, state: TGStorie
                 .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.4f)),
                 horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f)), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
                 if (state.uploading) Box(Modifier.align(Alignment.CenterVertically)) { TGSpinner(theme.strong) }
-                TGButton(store.t("Publish story"), { store.launch { stories.pick() } }, primary = true, enabled = !state.uploading)
+                TGButton(store.t("Publish story"), { stories.create() }, primary = true, enabled = !state.uploading)
                 TGButton(store.t("Close friends"), { store.openPanel("friends") })
                 TGButton(store.t("Edit story"), { store.openPanel("story_editor") })
                 TGButton(store.t("Story albums"), { store.openPanel("stories") })
@@ -241,7 +247,7 @@ private fun TGClassicStoryRow(store: TGStore, stories: TGStories, group: TGStory
     Row(Modifier.fillMaxWidth().tgSeparator(theme, "dashed", color = theme.line).padding(start = theme.emDp(0.8f), end = theme.emDp(0.4f)),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(role = Role.Button) { stories.open(group.peer) }
-            .semantics(mergeDescendants = true) { contentDescription = "$name, $subtitle" }
+            .semantics(mergeDescendants = true) { contentDescription = if (group.live) "$name, ${store.t("Live")}, $subtitle" else "$name, $subtitle" }
             .padding(vertical = theme.emDp(0.45f)), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f))) {
             TGStoryRing(group.unread, modern = false) { TGChatAvatar(store, stories.avatar(group), theme.emDp(2.4f)) }
@@ -249,6 +255,7 @@ private fun TGClassicStoryRow(store: TGStore, stories: TGStories, group: TGStory
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     val style = theme.small(1f, if (group.unread) theme.strong else theme.text, bold = group.unread)
                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style, modifier = Modifier.weight(1f, fill = false))
+                    if (group.live) TGStoryLiveLabel(store)
                     group.reacted?.let { TGReactionEmoji(store, it, style, theme.emDp(1.1f)) }
                 }
                 Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = theme.small(0.82f, theme.muted))
@@ -267,13 +274,13 @@ private fun TGModernStories(store: TGStore, stories: TGStories, state: TGStories
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
     TGModernMaterial {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
+        Column(Modifier.fillMaxSize().tgBackground(theme)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 // 4.0.1: a bottom tab's base has no way back.
                 if (!LocalTGTabRoot.current) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
                 else androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 12.dp))
-                Text(store.t(if (state.hidden) "Hidden stories" else "Stories"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
+                Text(store.t(if (state.hidden) "Hidden stories" else "Stories"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
                     maxLines = tgReadableLines(), modifier = Modifier.tgHeading().weight(1f))
                 IconButton({ store.openPanel("stories") }) {
                     Icon(TGModernIcons.FolderAdd, store.t("Story albums"), tint = theme.controlStrong)
@@ -285,7 +292,7 @@ private fun TGModernStories(store: TGStore, stories: TGStories, state: TGStories
                 if (state.uploading) {
                     CircularProgressIndicator(color = theme.controlStrong, strokeWidth = 2.dp, modifier = Modifier.padding(horizontal = 14.dp).size(20.dp))
                 } else {
-                    IconButton({ store.launch { stories.pick() } }) {
+                    IconButton({ stories.create() }) {
                         Icon(TGModernIcons.AddCircle, store.t("Publish story"), tint = theme.controlStrong)
                     }
                 }
@@ -294,15 +301,15 @@ private fun TGModernStories(store: TGStore, stories: TGStories, state: TGStories
             when {
                 state.problem != null -> Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)) {
-                    Text(state.problem, style = theme.style(TGTextStyle.BODY, color = theme.secondary), textAlign = TextAlign.Center)
+                    Text(state.problem, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush), textAlign = TextAlign.Center)
                     TextButton({ store.launch { stories.refresh() } }) {
-                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                        Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                 }
                 groups == null -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(10.dp))
-                    Text(store.t("Cargando..."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                    Text(store.t("Cargando..."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                 }
                 // 5.1: a failed or cancelled refresh left the pull spinner turning for good; it always stops now.
                 else -> PullToRefreshBox(refreshing, { scope.launch { refreshing = true; try { stories.refresh() } finally { refreshing = false } } }, Modifier.fillMaxSize()) {
@@ -310,14 +317,14 @@ private fun TGModernStories(store: TGStore, stories: TGStories, state: TGStories
                         verticalArrangement = Arrangement.spacedBy(18.dp)) {
                         if (groups.isEmpty()) item("empty") {
                             Text(store.t(if (state.hidden) "No hidden stories." else "No active stories."),
-                                style = theme.style(TGTextStyle.BODY, color = theme.secondary),
+                                style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush),
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(theme.panel).padding(16.dp))
                         }
                         state.sections.forEach { section ->
                             item("section-" + section.key + section.items.first()) {
                                 Column {
                                     stories.heading(section.key)?.let { heading ->
-                                        Text(heading, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
+                                        Text(heading, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush),
                                             modifier = Modifier.padding(start = 16.dp, bottom = 6.dp).semantics { heading() })
                                     }
                                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(theme.panel)) {
@@ -346,7 +353,7 @@ private fun TGModernStoryRow(store: TGStore, stories: TGStories, group: TGStoryG
     Box {
         Row(Modifier.fillMaxWidth().combinedClickable(role = Role.Button, onLongClickLabel = store.t("More"),
             onLongClick = if (group.own) null else ({ menu = true })) { stories.open(group.peer) }
-            .semantics(mergeDescendants = true) { contentDescription = "$name, $subtitle" }
+            .semantics(mergeDescendants = true) { contentDescription = if (group.live) "$name, ${store.t("Live")}, $subtitle" else "$name, $subtitle" }
             .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TGStoryRing(group.unread, modern = true) { TGModernChatAvatar(store, stories.avatar(group), 48.dp) }
@@ -354,9 +361,10 @@ private fun TGModernStoryRow(store: TGStore, stories: TGStories, group: TGStoryG
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(name, style = theme.style(TGTextStyle.BODY, bold = true), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false))
+                    if (group.live) TGStoryLiveLabel(store)
                     group.reacted?.let { TGReactionEmoji(store, it, theme.style(TGTextStyle.FOOTNOTE), 16.dp) }
                 }
-                Text(subtitle, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         TGActionDropdown(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = RoundedCornerShape(12.dp)) {
@@ -386,6 +394,7 @@ private class TGStoryAction(val title: String, val danger: Boolean = false, val 
 private fun tgStoryActions(store: TGStore, stories: TGStories, group: TGStoryGroup, story: TGStory, clipboard: ClipboardManager,
                            openChat: (TGChat) -> Unit): List<TGStoryAction> = buildList {
     val t = store::t
+    if (story.live) return@buildList
     if (!story.noforwards) add(TGStoryAction(t("Share")) { stories.share() })
     if (stories.canCopyLink(group)) add(TGStoryAction(t("Copy link")) { store.launch { stories.link()?.let { tgCopy(store, clipboard, it) } } })
     if (group.own) {
@@ -413,10 +422,11 @@ internal fun TGStorySheets(store: TGStore, stories: TGStories, state: TGStories.
     val t = store::t
     val gone = { stories.show(null) }
     val leaveTo: (TGChat) -> Unit = { chat ->
+        val revision = store.state.value.revision
         stories.close()
         store.launch {
             delay(250)
-            openChat(chat)
+            if (store.state.value.let { !it.locked && it.account == stories.owner && it.revision == revision }) openChat(chat)
         }
     }
     when (val sheet = state.sheet) {
@@ -450,6 +460,7 @@ internal fun TGStorySheets(store: TGStore, stories: TGStories, state: TGStories.
                 TGComposeField(t("Add a comment for Telegram") + if (sheet.optional) "" else " *", written, { written = it }, modern, lines = 3)
             }
         }
+        TGStorySheet.Creator -> TGStoryCreator(store, stories, modern, gone)
         is TGStorySheet.Publish -> key(sheet) { TGStoryPublish(store, stories, sheet, modern, gone) }
     }
     state.question?.let { question ->
@@ -515,10 +526,10 @@ private fun TGStorySeers(store: TGStore, stories: TGStories, seers: TGStorySheet
                         horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
                         TGChatAvatar(store, stories.seer(row), theme.emDp(2f))
                         Column(Modifier.weight(1f)) {
-                            Text(row.name, style = theme.small(1f, theme.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(row.name, style = theme.small(1f, theme.text, brush = theme.textBrush), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(stories.ago(row.date), style = theme.small(0.82f, theme.muted))
                         }
-                        row.reaction?.let { TGReactionEmoji(store, it, theme.small(1f, theme.text), theme.emDp(1.2f)) }
+                        row.reaction?.let { TGReactionEmoji(store, it, theme.small(1f, theme.text, brush = theme.textBrush), theme.emDp(1.2f)) }
                     }
                 }
             }
@@ -528,10 +539,10 @@ private fun TGStorySeers(store: TGStore, stories: TGStories, seers: TGStorySheet
         TGToolModernSheet(sheet, store.t("Viewers"), store.t("Cerrar"), close, onGone) {
             Column(Modifier.weight(1f, fill = false).tgSheetCap(0.7f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(line, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), modifier = Modifier.padding(horizontal = 8.dp))
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(theme.background)) {
+                Text(line, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush), modifier = Modifier.padding(horizontal = 8.dp))
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).tgBackground(theme)) {
                     if (seers.rows.isEmpty()) {
-                        Text(store.t("Nobody has seen this story yet."), style = theme.style(TGTextStyle.BODY, color = theme.secondary),
+                        Text(store.t("Nobody has seen this story yet."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush),
                             modifier = Modifier.padding(16.dp))
                     }
                     seers.rows.forEachIndexed { index, row ->
@@ -541,7 +552,7 @@ private fun TGStorySeers(store: TGStore, stories: TGStories, seers: TGStorySheet
                             TGModernChatAvatar(store, stories.seer(row), 36.dp)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(row.name, style = theme.style(TGTextStyle.BODY), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(stories.ago(row.date), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                                Text(stories.ago(row.date), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
                             }
                             row.reaction?.let { TGReactionEmoji(store, it, theme.style(TGTextStyle.BODY), 20.dp) }
                         }
@@ -564,12 +575,12 @@ private fun TGStoryPublish(store: TGStore, stories: TGStories, sheet: TGStoryShe
     // Moderno's bar has the title between «Cancel» and the action: the action names it, the title the section.
     TGComposeForm(store, store.t(if (modern) "Stories" else "Publish story"), store.t("Publish story"), modern, ready = true,
         submit = { stories.publish(sheet.key, caption, audience).also { published = it } }, onGone = onGone) {
-        Text(sheet.name, style = if (modern) theme.style(TGTextStyle.BODY, bold = true) else theme.small(1f, theme.text, bold = true), maxLines = 2,
+        Text(sheet.name, style = if (modern) theme.style(TGTextStyle.BODY, bold = true) else theme.small(1f, theme.text, bold = true, brush = theme.textBrush), maxLines = 2,
             overflow = TextOverflow.Ellipsis)
         TGComposeField(store.t("Caption"), caption, { caption = it }, modern, lines = 2)
         if (modern) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(store.t("Audience"), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                Text(store.t("Audience"), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     TG_STORY_AUDIENCES.forEachIndexed { index, (value, label) ->
                         SegmentedButton(audience == value, { audience = value }, SegmentedButtonDefaults.itemShape(index, TG_STORY_AUDIENCES.size),
@@ -593,7 +604,7 @@ private fun TGStoryPublish(store: TGStore, stories: TGStories, sheet: TGStoryShe
             }
         }
         Text(store.t("Visible for 24 hours. Telegram applies your account’s posting limits."),
-            style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.82f, theme.muted))
+            style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.82f, theme.muted))
     }
 }
 
@@ -604,20 +615,27 @@ private class TGStoryFace(val group: TGStoryGroup, val story: Int, val active: B
 
 /** The stories over everything: one person's at a time, the next person's coming round as a cube's face. */
 @Composable
-internal fun TGStoryViewer(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, openChat: (TGChat) -> Unit) {
+internal fun TGStoryViewer(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, navigate: (TGChat, Boolean) -> Unit) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
     val shown = remember { Animatable(0f) }
     var leaving by remember { mutableStateOf(false) }
-    val leave: () -> Unit = {
-        if (!leaving) {
-            leaving = true
-            scope.launch {
-                if (!theme.reduceMotion) shown.animateTo(0f, tween(180))
-                stories.dismissed()
-            }
+    val open by rememberUpdatedState(navigate)
+    // Keep the destination with the dismissal. Delaying it on the dialog's scope loses the
+    // action when a short (or reduced-motion) transition removes the dialog first.
+    fun dismiss(chat: TGChat? = null, profile: Boolean = false) {
+        if (leaving) return
+        leaving = true
+        val revision = store.state.value.revision
+        scope.launch {
+            if (!theme.reduceMotion) shown.animateTo(0f, tween(180))
+            stories.dismissed()
+            if (chat != null && store.state.value.let {
+                    !it.locked && it.account == stories.owner && it.revision == revision && it.stage == TGStage.READY
+                }) open(chat, profile)
         }
     }
+    val leave: () -> Unit = { dismiss() }
     // 5.1: past the last story, «Share» and «Hide stories» closed the viewer in one frame; the model now asks
     // for it and the viewer fades out as with «×».
     LaunchedEffect(state.closing) { if (state.closing) leave() }
@@ -635,7 +653,7 @@ internal fun TGStoryViewer(store: TGStore, stories: TGStories, state: TGStories.
                 }
             }
         }
-        TGStoryViewerContent(store, stories, state, modern, { shown.value }, leave, openChat)
+        TGStoryViewerContent(store, stories, state, modern, { shown.value }, leave, ::dismiss)
     }
 }
 
@@ -651,9 +669,21 @@ private fun TGStoryToast(store: TGStore, modern: Boolean) {
     }
 }
 
+/** The page keeps its one tap/hold/swipe recognizer. Use the actual header bounds in that
+ * coordinate system so that RTL, font scale, rotation and the cube animation need no guessed offsets. */
+private class TGStoryAuthorArea {
+    var page: LayoutCoordinates? = null
+    var author: LayoutCoordinates? = null
+    fun contains(point: Offset): Boolean {
+        val surface = page?.takeIf { it.isAttached } ?: return false
+        val label = author?.takeIf { it.isAttached } ?: return false
+        return surface.localBoundingBoxOf(label).contains(point)
+    }
+}
+
 @Composable
 private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, shown: () -> Float,
-                                 leave: () -> Unit, openChat: (TGChat) -> Unit) {
+                                 leave: () -> Unit, navigate: (TGChat, Boolean) -> Unit) {
     val theme = LocalTGTheme.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -690,17 +720,17 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
             focus.clearFocus()
         }
     }
-    val leaveTo: (TGChat) -> Unit = { chat ->
-        leave()
-        scope.launch {
-            delay(250)
-            openChat(chat)
-        }
-    }
+    val leaveTo: (TGChat) -> Unit = { navigate(it, false) }
+    val area = remember(stories) { TGStoryAuthorArea() }
+    val onAuthor by rememberUpdatedState<(() -> Unit)?>(
+        if (group == null || group.own || story == null || state.closing || state.leaving != null) null else ({
+            stories.author(group.peer, story.id)?.let { navigate(it, theme.presentation.storyOpenProfile) }
+        })
+    )
 
     // A photo's clock: six seconds once it has loaded, while nothing stops it.
     LaunchedEffect(key, stopped, ready) {
-        if (!ready || stopped || story?.video != false) return@LaunchedEffect
+        if (!ready || stopped || story?.video != false || story.live) return@LaunchedEffect
         while (true) {
             delay(50)
             progress = (progress + 50f / TG_STORY_PHOTO_MILLIS).coerceAtMost(1f)
@@ -776,7 +806,9 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
                     fling = speed
                 },
                 turned = { serial -> turning = serial },
-            ), { currentLeave() }, { focus.clearFocus() }, scope)
+            ), { currentLeave() }, { focus.clearFocus() }, scope) { point ->
+                onAuthor?.takeIf { area.contains(point) }
+            }
         faces.forEach { face ->
             key(face.group.peer) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
@@ -791,7 +823,7 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
                         typing = typing, onTyping = { typing = it }, paused = paused, onPause = { paused = !paused },
                         onMenu = { if (modern) menu = true else stories.show(TGStorySheet.StoryMenu) }, leave = leave,
                         ready = { if (face.active) ready = true }, onProgress = { if (face.active) progress = it },
-                        touch = touch)
+                        touch = touch, area = area, onAuthor = if (face.active) onAuthor else null, joiningLive = state.joiningLive)
                     if (face.active && modern) {
                         Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 40.dp, end = 52.dp)) {
                             TGActionDropdown(menu, { menu = false }, containerColor = theme.fill(theme.panel), shape = RoundedCornerShape(12.dp)) {
@@ -830,8 +862,11 @@ private class TGStoryDrags(
  *  the hold (it used to hide the bars and pause a slow swipe). Thirds and swipes follow a right-to-left language. */
 private fun Modifier.storyTouch(stories: TGStories, rtl: Boolean, theme: TGTheme, hold: (Boolean) -> Unit, holding: () -> Boolean,
                                 typing: () -> Boolean, drags: TGStoryDrags, leave: () -> Unit, blur: () -> Unit,
-                                scope: kotlinx.coroutines.CoroutineScope): Modifier = pointerInput(stories, rtl, theme.reduceMotion) {
-    val close = 120.dp.toPx()
+                                scope: kotlinx.coroutines.CoroutineScope, authorAt: (Offset) -> (() -> Unit)?): Modifier = pointerInput(stories, rtl, theme.reduceMotion,
+                                    theme.presentation.longPressMs, theme.presentation.swipeScale) {
+    val distance = theme.presentation.swipeScale
+    val close = 120.dp.toPx() * distance
+    val holdTimeout = if (theme.presentation.longPressMs == 0) 250L else viewConfiguration.longPressTimeoutMillis
     val throwSpeed = 900.dp.toPx()
     val slop = viewConfiguration.touchSlop
     val reading = if (rtl) -1f else 1f
@@ -846,6 +881,7 @@ private fun Modifier.storyTouch(stories: TGStories, rtl: Boolean, theme: TGTheme
     }
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        val author = authorAt(down.position)
         settling?.cancel()
         sideSettling?.cancel()
         val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
@@ -854,11 +890,22 @@ private fun Modifier.storyTouch(stories: TGStories, rtl: Boolean, theme: TGTheme
         /** 0 not yet moved past the slop, 1 to the side, 2 down, 3 neither (a side swipe while the cube turns). */
         var axis = 0
         val timer = scope.launch {
-            delay(250)
+            delay(holdTimeout)
             hold(true)
         }
         while (true) {
-            val event = awaitPointerEvent()
+            val event = try {
+                awaitPointerEvent()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                // A pointer handler can restart while its composition stays alive, for example on a
+                // density or gesture settings change. Do not leave a pending hold or the cube mid-drag.
+                timer.cancel()
+                hold(false)
+                drags.setVertical(0f)
+                drags.setSide(0f)
+                drags.setSwiping(false)
+                throw cancelled
+            }
             val change = event.changes.firstOrNull { it.id == down.id } ?: break
             if (!change.pressed) break
             val delta = change.positionChange()
@@ -910,8 +957,8 @@ private fun Modifier.storyTouch(stories: TGStories, rtl: Boolean, theme: TGTheme
                 val moved = drags.side() / width
                 val speed = velocity.x * reading / width
                 val step = when {
-                    moved < 0f && (moved + speed * 0.2f < -0.5f || speed * width < -throwSpeed) -> 1
-                    moved > 0f && drags.canGoBack() && (moved + speed * 0.2f > 0.5f || speed * width > throwSpeed) -> -1
+                    moved < 0f && (moved + speed * 0.2f < -0.5f * distance || speed * width < -throwSpeed) -> 1
+                    moved > 0f && drags.canGoBack() && (moved + speed * 0.2f > 0.5f * distance || speed * width > throwSpeed) -> -1
                     else -> 0
                 }
                 if (step == 0) settleSide(velocity.x * reading)
@@ -931,6 +978,7 @@ private fun Modifier.storyTouch(stories: TGStories, rtl: Boolean, theme: TGTheme
                 // 5.1: a tap while writing a reply puts the keyboard away (and the story goes on), as in Telegram; it did
                 // nothing, and with the keyboard closed by «back» the field kept the focus and the story stood still.
                 if (axis == 0 && !held && typing()) blur()
+                else if (axis == 0 && !held && author != null) author()
                 else if (axis == 0 && !held) {
                     val back = if (rtl) down.position.x > size.width * 2f / 3f else down.position.x < size.width / 3f
                     stories.move(if (back) -1 else 1)
@@ -945,7 +993,8 @@ private fun Modifier.storyTouch(stories: TGStories, rtl: Boolean, theme: TGTheme
 @Composable
 private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, modern: Boolean, stopped: Boolean, progress: () -> Float,
                         holding: Boolean, typing: Boolean, onTyping: (Boolean) -> Unit, paused: Boolean, onPause: () -> Unit,
-                        onMenu: () -> Unit, leave: () -> Unit, ready: () -> Unit, onProgress: (Float) -> Unit, touch: Modifier) {
+                        onMenu: () -> Unit, leave: () -> Unit, ready: () -> Unit, onProgress: (Float) -> Unit, touch: Modifier,
+                        area: TGStoryAuthorArea, onAuthor: (() -> Unit)?, joiningLive: Boolean) {
     val theme = LocalTGTheme.current
     val group = face.group
     val story = group.stories.getOrNull(face.story)
@@ -962,13 +1011,13 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
             val next = group.stories.getOrNull(face.story + 1)
             // 5.1: on the store's scope, so turning to that story does not cancel the download it is about to wait
             // for, and with the address its showing will use (TGStories.url), so the two share one download.
-            if (face.active && next != null && !next.video) LaunchedEffect(group.peer, next.id) {
+            if (face.active && next != null && !next.video && !next.live && !story.live) LaunchedEffect(group.peer, next.id) {
                 delay(300)
                 val memory = TGStoryPictures.key(stories, group.peer, next.id)
                 val url = stories.url(group, next, java.util.UUID.randomUUID().toString())
                 store.launch { TGStoryPictures.load(memory, url) }
             }
-            key(story.id) {
+            if (!story.live) key(story.id) {
                 TGStoryMedia(store, stories, group, story, stopped, modern,
                     ready = {
                         if (face.active) {
@@ -980,7 +1029,18 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
                     ended = { if (face.active) stories.move(1) })
             }
         }
-        if (face.active) Box(Modifier.fillMaxSize().then(touch))
+        if (face.active) Box(Modifier.fillMaxSize().onGloballyPositioned { area.page = it }.then(touch))
+        if (story?.live == true) {
+            Column(Modifier.align(Alignment.Center).alpha(chrome).padding(horizontal = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (modern) TGModernChatAvatar(store, stories.avatar(group), 64.dp)
+                else TGChatAvatar(store, stories.avatar(group), 64.dp)
+                TGStoryLiveLabel(store)
+                TGComposeButton(store.t(if (joiningLive) "Connecting…" else "Join call"), modern,
+                    { store.launch { stories.watchLive(group.peer, story.id) } }, primary = true,
+                    enabled = face.active && !joiningLive, modifier = Modifier.sizeIn(minHeight = 44.dp))
+            }
+        }
         Column(Modifier.fillMaxSize().alpha(chrome)) {
             // The header
             Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
@@ -1003,26 +1063,43 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (modern) 10.dp else theme.emDp(0.4f))) {
-                    if (modern) TGModernChatAvatar(store, stories.avatar(group), 36.dp)
-                    else TGChatAvatar(store, stories.avatar(group), theme.emDp(2f))
-                    Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                        Text(stories.name(group), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = Color.White) else theme.small(0.95f, Color.White, bold = true))
-                        if (story != null) {
-                            val details = listOf(stories.ago(story.date), if (story.edited) store.t("edited") else "", if (story.pinned) "📌" else "")
-                                .filter { it.isNotEmpty() }.joinToString(" · ")
-                            if (details.isNotEmpty()) Text(details, maxLines = 1,
-                                style = if (modern) theme.style(TGTextStyle.CAPTION, color = Color.White.copy(alpha = 0.75f))
-                                else theme.small(0.78f, Color.White.copy(alpha = 0.75f)))
+                    Box(Modifier.weight(1f)) {
+                        val action = if (theme.presentation.storyOpenProfile) store.t("Profile") else store.t("Open chat")
+                        Row(Modifier.then(if (onAuthor == null) Modifier else Modifier.onGloballyPositioned { area.author = it })
+                            .semantics(mergeDescendants = true) {
+                                if (onAuthor != null) {
+                                    role = Role.Button
+                                    onClick(label = action) { onAuthor(); true }
+                                }
+                            }.sizeIn(minHeight = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (modern) 10.dp else theme.emDp(0.4f))) {
+                            if (modern) TGModernChatAvatar(store, stories.avatar(group), 36.dp)
+                            else TGChatAvatar(store, stories.avatar(group), theme.emDp(2f))
+                            Column(Modifier.weight(1f, fill = false)) {
+                                Text(stories.name(group), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = Color.White) else theme.small(0.95f, Color.White, bold = true))
+                                if (story != null) {
+                                    val details = listOf(stories.ago(story.date), if (story.edited) store.t("edited") else "", if (story.pinned) "📌" else "")
+                                        .filter { it.isNotEmpty() }.joinToString(" · ")
+                                    if (details.isNotEmpty()) Text(details, maxLines = 1,
+                                        style = if (modern) theme.style(TGTextStyle.CAPTION, color = Color.White.copy(alpha = 0.75f))
+                                        else theme.small(0.78f, Color.White.copy(alpha = 0.75f)))
+                                }
+                            }
                         }
                     }
                     if (modern) {
-                        IconButton(onPause) { Icon(if (paused) TGModernIcons.Play else TGModernIcons.Pause, store.t(if (paused) "Play" else "Pause"), tint = Color.White) }
-                        IconButton(onMenu) { Icon(Icons.Filled.MoreVert, store.t("More"), tint = Color.White) }
+                        if (story?.live != true) {
+                            IconButton(onPause) { Icon(if (paused) TGModernIcons.Play else TGModernIcons.Pause, store.t(if (paused) "Play" else "Pause"), tint = Color.White) }
+                            IconButton(onMenu) { Icon(Icons.Filled.MoreVert, store.t("More"), tint = Color.White) }
+                        }
                         IconButton(leave) { Icon(Icons.Filled.Close, store.t("Cerrar"), tint = Color.White) }
                     } else {
-                        TGStoryClassicButton(if (paused) "▶" else "❚❚", store.t(if (paused) "Play" else "Pause"), action = onPause)
-                        TGStoryClassicButton("⋯", store.t("More"), action = onMenu)
+                        if (story?.live != true) {
+                            TGStoryClassicButton(if (paused) "▶" else "❚❚", store.t(if (paused) "Play" else "Pause"), action = onPause)
+                            TGStoryClassicButton("⋯", store.t("More"), action = onMenu)
+                        }
                         TGStoryClassicButton("×", store.t("Cerrar"), action = leave)
                     }
                 }
@@ -1036,7 +1113,7 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
                     if (story.caption.isNotEmpty()) {
                         Text(story.caption, style = if (modern) theme.style(TGTextStyle.BODY, color = Color.White) else theme.small(0.95f, Color.White))
                     }
-                    if (group.own) {
+                    if (group.own && !story.live) {
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                             TextButton({ stories.close(); store.openPanel("story_editor", args = org.json.JSONObject().put("story_id", story.id)) }) {
                                 Text(store.t("Edit story"), color = Color.White)
@@ -1060,7 +1137,7 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
                                 }
                             }
                         }
-                    } else {
+                    } else if (!story.live) {
                         Row(Modifier.fillMaxWidth().semantics { contentDescription = store.t("React") },
                             horizontalArrangement = Arrangement.spacedBy(if (modern) 4.dp else theme.emDp(0.2f), Alignment.CenterHorizontally)) {
                             TG_STORY_REACTIONS.forEach { emoji ->

@@ -543,6 +543,7 @@ struct TGSharedCell: View {
 /// a fresh profile can explicitly have no colour or pattern after a reset.
 @available(iOS 17.0, *)
 struct TGProfileBand {
+    let animated: Bool
     let colors: [Color]
     let icon: String?
     let ink: Color?
@@ -552,8 +553,9 @@ struct TGProfileBand {
         let card = profile?.card ?? TGCardAppearance()
         let legacy = (profile?.banner ?? []).map { Color(hex: $0) }
         var gradient = peerColors ? style.profileColors(dark: dark, fallback: legacy) : []
+        animated = gradient.isEmpty && card.colors("background").count > 1 && card.motion.enabled("c:contact_background")
         if gradient.isEmpty && !card.text("background").isEmpty {
-            gradient = [Color(hex: card.text("background"))]
+            gradient = card.colors("background").map(Color.init(hex:))
         }
         colors = gradient.count == 1 ? gradient + gradient : gradient
         icon = peerColors ? style.profileIcon ?? profile?.bannerPattern : nil
@@ -606,7 +608,7 @@ struct TGProfileScreen: View {
 
     var body: some View {
         ZStack {
-            theme.background.ignoresSafeArea()
+            theme.backdrop.ignoresSafeArea()
             VStack(spacing: 0) {
                 TGBar {
                     TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
@@ -717,7 +719,7 @@ struct TGProfileScreen: View {
                     Button { tgCopy(store, name) } label: {
                         TGInlineLabel(store: store, text: name, emoji: model.profile?.nameEmoji ?? chat.nameEmoji,
                                       status: TGStatusPackButton.live(badge, store) == nil ? badge : nil)
-                            .font(theme.ems(1.15, bold: true)).foregroundStyle(ink ?? theme.strong)
+                            .font(theme.ems(1.15, bold: true)).foregroundStyle(card.style("text", fallback: ink ?? theme.strong))
                             .multilineTextAlignment(.leading)
                     }
                     .buttonStyle(.plain)
@@ -725,19 +727,20 @@ struct TGProfileScreen: View {
                     TGStatusPackButton(store: store, status: badge, font: theme.ems(1.15), side: theme.emLength(1.3), modern: false)
                 }
                 if !status.isEmpty {
-                    Text(status).font(theme.ems(0.9)).foregroundStyle(ink?.opacity(0.8) ?? theme.muted)
+                    Text(status).font(theme.ems(0.9)).foregroundStyle(card.style("text", fallback: ink ?? theme.muted)).opacity(ink == nil ? 1 : 0.8)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: card.centered ? .center : .leading)
         .padding(card.padding)
         .clipped()
-        .overlay { Rectangle().strokeBorder(card.text("border_color").isEmpty ? theme.line : Color(hex: card.text("border_color")), lineWidth: CGFloat(card.number("border_width", 0))) }
+        .overlay { Rectangle().strokeBorder(card.style("border_color", fallback: theme.line), lineWidth: CGFloat(card.number("border_width", 0))) }
         .background {
             if !band.colors.isEmpty {
-                LinearGradient(colors: band.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                Rectangle().fill(TGTheme.paint(band.colors, animated: band.animated))
             }
         }
+        .modifier(TGColorStopClock(enabled: card.hasMotion && !theme.reduceMotion))
         .tgSeparator(theme, style: "solid", color: theme.line)
     }
 
@@ -746,7 +749,7 @@ struct TGProfileScreen: View {
         if !profile.badges.isEmpty {
             TGFlow(spacing: theme.emLength(0.3)) {
                 ForEach(profile.badges, id: \.self) { label in
-                    Text(store.t(label)).font(theme.ems(0.78)).foregroundStyle(theme.text)
+                    Text(store.t(label)).font(theme.ems(0.78)).foregroundStyle(theme.textStyle)
                         .padding(.horizontal, theme.emLength(0.35))
                         .overlay(Rectangle().stroke(theme.line, lineWidth: 1))
                 }
@@ -824,7 +827,7 @@ struct TGProfileScreen: View {
                 if profile.canViewStats {
                     TGCloudLink(store: store, entry: .stats, peer: chat.id, fromChat: fromChat)
                 }
-            }.foregroundStyle(theme.controlStrong).padding(.horizontal, theme.emLength(0.6))
+            }.foregroundStyle(theme.controlStrongStyle).padding(.horizontal, theme.emLength(0.6))
         }
         // Phase 3m: the members and «Ajustes» of a group or channel.
         if let manage = profile.manage {
@@ -891,7 +894,7 @@ struct TGProfileScreen: View {
                     Group {
                         if profile.aboutEmoji.isEmpty { Text(LocalizedStringKey(profile.about)) }
                         else { TGInlineLabel(store: store, text: profile.about, emoji: profile.aboutEmoji) }
-                    }.font(theme.ems(1)).foregroundStyle(theme.text).tint(theme.strong)
+                    }.font(theme.ems(1)).foregroundStyle(theme.textStyle).tint(theme.strong)
                 }
                 .padding(.vertical, theme.emLength(0.5))
                 .padding(.horizontal, theme.emLength(0.8))
@@ -945,7 +948,7 @@ struct TGProfileField: View {
                 Spacer()
                 if let hint { Text(hint).font(theme.ems(0.8)).foregroundStyle(theme.muted) }
             }
-            Text(value).font(theme.ems(1)).foregroundStyle(theme.text).multilineTextAlignment(.leading)
+            Text(value).font(theme.ems(1)).foregroundStyle(theme.textStyle).multilineTextAlignment(.leading)
         }
         .padding(.vertical, theme.emLength(0.45))
         .padding(.horizontal, theme.emLength(0.8))
@@ -986,7 +989,7 @@ struct TGSharedScreen: View {
 
     var body: some View {
         ZStack {
-            theme.background.ignoresSafeArea()
+            theme.backdrop.ignoresSafeArea()
             VStack(spacing: 0) {
                 TGBar {
                     TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
@@ -1072,7 +1075,7 @@ struct TGSharedScreen: View {
             VStack(spacing: theme.emLength(0.6)) {
                 TGEmpty(text: store.t("Error"))
                 Button(store.t("Retry")) { Task { await model.select(model.kind) } }
-                    .font(theme.ems(1, bold: true)).foregroundStyle(theme.strong)
+                    .font(theme.ems(1, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
             }
         } else {
             TGEmpty(text: store.t("Cargando..."), busy: true)
@@ -1084,7 +1087,7 @@ struct TGSharedScreen: View {
     private func row(_ item: TGMessage) -> some View {
         let content = VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
             HStack(alignment: .firstTextBaseline, spacing: theme.emLength(0.5)) {
-                Text(item.sharedTitle).font(theme.ems(1, bold: true)).foregroundStyle(theme.strong).lineLimit(1)
+                Text(item.sharedTitle).font(theme.ems(1, bold: true)).foregroundStyle(theme.accentFill(theme.strong)).lineLimit(1)
                 Spacer(minLength: 0)
                 Text(TGChatTime.short(item.date)).font(theme.ems(0.8)).foregroundStyle(theme.muted)
             }

@@ -223,6 +223,7 @@ NATIVE_CHAT_KEYS += ('Incoming bubble color source', 'Original Telegram',
  'Custom text',
  'Show my emoji status in the chat list header',
  'Stories in the chat list header',
+ 'Open profile instead of chat when tapping a story author',
  'Chat header gradient',
  'Add music',
  'Search music in your chats')
@@ -764,6 +765,16 @@ def install():
     translations_incoming.install(CATALOGUES)
     from . import translations_mobile_531
     translations_mobile_531.install(CATALOGUES)
+    from . import translations_home_icons
+    translations_home_icons.install(CATALOGUES)
+    from . import translations_story_author
+    translations_story_author.install(CATALOGUES)
+    from . import translations_target
+    translations_target.install(CATALOGUES)
+    from . import translations_gestures
+    translations_gestures.install(CATALOGUES)
+    from . import translations_menus
+    translations_menus.install(CATALOGUES)
     from . import translations_cloud_531
     translations_cloud_531.install(CATALOGUES)
     from tg_ascii import translations_tools_531

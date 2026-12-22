@@ -8,7 +8,7 @@ import runpy
 MOBILE = Path(__file__).resolve().parents[1] / 'src/tg_ascii_mobile'
 SCRIPTS = ('app.js', 'folder_manager.js', 'stories.js', 'wallpapers.js', 'media_gallery.js', 'mobile_controls.js',
            'forums.js', 'presentation.js', 'news.js', 'chat_export.js', 'downloads.js', 'ai_writer.js',
-           'account_options.js', 'account_style.js', 'qr_card.js', 'chat_themes.js', 'cloud.js', 'telegram_tools.js')
+           'account_options.js', 'account_style.js', 'qr_card.js', 'home_icons.js', 'chat_themes.js', 'cloud.js', 'telegram_tools.js')
 
 
 def index_text():
@@ -19,6 +19,7 @@ def index_text():
     literals = re.findall(r"\bt\('((?:[^'\\]|\\.)*)'", script)
     mobile = runpy.run_path(str(MOBILE / 'strings.py'))
     mobile_keys = mobile['MOBILE']
+    explicit.extend(runpy.run_path(str(MOBILE / 'home_icon_keys.py'))['ICON_KEYS'])
     keys = dict.fromkeys([*explicit, *mobile_keys, *(re.sub(r"\\(.)", r"\1", key) for key in literals)])
     for key in (*mobile['NATIVE_PROFILE_LIST_KEYS'], *mobile['NATIVE_WINDOW_KEYS'], *mobile['NATIVE_COMPOSE_AI_KEYS'],
                 *mobile['NATIVE_CHAT_KEYS'], *mobile['NATIVE_ACCESSIBILITY_KEYS'],

@@ -27,6 +27,7 @@ fun main(args: Array<String>) = runBlocking {
     try {
         val account = requireNotNull(withTimeout(5000) { store.state.first { it.stage == TGStage.READY } }.account)
         withTimeout(5000) { store.chats.state.first { it.archiveSummary.total != null } }
+        checkAuthors(client, account)
         // Hold the response to a refresh until the local client has applied a newer archive push.
         suspend fun archiveStep(page: String) {
             client.forAccount(account).callOnce("telegram_panel",
@@ -313,6 +314,77 @@ fun main(args: Array<String>) = runBlocking {
     } finally { store.stop(); scope.cancel() }
 }
 
+private suspend fun checkAuthors(client: TGClient, account: String) = coroutineScope {
+    val chat = TGChat(-44L, "Test", kind = "group", canSendAs = true)
+    val context = TGConversationState(account = account, peer = chat.id)
+    check(context.offersSender(chat) && context.offersSender(chat.copy(kind = "channel")))
+    check(!context.offersSender(chat.copy(kind = "user")) && !context.offersSender(chat.copy(canSendAs = false)))
+    check(!context.copy(peer = -45).offersSender(chat))
+    check(!context.copy(preview = true).offersSender(chat))
+    check(!context.copy(canJoin = true).offersSender(chat))
+    check(!context.copy(sendBlocked = "read only").offersSender(chat))
+    check(!context.copy(topicGone = true).offersSender(chat))
+    check(!context.copy(openFailed = true).offersSender(chat))
+    var live = true
+    val choices = mutableListOf<Long>()
+    val errors = mutableListOf<String?>()
+    val requests = mutableListOf<JSONObject>()
+    var gate: CompletableDeferred<Unit>? = null
+    fun picker(fetch: suspend (JSONObject) -> JSONObject) =
+        TGSendAsPicker({ live }, fetch, { id, _ -> choices += id }, { errors += it })
+    val empty = picker { JSONObject("""{"rows":[{"avatar":1,"title":"QA","selected":true,"action":{"page":"identity","args":{"picker":true,"token":"one"}}}]}""") }
+    empty.load()
+    check(empty.state.value.author == null)
+    val invalid = picker { JSONObject("""{"rows":[{"avatar":1,"title":"QA","selected":true,"action":{"page":"identity","args":{"picker":true,"token":"one"}}},
+        {"avatar":-44,"title":"Group","action":{"page":"open","args":{"picker":true,"token":"bad"}}}]}""") }
+    invalid.load()
+    check(invalid.state.value.author == null)
+    val silent = picker { throw TGClientError.Core("silent") }
+    silent.load()
+    check(silent.state.value.author == null && errors.isEmpty())
+    val model = picker { args ->
+        requests += args
+        gate?.await()
+        client.forAccount(account).callOnce("telegram_panel",
+            mapOf("page" to "identity", "peer" to -44L, "topic_id" to 19L, "account" to account, "args" to args)) as JSONObject
+    }
+    model.load()
+    repeat(200) { model.load() }
+    val start = model.state.value
+    check(requests.single().length() == 1 && requests.single().optBoolean("picker"))
+    check(start.rows.size == 2 && start.author?.id == 72L && !start.anonymous("group", -44L))
+    check(start.rows[1].detail == "Channel 2")
+    check(model.choose(start.rows.first()) && requests.size == 1)
+    gate = CompletableDeferred<Unit>()
+    val first = async(start = CoroutineStart.UNDISPATCHED) { model.choose(start.rows[1]) }
+    check(model.state.value.busy && model.state.value.author?.id == 72L)
+    check(!model.choose(start.rows[1]) && requests.size == 2)
+    gate!!.complete(Unit)
+    check(first.await())
+    check(model.state.value.anonymous("group", -44L) && !model.state.value.anonymous("channel", -44L))
+    check(!model.state.value.anonymous("group", -77L)) // Posting as a separate channel shows its name.
+    check(model.state.value.author?.id == -44L && choices == listOf(-44L))
+    check(!model.choose(start.rows.first()) && requests.size == 2)
+    check(model.choose(model.state.value.rows.first()))
+    check(model.state.value.author?.id == 72L)
+    model.follow(-44L)
+    check(model.state.value.author?.id == -44L)
+    model.follow(null)
+    check(model.state.value.author?.id == 72L)
+    check(!model.choose(model.state.value.rows[1]))
+    check(errors == listOf("permission changed") && model.state.value.author?.id == 72L && !model.state.value.busy)
+    check(model.state.value.retry && !model.choose(model.state.value.rows[1]) && requests.size == 4)
+    model.retry()
+    check(!model.state.value.retry && requests.size == 5 && requests.last().length() == 1)
+    gate = CompletableDeferred<Unit>()
+    val old = async(start = CoroutineStart.UNDISPATCHED) { model.choose(model.state.value.rows[1]) }
+    live = false
+    gate!!.complete(Unit)
+    check(!old.await())
+    check(choices == listOf(-44L, 72L) && errors.size == 1)
+    check(!model.choose(model.state.value.rows[1]))
+}
+
 private suspend fun checkFriends() {
     val steps = mutableListOf<TGPanelQuery>()
     var live = true
@@ -427,6 +499,26 @@ private fun checkLists() {
     check(tgFolderBadges(state) == mapOf(1L to TGFolderBadge(4,true), 2L to TGFolderBadge(2,false),
         3L to TGFolderBadge(1,true), 4L to TGFolderBadge(0,false)))
     check(tgFolderBadges(state.copy(archived = null)).getValue(2) == TGFolderBadge(1,false))
+    val tabs = TGFolder.list(JSONArray("""[
+        {"id":5,"all_chats":1,"title":"A","chats":[9,10,11,14],"can_share":true,"unread_count":3},
+        {"id":6,"all_chats":1,"title":"B","chats":[11],"muted_all":true,"exclude_read":true},
+        {"id":7,"all_chats":1,"title":"C","chats":[14]}]"""))
+    val root = state.copy(folders = tabs, chats = state.chats + chat.copy(id = 14))
+    check(root.folderIds == listOf(5L, null, 6L, 7L))
+    check(tabs.first().canShare && tabs[1].mutedAll && tabs.first().unreadCount == 3)
+    check(!tabs.first().copy(chats = emptySet()).canMuteAll && tabs.first().canMuteAll)
+    check(tabs.first().copy(chats = (1L..200L).toSet()).canMuteAll)
+    check(!tabs.first().copy(chats = (1L..201L).toSet()).canMuteAll)
+    val filtered = root.selecting(5, true)
+    check(filtered.unreadOnly && filtered.rows().map { it.id } == listOf(9L, 10L, 11L))
+    check(filtered.selecting(null).unreadOnly && filtered.selecting(null).rows().size == 3)
+    check(!filtered.selecting(6).unreadOnly && !filtered.selecting(7).unreadOnly)
+    check(filtered.selecting(5, false).rows().size == 4 && filtered.selecting(101) === filtered)
+    check(filtered.rows(true) == root.rows(true) && filtered.copy(query = "Testing").rows().size == 4)
+    check(root.orderForTelegram(listOf(null,7,6,5), true) == listOf(0L,7L,6L,5L))
+    check(root.orderForTelegram(listOf(null,7,6,5), false) == null)
+    check(root.orderForTelegram(listOf(6,null,5,7), false) == listOf(6L,5L,7L))
+    check(root.orderForTelegram(listOf(7,null,6,7), true) == null && root.orderForTelegram(listOf(7,null,6), true) == null)
     val request = JSONObject("""{"messages":[
         {"id":1,"text":"earlier"},{"id":2,"text":"hidden","protected":true},
         {"id":3,"text":"secret","formats":[[0,6,"spoiler",""]]},
@@ -445,6 +537,21 @@ private fun checkLists() {
 
 
 class AndroidTelegramPanel(unittest.IsolatedAsyncioTestCase):
+    def test_native_author_in_the_field_only(self):
+        app = Path(__file__).parents[1] / 'native/android/App'
+        for name in ('TGModernChatView.kt', 'TGChatView.kt'):
+            view = (app / name).read_text()
+            self.assertEqual(view.count('rememberTGComposerSender(store, chat, shell, conversation)'), 1)
+            self.assertIn('TGSendAsButton(store, sender, modern = ', view)
+            self.assertIn('sender?.prompt(store, chat)', view)
+        panel = (app / 'TGTelegramPanel.kt').read_text()
+        self.assertNotIn('val sender = destination.canSendAs', panel)
+        self.assertIn('store.conversation.chatSession == session', panel)
+        self.assertIn('!it.locked && it.stage == TGStage.READY && it.revision == revision', panel)
+        self.assertIn('LaunchedEffect(picker) { picker.load() }', panel)
+        self.assertIn('TGSendAsAvatar(store, row, modern', panel)
+        self.assertIn('if (canSendAs) add("identity" to "Send as")', (app / 'TGTelegramPanelModel.kt').read_text())
+
     def test_public_text_search_reacts_to_the_active_account_in_both_designs(self):
         app = Path(__file__).parents[1] / 'native/android/App'
         for name in ('TGModernChatList.kt', 'TGChatList.kt'):
@@ -504,6 +611,21 @@ class AndroidTelegramPanel(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((params['peer'], params['topic_id']), (-44, 19))
             page, args = params['page'], params['args']
             calls.append(page)
+            if page == 'identity':
+                step = calls.count('identity')
+                if step in (1, 5):
+                    self.assertEqual(args, dict(picker=True))
+                else:
+                    self.assertEqual(args, dict(picker=True, token=f'qa-{step - 1}-{72 if step == 3 else -44}',
+                                               extra=dict(scope='test')))
+                if step == 4:
+                    return dict(done=False, error='permission changed')
+                author = -44 if step in (2, 6) else 72
+                rows = [dict(avatar=peer, title=title, detail=detail, selected=author == peer,
+                             action=dict(page='identity', args=dict(picker=True, token=f'qa-{step}-{peer}',
+                                                                    extra=dict(scope='test'))))
+                        for peer, title, detail in ((72, 'Self', 'Personal account'), (-44, 'Test', 'Channel 2'))]
+                return dict(rows=rows, done=step not in (1, 5), sender_id=author, sender_name='QA')
             if page == 'hold_archive':
                 held.set()
                 return {}
@@ -557,5 +679,6 @@ class AndroidTelegramPanel(unittest.IsolatedAsyncioTestCase):
                     await process.wait()
                 server.server.close()
         self.assertEqual(process.returncode, 0, errors.decode())
+        self.assertEqual(calls.count('identity'), 6)
         self.assertEqual(calls.count('post_paid'), 1)
         self.assertEqual(calls.count('save'), 1)

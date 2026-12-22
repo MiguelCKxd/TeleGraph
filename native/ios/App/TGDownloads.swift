@@ -332,11 +332,11 @@ struct TGDownloadsSheet: View {
 
     private func row(_ item: TGDownload) -> some View {
         VStack(alignment: .leading, spacing: theme.emLength(0.25)) {
-            Text(item.name.isEmpty ? store.t("File") : item.name).font(theme.ems(1, bold: true)).foregroundStyle(theme.strong)
+            Text(item.name.isEmpty ? store.t("File") : item.name).font(theme.ems(1, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
                 .lineLimit(2)
             Text(store.t(item.stateKey)).font(theme.ems(0.85)).foregroundStyle(theme.muted)
             if item.showsProgress { TGProgressLine(fraction: item.percent.map { Double(min(99, $0)) / 100 }) }
-            Text(item.amount).font(theme.ems(0.85)).foregroundStyle(theme.text)
+            Text(item.amount).font(theme.ems(0.85)).foregroundStyle(theme.textStyle)
                 .accessibilityLabel(store.t("Progreso de descarga") + " " + item.amount)
             if let error = item.errorKey {
                 Text(store.t(error)).font(theme.ems(0.85)).foregroundStyle(theme.danger)
@@ -469,7 +469,7 @@ struct TGDownloadIndicator: View {
                     .fixedSize(horizontal: false, vertical: true)
                     // Before the button's tap, so letting go after a drag does not open the panel too.
                     .highPriorityGesture(
-                        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                        DragGesture(minimumDistance: theme.presentation.gestures.drag(8), coordinateSpace: .global)
                             .updating($dragging) { _, state, _ in state = true }
                             .onChanged { value in drag = value.translation }
                             .onEnded { value in
@@ -527,9 +527,9 @@ struct TGDownloadIndicator: View {
                             .frame(width: 18, height: 18)
                     }
                 } else {
-                    Text("↓").font(theme.ems(1, bold: true)).foregroundStyle(theme.strong)
+                    Text("↓").font(theme.ems(1, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
                 }
-                Text(name).lineLimit(1).truncationMode(.middle).foregroundStyle(theme.text)
+                Text(name).lineLimit(1).truncationMode(.middle).foregroundStyle(theme.textStyle)
                 Text(progress).monospacedDigit().foregroundStyle(theme.muted)
             }
             .font(modern ? theme.font(.footnote) : theme.ems(0.85))
@@ -574,7 +574,7 @@ struct TGModernDownloadsSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(theme.background)
+            .background(theme.backgroundStyle)
             .refreshable { await downloads.refresh() }
             .navigationTitle(store.t("Descargas"))
             .navigationBarTitleDisplayMode(.inline)
@@ -609,7 +609,7 @@ struct TGModernDownloadsSheet: View {
                       : item.state == "failed" ? "exclamationmark.triangle.fill" : "arrow.down.circle")
                     .foregroundStyle(item.state == "failed" ? theme.danger : theme.strong)
                 Text(item.name.isEmpty ? store.t("File") : item.name).font(theme.font(.body, bold: true))
-                    .foregroundStyle(theme.text).lineLimit(2)
+                    .foregroundStyle(theme.textStyle).lineLimit(2)
             }
             if item.showsProgress {
                 if let percent = item.percent {

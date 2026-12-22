@@ -136,8 +136,8 @@ struct TGNamedSelectionRows<Item: Identifiable>: View {
 
     @ViewBuilder private var commands: some View {
         if modern {
-            Button(store.t("Select all")) { chosen = Set(items.map(\.id)) }.foregroundStyle(theme.controlStrong)
-            Button(store.t("Desmarcar todos")) { chosen.removeAll() }.foregroundStyle(theme.controlStrong)
+            Button(store.t("Select all")) { chosen = Set(items.map(\.id)) }.foregroundStyle(theme.controlStrongStyle)
+            Button(store.t("Desmarcar todos")) { chosen.removeAll() }.foregroundStyle(theme.controlStrongStyle)
         } else {
             TGButton(store.t("Select all")) { chosen = Set(items.map(\.id)) }
             TGButton(store.t("Desmarcar todos")) { chosen.removeAll() }

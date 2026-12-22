@@ -345,7 +345,7 @@ class NativeLargeText(TestCase):
             self.assertIn('if !typeSize.isAccessibilitySize { metadata', source, name)
             self.assertRegex(source, r'if typeSize\.isAccessibilitySize \{\s*HStack\(spacing: [^\n]*?\) \{ metadata', name)
         prompt = self.source('android', 'TGModernChatView.kt')
-        self.assertRegex(prompt, r'if \(field\.text\.isEmpty\(\)\) Text\(prompt, [^\n]*maxLines = 1,\s*overflow = TextOverflow\.Ellipsis\)')
+        self.assertRegex(prompt, r'if \(field\.text\.isEmpty\(\)\) Text\(prompt, [^\n]*\s*textAlign = theme\.presentation\.composerAlign\.text, maxLines = 1,\s*overflow = TextOverflow\.Ellipsis\)')
 
     def test_the_conversation_reaches_its_end_with_large_text(self):
         # Both designs' conversation list: its scroll view behind a boundary SwiftUI does not see through (with

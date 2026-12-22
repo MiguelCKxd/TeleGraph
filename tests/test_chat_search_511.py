@@ -95,7 +95,7 @@ class Behaviour(unittest.TestCase):
             self.assertIn(f'"{key}"', search, key)
         conversation = read(IOS + 'TGConversation.swift')
         self.assertIn('@Published public private(set) var finding = false', conversation)
-        self.assertRegex(conversation, r'private func reset\(\) \{\s*composeSession = UUID\(\)\s*endFinding\(\)')
+        self.assertRegex(conversation, r'private func reset\(\) \{\s*cacheRecovery\?\.cancel\(\)\s*cacheRecovery = nil\s*composeSession = UUID\(\)\s*openingSession = nil\s*endFinding\(\)')
         for name in ('TGChatView.swift', 'TGModernChatView.swift'):
             source = read(IOS + name)
             for view in ('TGChatFinderField', 'TGChatFinderBar', 'TGChatFinderResults'):
@@ -112,7 +112,9 @@ class Behaviour(unittest.TestCase):
             self.assertIn(f'"{key}"', search, key)
         conversation = read(ANDROID + 'TGConversation.kt')
         self.assertIn('val finder = TGChatFinder(', conversation)
-        close = conversation.split('fun close() {', 1)[1].split('val peer = old.peer ?: return', 1)[0]
+        self.assertIn('fun close() = close(releaseSection = false)', conversation)
+        self.assertIn('close(releaseSection = true)', conversation)
+        close = conversation.split('private fun close(releaseSection: Boolean) {', 1)[1].split('val peer = old.peer ?: return', 1)[0]
         self.assertIn('discardStaleDrafts()', close)
         self.assertLess(close.index('finder.end()'), close.index('settle()'))
         for name in ('TGChatView.kt', 'TGModernChatView.kt'):

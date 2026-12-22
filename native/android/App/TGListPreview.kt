@@ -80,7 +80,7 @@ internal fun TGListThumbnail(store: TGStore, chat: TGChat, side: Dp) {
     Box(Modifier.padding(end = 4.dp).size(side).clip(RoundedCornerShape(4.dp)),
         contentAlignment = Alignment.Center) {
         if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text(symbol, style = theme.style(TGTextStyle.CAPTION, color = theme.secondary), maxLines = 1)
+        else Text(symbol, style = theme.style(TGTextStyle.CAPTION, color = theme.secondary, brush = theme.secondaryBrush), maxLines = 1)
     }
 }
 
@@ -112,7 +112,7 @@ internal fun TGListMenuPreview(store: TGStore, chat: TGChat, modern: Boolean, fa
     }
     val short = LocalConfiguration.current.screenHeightDp < 480
     if (rows.isEmpty() && chat.previewFormats.isEmpty() && chat.previewMedia.isBlank()) {
-        fallback()
+        TGChatThemeProvider(store, chat.id) { fallback() }
         return
     }
     val visible = if (rows.isEmpty()) listOf(chat) else rows.takeLast(if (short) 1 else 3)
@@ -121,7 +121,7 @@ internal fun TGListMenuPreview(store: TGStore, chat: TGChat, modern: Boolean, fa
         val incoming = LocalTGIncoming.current
         val shape = RoundedCornerShape(if (modern) 16.dp else 2.dp)
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(shape).background(theme.panel.copy(alpha = 1f))) {
-            if (incoming != null) Box(Modifier.matchParentSize().background(theme.background)) {
+            if (incoming != null) Box(Modifier.matchParentSize().tgBackground(theme)) {
                 TGChatBackdropView(store, chat.id, preview = true)
             }
             TGListPreviewRows(store, visible, theme, modern, short)
@@ -134,30 +134,36 @@ private fun TGListPreviewRows(store: TGStore, visible: List<TGChat>, theme: TGTh
     val palette = LocalTGTheme.current
     val incoming = LocalTGIncoming.current
     Column(Modifier.fillMaxWidth().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (row in visible) {
+        for ((index, row) in visible.withIndex()) {
             val filled = row.out && theme.bubbles
             val adapted = !row.out && (incoming != null || LocalTGOpaqueIncoming.current)
-            val ink = if (adapted) palette.bubbleInk(false) ?: palette.text else if (filled && modern) theme.background else theme.text
+            val ink = palette.bubbleInk(row.out) ?: if (filled && modern) theme.background else palette.text
+            val metadata = palette.metadataInk(row.out) ?: ink.copy(alpha = 0.72f)
             val color = when {
                 !theme.bubbles -> Color.Transparent
-                filled -> if (modern) theme.strong else theme.selected
+                filled -> palette.bubbleOut ?: if (modern) palette.strong else palette.selected
+                palette.bubbleIn != null -> palette.bubbleIn
                 else -> theme.text.copy(alpha = 0.06f)
             }
             val excerpt = remember(row) { row.excerpt() }
-            val shape = RoundedCornerShape(if (modern) 15.dp else theme.bubbleRadius.dp)
+            val group = if (!palette.tails) TGBubbleGroup.Alone else TGBubbleGroup.of(
+                index > 0 && tgPreviewJoin(visible[index - 1], row),
+                index < visible.lastIndex && tgPreviewJoin(row, visible[index + 1]))
+            val shape = palette.chatShape(row.out, modern, group, bare = row.previewMedia in listOf("round", "sticker"),
+                regularRadius = if (modern) 15 else theme.bubbleRadius)
             Row(Modifier.align(if (row.out) Alignment.End else Alignment.Start).widthIn(max = 330.dp)
-                .then(if (adapted) Modifier.clip(shape).tgChatBubble(palette, false, palette.bubbleIn ?: palette.panel)
-                    else Modifier.background(color, shape))
+                .clip(shape).tgChatBubble(palette, row.out, color).tgTailInset(shape)
                 .padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 TGListThumbnail(store, row, 32.dp)
                 val label = buildAnnotatedString {
                     row.previewAuthor?.let { append("$it: ") }
                     append(excerpt.styled(ink, if (filled || adapted) ink else theme.controlStrong))
                 }
-                TGInlineLabel(store, label, excerpt.emoji, style = theme.style(TGTextStyle.SUBHEADLINE, color = ink),
+                TGInlineLabel(store, label, excerpt.emoji, style = theme.style(TGTextStyle.SUBHEADLINE, color = ink, brush = palette.messageBrush(row.out))
+                    .copy(textAlign = palette.presentation.messageAlign.text),
                     modifier = Modifier.weight(1f, fill = false), maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.width(6.dp))
-                Text(TGChatTime.clock(row.date), style = theme.style(TGTextStyle.CAPTION2, color = ink.copy(alpha = 0.72f)))
+                Text(TGChatTime.clock(row.date), style = theme.style(TGTextStyle.CAPTION2, color = metadata, brush = palette.metadataBrush(row.out)))
             }
         }
     }

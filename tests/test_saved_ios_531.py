@@ -15,12 +15,14 @@ class SavedMessagesIOS(unittest.TestCase):
         views = (APP / 'TGSavedDialogs.swift').read_text()
         client = (APP.parent / 'TGClient.swift').read_text()
         appearance = (APP / 'TGProfileAppearance.swift').read_text()
+        settings = (APP / 'TGSettings.swift').read_text()
         pager = views[views.index('@MainActor @Observable\nfinal class TGSavedPager'):
                       views.index('@available(iOS 17.0, *)\nprivate struct TGSavedSources:')]
         tags = views[views.index('private struct TGSavedTag:'):
                      views.index('@available(iOS 17.0, *)\nprivate struct TGSavedFilter:')]
         program = (
             client[:client.index('public enum TGClientError:')] + '\nimport Observation\n' +
+            settings[settings.index('struct TGColourStops {'):settings.index('/// A text or a number typed in:')] +
             appearance[appearance.index('struct TGCardAppearance:'):appearance.index('@available(')] +
             pager + tags + r'''
 struct Row: Identifiable {

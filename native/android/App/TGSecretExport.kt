@@ -180,6 +180,16 @@ class TGSecrets(private val store: TGStore) {
  */
 internal class TGChatTool(val label: String, val secret: Boolean, val symbol: String, val checked: Boolean = false,
                           val work: suspend () -> Unit) {
+    fun menuId(chat: TGChat) = when (symbol) {
+        "phone" -> "call"
+        "bell" -> "notifications"
+        "lock" -> if (chat.kind == "secret") "secret_key" else "start_secret"
+        "share" -> "export"
+        "window" -> "new_window"
+        "background" -> "wallpaper"
+        else -> symbol
+    }
+
     /** In «Clásico» the secret chat's items start with the lock and one that is on with a tick (as app.js);
      *  «Moderno» draws them. */
     fun title(modern: Boolean): String = when {
@@ -214,8 +224,7 @@ internal fun TGStore.chatTools(chat: TGChat, inChat: Boolean = false, openChat: 
         TGChatTool(t("Open chat in new window"), false, "window") { windows.open(chat) },
         TGChatTool(t("Chat background"), false, "background") { wallpapers.open(chat) },
         TGChatTool(t("Automatic translation (Premium)"), false, "translate", checked = translating) {
-            if (conversation.state.value.translate != null) conversation.translateChat(null)
-            else conversation.showTool(TGMessageTool.ChatLanguages)
+            conversation.toggleTranslation(open)
         }.takeIf { inChat && chat.kind != "secret" && open.peer == chat.id && conversation.offersTranslation },
     )
 }

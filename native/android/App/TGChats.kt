@@ -358,7 +358,10 @@ data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val p
                     /** 4.0.2: «No colour» chosen in Telegram (-1): the folder shows no tag in the list. */
                     val hidesTag: Boolean = false, val emoji: List<TGDraftEmoji> = emptyList(),
                     /** 4.2: the folder's icon (Telegram's emoticon) and whether it is a shared folder (a chat folder link). */
-                    val icon: String = "", val shared: Boolean = false) {
+                    val icon: String = "", val shared: Boolean = false,
+                    val allChats: Int = 0, val excludeRead: Boolean = false, val canShare: Boolean = false,
+                    val mutedAll: Boolean = false, val unreadCount: Int = -1) {
+    val canMuteAll: Boolean get() = chats.size in 1..200
     // Keep the original text so custom emoji offsets still refer to the unmodified UTF-16 title.
     val tag: String get() = title
 
@@ -375,7 +378,10 @@ data class TGFolder(val id: Long, val title: String, val chats: Set<Long>, val p
                     tagColor(item.optLong("id"), if (item.isNull("color")) null else item.optInt("color")),
                     hidesTag = !item.isNull("color") && item.optInt("color") == -1,
                     emoji = TGDraftEmoji.placed(item.optJSONArray("emojis"), item.optString("title")),
-                    icon = item.optString("icon"), shared = item.optBoolean("shared"))
+                    icon = item.optString("icon"), shared = item.optBoolean("shared"),
+                    allChats = item.optInt("all_chats").coerceIn(0, items.length()),
+                    excludeRead = item.optBoolean("exclude_read"), canShare = item.optBoolean("can_share"),
+                    mutedAll = item.optBoolean("muted_all"), unreadCount = item.optInt("unread_count", -1))
             }
         }
 
@@ -426,7 +432,35 @@ data class TGChatsState(
     val localPins: Boolean = false,
     /** 5.1: the archive's unread chats (the core's `archived_unread`), for the «Archivados» row. */
     val archiveSummary: TGArchiveSummary = TGArchiveSummary(),
+    /** Local to this account and list, never changes Telegram's folder rules. */
+    val unreadOnly: Boolean = false,
 ) {
+    val folderIds: List<Long?> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        buildList {
+            addAll(folders.map { it.id })
+            add((folders.firstOrNull()?.allChats ?: 0).coerceIn(0, size), null)
+        }
+    }
+
+    /** Do not keep a sticky filter on an already filtered or empty tab. */
+    fun supportsUnread(id: Long?): Boolean {
+        val tab = id?.let { folders.firstOrNull { f -> f.id == id } ?: return false }
+        if (tab?.excludeRead == true) return false
+        return chats.any { (it.hasUnread || it.mentions > 0) && (tab == null || it.id in tab.chats) }
+    }
+
+    fun selecting(id: Long?, onlyUnread: Boolean = unreadOnly): TGChatsState {
+        if (id !in folderIds) return this
+        return copy(folder = id, unreadOnly = onlyUnread && supportsUnread(id))
+    }
+
+    /** Never send a stale order or move «All» for a non-Premium account. */
+    fun orderForTelegram(order: List<Long?>, premium: Boolean): List<Long>? {
+        if (order.size != folderIds.size || order.toSet() != folderIds.toSet()) return null
+        if (!premium && order.indexOf(null) != folderIds.indexOf(null)) return null
+        return if (premium) order.map { it ?: 0L } else order.filterNotNull()
+    }
+
     // 5.1: the list asked for its rows on every recomposition (a menu, the search's focus), filtering and sorting
     // every chat each time; the rows of the folder open are made once per state, and the same list comes back.
     private val listRows by lazy(LazyThreadSafetyMode.PUBLICATION) { makeRows(false, folder) }
@@ -449,6 +483,8 @@ data class TGChatsState(
             }
         }
         val needle = (if (archive) archiveQuery else query).trim().lowercase()
+        if (unreadOnly && !archive && needle.isEmpty() && folder?.excludeRead != true)
+            return source.filter { it.hasUnread || it.mentions > 0 }
         return if (needle.isEmpty()) source else source.filter { it.name.lowercase().contains(needle) }
     }
 
@@ -743,7 +779,8 @@ class TGChats(
 
     // ---- what the screen asks
 
-    fun selectFolder(id: Long?) = mutable.update { it.copy(folder = id) }
+    fun selectFolder(id: Long?, onlyUnread: Boolean? = null) =
+        mutable.update { it.selecting(id, onlyUnread ?: it.unreadOnly) }
 
     /** Operations initiated by a list sheet keep the account that opened it. */
     private suspend fun <T> listRequest(account: String, work: suspend () -> T): T? {

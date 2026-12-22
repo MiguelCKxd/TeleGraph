@@ -205,9 +205,9 @@ private fun ColumnScope.TGThemeCatalogue(
     }
     Column(Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 12.dp)) {
         ThemeTabs(store, listOf("Light", "Dark"), if (dark) 1 else 0, enabled) { changeMode(it == 1) }
-        if (general && current != null) Text(current.name, style = theme.small(0.95f, theme.text, bold = true),
+        if (general && current != null) Text(current.name, style = theme.small(0.95f, theme.text, bold = true, brush = theme.textBrush),
             maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-        if (!general) Text(store.t("Visible to everyone in this chat."), style = theme.small(0.9f, theme.secondary),
+        if (!general) Text(store.t("Visible to everyone in this chat."), style = theme.small(0.9f, theme.secondary, brush = theme.secondaryBrush),
             modifier = Modifier.padding(vertical = 8.dp))
         if (general || !current?.link.isNullOrEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
@@ -235,11 +235,11 @@ private fun ColumnScope.TGThemeCatalogue(
             }
             if (saved.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text(store.t("My themes"), style = theme.small(0.95f, theme.text, bold = true))
+                    Text(store.t("My themes"), style = theme.small(0.95f, theme.text, bold = true, brush = theme.textBrush))
                 }
                 items(saved, key = { it.id }) { tile(it) }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text(store.t("Telegram chat themes"), style = theme.small(0.95f, theme.text, bold = true))
+                    Text(store.t("Telegram chat themes"), style = theme.small(0.95f, theme.text, bold = true, brush = theme.textBrush))
                 }
             }
             item(key = "") { ThemeTile(store.t("Default"), null, modern, dark, choice.isEmpty(), enabled,
@@ -268,14 +268,14 @@ private fun ThemeTile(title: String, palette: TGChatPalette?, modern: Boolean, d
             .border(if (chosen) 3.dp else 1.dp, if (chosen) theme.controlStrong else theme.line, shape).padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
             if (document) {
-                Text("↓", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.text),
+                Text("↓", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.text, brush = theme.textBrush),
                     modifier = Modifier.align(Alignment.CenterHorizontally))
             } else {
                 Box(Modifier.fillMaxWidth(0.68f).height(22.dp).clip(bubble)
                     .then(when {
                         adapted == null -> Modifier.tgPalette(palette?.incomingColors.orEmpty(),
                             palette?.incoming?.let(TGTheme::hex) ?: if (dark) Color(0xff182533) else Color.White)
-                        adapted.incomingPaint != null -> Modifier.background(adapted.incomingPaint.brush, alpha = .9f)
+                        adapted.incomingPaint != null -> Modifier.tgBrush(adapted.incomingPaint.brush, alpha = .9f)
                         else -> Modifier.background(adapted.adaptiveFill.copy(alpha = .9f))
                     })
                     .padding(6.dp), contentAlignment = Alignment.CenterStart) {
@@ -392,7 +392,7 @@ private fun ColumnScope.TGThemeEditor(
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(24.dp).background(TGTheme.hex(options[page]), CircleShape))
                     Spacer(Modifier.width(8.dp))
-                    Text(labels[page], style = theme.small(0.92f, theme.text))
+                    Text(labels[page], style = theme.small(0.92f, theme.text, brush = theme.textBrush))
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -414,7 +414,7 @@ private fun ColumnScope.TGThemeEditor(
             return@controls
         }
         if (tab != 1) {
-            Text(store.t("Colors"), style = theme.small(0.88f, theme.secondary))
+            Text(store.t("Colors"), style = theme.small(0.88f, theme.secondary, brush = theme.secondaryBrush))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 options.forEachIndexed { at, value ->
@@ -496,7 +496,9 @@ private fun ThemePreview(
         else wallpapers.look.incoming.active(draft.dark, null, paletteId)
     val layer = if (active)
         remember(draft.photo, theme.background) { TGIncomingLayer(theme.background) } else null
-    val shape = RoundedCornerShape(if (modern) 14.dp else theme.bubbleRadius.dp)
+    val radius = if (modern) 14 else theme.bubbleRadius
+    val inShape = theme.chatShape(false, modern, regularRadius = radius)
+    val outShape = theme.chatShape(true, modern, regularRadius = radius)
     val colors = remember(draft.colors) { draft.colors.map(TGTheme::hex) }
     val mode = if (draft.sourceChanged) draft.incomingSource ?: wallpapers.look.incoming.source
         else wallpapers.look.incoming.sourceFor(null, paletteId)
@@ -533,7 +535,7 @@ private fun ThemePreview(
             drawRect(Brush.linearGradient(colors, center - axis, center + axis))
         }
     }
-    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(shape).drawBehind(field)
+    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(radius.dp)).drawBehind(field)
         .tgIncomingBackdrop(layer?.takeIf { draft.photo.isEmpty() })) {
         // Measure the two sample messages first. A full-size drawing must not consume the controls' height.
         if (pattern != null) key(pattern.id) {
@@ -554,24 +556,24 @@ private fun ThemePreview(
             val fill = if (layer == null) Modifier.tgPalette(draft.incomingColors, incoming)
                 else Modifier.tgIncomingBubble(layer, incomingStops.first(),
                     remember(incomingStops) { if (incomingStops.size > 1) Brush.linearGradient(incomingStops) else null }, field)
-            Row(Modifier.clip(shape).then(fill).padding(horizontal = 12.dp, vertical = 7.dp),
+            Row(Modifier.clip(inShape).then(fill).tgTailInset(inShape).padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (draft.accentColors.isNotEmpty()) Box(Modifier.padding(end = 5.dp).size(12.dp).clip(CircleShape)
                     .tgPalette(draft.accentColors, accent))
                 Text("TeleGraph", style = theme.small(0.88f, accent, bold = true))
-                Text(" · " + store.t("Mensaje"), style = theme.small(0.88f, incomingInk))
+                Text(" · " + store.t("Mensaje"), style = theme.small(0.88f, theme.messageInk(false) ?: incomingInk, brush = theme.messageBrush(false)))
             }
-            Row(Modifier.align(Alignment.End).clip(shape).drawBehind {
+            Row(Modifier.align(Alignment.End).clip(outShape).drawBehind {
                 if (outgoing.size == 1) drawRect(outgoing.first()) else {
                     val shift = phase?.value
                     val height = if (shift == null) size.height else size.height * 2f
                     val start = -(shift ?: 0f) * size.height
                     drawRect(Brush.verticalGradient(outgoing, start, start + height))
                 }
-            }.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            }.tgTailInset(outShape).padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(draft.name.ifBlank { store.t("Preview") }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false), style = theme.small(0.88f, outgoingInk))
-                Text("  ✓✓", style = theme.small(0.83f, outbox))
+                    modifier = Modifier.weight(1f, fill = false), style = theme.small(0.88f, theme.messageInk(true) ?: outgoingInk, brush = theme.messageBrush(true)))
+                Text("  ✓✓", style = theme.small(0.83f, theme.metadataInk(true) ?: outbox, brush = theme.metadataBrush(true)))
             }
         }
     }

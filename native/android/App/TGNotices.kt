@@ -178,11 +178,24 @@ class TGNotices(private val store: TGStore) {
      */
     suspend fun route() {
         val now = store.state.value
-        if (!main || !now.started || now.locked || routing || now.stage !in setOf(TGStage.CHOOSE_ACCOUNT, TGStage.READY)) return
+        if (!main || !now.started || now.locked || now.accounts.isEmpty() || routing || now.stage !in setOf(TGStage.CHOOSE_ACCOUNT, TGStage.READY)) return
         routing = true
         try {
             (runCatching { store.client.api.takeNotificationChat() }.getOrNull() as? JSONObject)?.let { found ->
                 val account = found.optString("account")
+                if (found.optBoolean("home_icon")) {
+                    // A home icon chooses a saved account. It never opens a conversation.
+                    route = null
+                    val live = store.state.value
+                    val target = live.accounts.firstOrNull { it.key == account } ?: return
+                    if (live.locked) return
+                    if (live.stage == TGStage.CHOOSE_ACCOUNT) {
+                        store.choose(target, live.askAccountAtStartup)
+                    } else if (live.stage == TGStage.READY && live.account != account) {
+                        store.select(target)
+                    }
+                    return
+                }
                 if (account.isNotEmpty() && found.has("peer")) route = account to found.optLong("peer")
             }
             val (account, peer) = route ?: return

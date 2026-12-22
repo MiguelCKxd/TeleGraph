@@ -45,7 +45,7 @@ POINT_WIDTH = 0.6 * 96 / 72
 # Unknown (0) until the app has started: the characters per line then follow the font size alone.
 SCREEN = {'width': 0, 'font_scale': 1.0}
 # The chat and the screens opened from it: they keep following the chat's messages.
-CHAT_SCREENS = ('chat', 'message_dates', 'contact_card', 'secret_info', 'voice', 'bot_link', 'edit_message', 'poll_votes', 'compact')
+CHAT_SCREENS = ('chat', 'translation_language', 'message_dates', 'contact_card', 'secret_info', 'voice', 'bot_link', 'edit_message', 'poll_votes', 'compact')
 # How close to the end a reader must be for a new message to scroll the chat (dp, the composer's height).
 FOLLOW_DISTANCE = 260
 
@@ -68,6 +68,38 @@ def tr(text):
         return translate(text)
     except Exception:
         return text
+
+
+def watch_can_translate(message):
+    return (message.get('translatable') and not message.get('service')
+            and not message.get('protected') and not message.get('expires_at'))
+
+
+def translation_target(look):
+    """The phone resolves auto to its app language. Older phones still ask."""
+    from tg_ascii.message_translation import watch_language
+    target = (look or {}).get('translation_language')
+    if ((look or {}).get('translation_mode') in ('auto', 'fixed') and isinstance(target, str)
+            and target != 'de' and re.fullmatch('[a-z]{2,3}', target)):
+        return watch_language(target)
+    return None
+
+
+def translation_choices():
+    """One row per Telegram language, even for regional display variants."""
+    from tg_ascii.i18n import LANGUAGES
+    from tg_ascii.message_translation import watch_language
+    from tg_ascii_mobile.languages import choices
+    try:
+        labels = choices()
+    except (OSError, ValueError):
+        labels = list(LANGUAGES.items())
+    codes = {}
+    for key, name in labels:
+        target = watch_language(key)
+        if target != 'de' and (key == target or target not in codes):
+            codes[target] = name
+    return list(codes.items())
 
 
 def describe(widget, text):
@@ -147,7 +179,8 @@ def watch_gradient(surface, paint, labels=()):
         from android.graphics import Color
         from android.graphics.drawable import GradientDrawable
         from java import jarray
-        colors = jarray('I')([Color.parseColor(paint[key]) for key in ('start', 'end')])
+        stops = paint.get('colors') or (paint['start'], paint['end'])
+        colors = jarray('I')([Color.parseColor(value) for value in stops])
         drawable = GradientDrawable(GradientDrawable.Orientation.TL_BR, colors)
         ink = Color.parseColor(paint['ink'])
         native = surface._impl.native
@@ -1363,6 +1396,13 @@ class TgAsciiWatch(toga.App):
             earlier = [m for m in self.messages if oldest is not None and m['id'] < oldest]
             merged = (earlier + latest)[-KEEP:]
             changed = merged != self.messages or not self.history_loaded or self.chat_error
+            if changed and getattr(self, 'translations', None):
+                old = {row['id']: row for row in self.messages}
+                for row in merged:
+                    before = old.get(row['id'], {})
+                    if (not watch_can_translate(row) or before.get('text') != row.get('text')
+                            or before.get('edited_at') != row.get('edited_at')):
+                        self.translations.pop(str(row['id']), None)
             self.messages, self.history_loaded, self.chat_error = merged, True, ''
             if changed and self.screen == 'chat':
                 (redraw_chat or self.show_chat)(scroll_to_latest=not earlier)
@@ -1420,12 +1460,15 @@ class TgAsciiWatch(toga.App):
             index = next((i for i, item in enumerate(self.messages) if message and item['id'] == message.get('id')), None)
             if index is None or self.messages[index] == message:
                 return False
-            if self.message_text(self.messages[index]) != self.message_text(message):
+            if (not watch_can_translate(message) or
+                    self.message_text(self.messages[index]) != self.message_text(message)):
                 self.translations.pop(str(message['id']), None)  # The translation was of the old text.
             self.messages[index] = message
             return True
         if kind == 'delete':
             gone = set(data.get('ids') or ())
+            for ident in gone:
+                self.translations.pop(str(ident), None)
             kept = [item for item in self.messages if item['id'] not in gone]
             if len(kept) == len(self.messages):
                 return False
@@ -2797,10 +2840,10 @@ class TgAsciiWatch(toga.App):
                 if message.get('effect_id'):
                     children.append(compact.button(tr('Message effects'), lambda mid=message['id']:
                         compact.choose({'page': 'effects', 'args': {'message_id': mid}})))
-            if not is_secret and not message.get('service') and message.get('translatable'):
+            if not is_secret and watch_can_translate(message):
                 translatable.append(message['id'])
                 label = tr('Show original') if ident in self.translations else tr('Translate')
-                children.append(self.button(label, lambda ident=ident: self.toggle_translation(ident), color=MUTED))
+                children.append(self.button(label, lambda ident=ident: current_editor() and self.toggle_translation(ident), color=MUTED))
         for item in getattr(self, 'outbox', []):
             # 5.1: sent from here or the phone but not in Telegram yet (offline, uploading) or refused.
             state = self.label(('⚠ ' + tr('Not sent')) if item['error'] else ('◷ ' + tr('Pending')), 9,
@@ -2811,7 +2854,14 @@ class TgAsciiWatch(toga.App):
                                      style=Pack(direction='column', background_color=self.colour(PANEL if bubbles else BG),
                                                 padding=4)))
         if translatable and not is_secret:
-            children.append(self.button(tr('Translate chat'), lambda: self.translate_chat(translatable, chat=True)))
+            children.append(self.button(tr('Translate chat'), lambda: current_editor() and
+                                        self.translate_chat(translatable, chat=True)))
+            if self.translations:
+                def originals():
+                    if current_editor() and not self.translating:
+                        self.translations.clear()
+                        self.show_chat(scroll_to_latest=False)
+                children.append(self.button(tr('Show originals'), originals, color=MUTED))
         if polls and polls.count and polls.current():
             children.append(self.button(tr('Next poll') + ' · ' + str(polls.count), polls.request, color=STRONG))
         if compact and compact.current():
@@ -2873,6 +2923,8 @@ class TgAsciiWatch(toga.App):
         self.loop.create_task(load())
 
     def toggle_translation(self, ident):
+        if self.translating:
+            return
         if ident in self.translations:
             self.translations.pop(ident)
             self.show_chat(scroll_to_latest=False)
@@ -2880,32 +2932,101 @@ class TgAsciiWatch(toga.App):
             self.translate_chat([int(ident)])
 
     def translate_chat(self, ids, chat=False):
-        if self.translating or self.open_peer is None:
+        if (self.translating or self.screen != 'chat' or self.open_peer is None
+                or self.open_kind == 'secret' or self.open_peer < -2_000_000_000_000):
             return
-        self.translating = True
-        peer = self.open_peer
+        owner, peer, visit = self.active_account, self.open_peer, self.navigation
+        topic = (self.topic or {}).get('id')
         translations = self.translations
 
-        async def translate():
+        def current():
+            return (owner is not None and owner == self.active_account == self.core.account and not self.core.locked
+                    and peer == self.open_peer and topic == (self.topic or {}).get('id') and visit == self.navigation
+                    and self.translations is translations and self.screen in CHAT_SCREENS)
+
+        def content():
+            return {row['id']: (row.get('text'), row.get('edited_at')) for row in self.messages
+                    if watch_can_translate(row)}
+
+        if not current():
+            return
+        before = content()
+        selected = [ident for ident in dict.fromkeys(ids) if type(ident) is int and ident > 0 and ident in before]
+        if not selected:
+            return
+
+        async def translate(language):
             try:
-                values = await self.call('watch', request={'op': 'translate', 'peer': peer, 'ids': ids, 'chat': chat})
-                if self.open_peer == peer and self.translations is translations:
+                result = {}
+                for start in range(0, len(selected), 25):
+                    if not current():
+                        return
+                    existing = content()
+                    batch = [i for i in selected[start:start + 25] if existing.get(i) == before[i]]
+                    if not batch:
+                        continue
+                    request = dict(op='translate', account=owner, peer=peer, ids=batch, chat=chat, language=language)
+                    if topic is not None:
+                        request['topic_id'] = topic
+                    values = await self.call('watch', request=request)
+                    if not current():
+                        return
                     if values.get('error'):
                         self.toast(values['error'])
-                    elif values:
-                        translations.update(values)
+                        return
+                    result.update((i, values[str(i)]) for i in batch if values.get(str(i)))
+                existing = content()
+                fresh = {str(i): text for i, text in result.items() if existing.get(i) == before[i]}
+                if fresh:
+                    translations.update(fresh)
+                    if self.screen == 'chat':
                         self.show_chat(scroll_to_latest=False)
-                    else:
-                        self.toast(tr('Sin resultados.'))
+                elif self.screen == 'chat':
+                    self.toast(tr('Sin resultados.'))
             except Exception as exc:
                 from tg_ascii.auth import error_message
-                if self.translations is translations:
+                if current():
                     self.toast(error_message(exc))
             finally:
                 if self.translations is translations:
                     self.translating = False
 
-        self.loop.create_task(translate())
+        def start(language):
+            if current() and self.screen == 'chat' and not self.translating:
+                self.translating = True
+                self.loop.create_task(translate(language))
+
+        # Language is a functional setting. The separate Wear style switch
+        # only controls the colours, typeface and other visual preferences.
+        target = translation_target(self.phone_look)
+        if target:
+            start(target)
+            return
+        options = translation_choices()
+        self.screen = 'translation_language'
+        picker = self._language_picker = object()
+
+        def choose(language=None):
+            if not current() or self.screen != 'translation_language' or self._language_picker is not picker:
+                return
+            self.show_chat(scroll_to_latest=False)
+            if language:
+                start(language)
+
+        def draw(offset):
+            if not current() or self.screen != 'translation_language' or self._language_picker is not picker:
+                return
+            # Keep native views bounded on low-memory watches.
+            items = [self.button('< ' + tr('Volver'), choose), self.label(tr('Translation language'), 12, STRONG)]
+            if offset:
+                items.append(self.button(tr('Previous'), lambda: draw(offset - 8)))
+            for code, name in options[offset:offset + 8]:
+                items.append(self.button(name, lambda code=code: choose(code)))
+            if offset + 8 < len(options):
+                items.append(self.button(tr('Next'), lambda: draw(offset + 8)))
+            self.page(*items)
+
+        draw(0)
 
     def start_secret_chat(self):
         if self.open_peer is None:
@@ -3148,7 +3269,7 @@ class TgAsciiWatch(toga.App):
                         app._compact.back()
                     elif app.screen == 'poll_votes' and app._polls:
                         app._polls.back()
-                    elif app.screen in ('secret_info', 'contact_card', 'message_dates'):
+                    elif app.screen in ('secret_info', 'contact_card', 'message_dates', 'translation_language'):
                         app.show_chat(scroll_to_latest=False)
                     elif app.screen == 'accents':
                         app.close_logos()

@@ -69,7 +69,7 @@ internal fun TGIncomingControl(store: TGStore, modern: Boolean, chat: TGChat? = 
     else Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         TGComposeToggle(store.t("Adapt incoming bubbles to wallpaper"), selectedValue == true, ::save, modern, enabled = active)
         if (selectedValue == true) TGIncomingSelector(store, selectedSource, active, false, ::source)
-        if (!dark) Text(store.t("Light themes keep incoming bubbles opaque."), style = theme.small(0.85f, theme.secondary))
+        if (!dark) Text(store.t("Light themes keep incoming bubbles opaque."), style = theme.small(0.85f, theme.secondary, brush = theme.secondaryBrush))
     }
 }
 
@@ -89,7 +89,7 @@ internal fun TGIncomingChoice(store: TGStore, dark: Boolean, selection: Boolean?
         }
         if (selection != false) TGIncomingSelector(store, source, enabled, true, onSource)
         Text(store.t(if (dark) "Only on this device" else "Light themes keep incoming bubbles opaque."),
-            style = theme.small(0.85f, theme.secondary))
+            style = theme.small(0.85f, theme.secondary, brush = theme.secondaryBrush))
     }
 }
 
@@ -163,6 +163,6 @@ internal fun Modifier.tgIncomingBubble(layer: TGIncomingLayer, color: Color, bru
                 inset(left, top, size.width - frame.width - left, size.height - frame.height - top, preview)
             }
         }
-        if (brush == null) drawRect(color.copy(alpha = .9f)) else drawRect(brush, alpha = .9f)
+        if (brush == null) drawRect(color.copy(alpha = .9f)) else drawRect(brush.tgFrame(), alpha = .9f)
     }
 }

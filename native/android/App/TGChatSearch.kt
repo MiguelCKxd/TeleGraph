@@ -343,7 +343,7 @@ private fun TGChatSearchField(store: TGStore, finder: TGChatFinder, modern: Bool
     }
     val prompt = store.t("Buscar en el chat")
     BasicTextField(finder.query, finder::type, singleLine = true,
-        textStyle = if (modern) theme.style(TGTextStyle.BODY, color = theme.text) else theme.style(TGTextStyle.BODY),
+        textStyle = if (modern) theme.style(TGTextStyle.BODY, color = theme.text, brush = theme.textBrush) else theme.style(TGTextStyle.BODY),
         cursorBrush = SolidColor(if (modern) theme.strong else theme.text),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = {
@@ -453,7 +453,7 @@ internal fun TGChatSearchBar(store: TGStore, finder: TGChatFinder, modern: Boole
             }
         }
     } else {
-        Row(Modifier.fillMaxWidth().background(theme.bar).tgTopLine(theme.line).padding(theme.emDp(0.4f)),
+        Row(Modifier.fillMaxWidth().tgPanel(theme).tgTopLine(theme.line).padding(theme.emDp(0.4f)),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
             TGSymbolButton("▦", store.t("Jump to date"), { picking = true })
             if (found) TGButton("≣", finder::toggleList, symbol = "≣", label = listLabel, primary = finder.listing)
@@ -548,7 +548,7 @@ internal fun TGChatSearchResults(store: TGStore, finder: TGChatFinder, modern: B
             if (seconds * 1000 >= today) formats.first.format(at) else formats.second.format(at)
         } ?: message.time
     }
-    LazyColumn(modifier.fillMaxSize().background(theme.background),
+    LazyColumn(modifier.fillMaxSize().tgBackground(theme),
         contentPadding = PaddingValues(top = top + if (modern) 4.dp else 0.dp, bottom = if (modern) 4.dp else 0.dp)) {
         itemsIndexed(finder.results, key = { _, message -> message.id }) { position, message ->
             val current = position == finder.index
@@ -563,9 +563,9 @@ internal fun TGChatSearchResults(store: TGStore, finder: TGChatFinder, modern: B
                             color = theme.peer(message.peerStyle).nameColor(theme.dark) ?: theme.strong), maxLines = tgReadableLines(),
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Spacer(Modifier.width(8.dp))
-                        Text(stamp(message), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary))
+                        Text(stamp(message), style = theme.style(TGTextStyle.CAPTION, color = theme.secondary, brush = theme.secondaryBrush))
                     }
-                    TGInlineLabel(store, message.quote(), message.emoji, style = theme.style(TGTextStyle.BODY, color = theme.text),
+                    TGInlineLabel(store, message.quote(), message.emoji, style = theme.style(TGTextStyle.BODY, color = theme.text, brush = theme.textBrush),
                         maxLines = tgReadableLines(2), overflow = TextOverflow.Ellipsis)
                 }
             } else {
@@ -580,7 +580,7 @@ internal fun TGChatSearchResults(store: TGStore, finder: TGChatFinder, modern: B
                         Spacer(Modifier.width(theme.emDp(0.4f)))
                         Text(stamp(message), style = theme.small(0.8f, theme.muted))
                     }
-                    TGInlineLabel(store, message.quote(), message.emoji, style = theme.small(0.9f, theme.text),
+                    TGInlineLabel(store, message.quote(), message.emoji, style = theme.small(0.9f, theme.text, brush = theme.textBrush),
                         maxLines = tgReadableLines(2), overflow = TextOverflow.Ellipsis)
                 }
             }

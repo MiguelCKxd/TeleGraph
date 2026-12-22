@@ -39,6 +39,8 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case cacheSize = "cache_size"
     case callAction = "call_action"
     case callFrames = "call_frames"
+    case callHistoryDelete = "call_history_delete"
+    case callLink = "call_link"
     case callPip = "call_pip"
     case callState = "call_state"
     case calls = "calls"
@@ -112,6 +114,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case exportOpen = "export_open"
     case exportStart = "export_start"
     case exportStatus = "export_status"
+    case folderBulk = "folder_bulk"
     case folderDetails = "folder_details"
     case folderLeaveSuggestions = "folder_leave_suggestions"
     case folderLinkPreview = "folder_link_preview"
@@ -144,6 +147,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case groupCallManage = "group_call_manage"
     case groupCallState = "group_call_state"
     case groupChange = "group_change"
+    case historyCached = "history_cached"
     case installPack = "install_pack"
     case join = "join"
     case joinFolderLink = "join_folder_link"
@@ -208,6 +212,7 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case older = "older"
     case `open` = "open"
     case openFile = "open_file"
+    case openHomeIcons = "open_home_icons"
     case openProfilePhoto = "open_profile_photo"
     case openUrl = "open_url"
     case outboxEdit = "outbox_edit"
@@ -336,6 +341,8 @@ public enum TGMethod: String, CaseIterable, Sendable {
     case storyDelete = "story_delete"
     case storyHide = "story_hide"
     case storyLink = "story_link"
+    case storyLive = "story_live"
+    case storyOptions = "story_options"
     case storyPin = "story_pin"
     case storyReact = "story_react"
     case storyRead = "story_read"
@@ -410,6 +417,7 @@ public enum TGEventType: String, CaseIterable, Sendable {
     case nativeCall = "native_call"
     case newsSettings = "news_settings"
     case noticeRevoked = "notice_revoked"
+    case notificationRoute = "notification_route"
     case otherAccount = "other_account"
     case outbox = "outbox"
     case peerPalettes = "peer_palettes"
@@ -676,6 +684,26 @@ public extension TGClient {
         params["token"] = token
         return try await call("call_frames", params)
     }
+    /// One confirmed call group or a separate, explicit whole-history action.
+    @discardableResult
+    func callHistoryDelete(account: JSONValue, peer: JSONValue? = nil, ids: JSONValue? = nil, clear: JSONValue? = nil, everyone: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        if let peer { params["peer"] = peer }
+        if let ids { params["ids"] = ids }
+        if let clear { params["clear"] = clear }
+        if let everyone { params["everyone"] = everyone }
+        return try await call("call_history_delete", params)
+    }
+    /// Keep the call handle private and bind revocation to the creating account.
+    @discardableResult
+    func callLink(account: JSONValue, action: JSONValue, token: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["action"] = action
+        if let token { params["token"] = token }
+        return try await call("call_link", params)
+    }
     @discardableResult
     func callPip(token: JSONValue, group: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -688,10 +716,11 @@ public extension TGClient {
         try await call("call_state", [:])
     }
     @discardableResult
-    func calls(offset: JSONValue? = nil, missed: JSONValue? = nil) async throws -> JSONValue {
+    func calls(offset: JSONValue? = nil, missed: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         if let offset { params["offset"] = offset }
         if let missed { params["missed"] = missed }
+        if let account { params["account"] = account }
         return try await call("calls", params)
     }
     /// List Telegram colour themes. Only shared emoji themes can be applied to a conversation.
@@ -753,10 +782,11 @@ public extension TGClient {
         return try await call("clear_notify_exceptions", params)
     }
     @discardableResult
-    func close(peer: JSONValue? = nil, window: JSONValue? = nil) async throws -> JSONValue {
+    func close(peer: JSONValue? = nil, window: JSONValue? = nil, account: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         if let peer { params["peer"] = peer }
         if let window { params["window"] = window }
+        if let account { params["account"] = account }
         return try await call("close", params)
     }
     /// Open the post's discussion in the requesting window.
@@ -1230,6 +1260,15 @@ public extension TGClient {
         params["id"] = id
         return try await call("export_status", params)
     }
+    /// Apply one confirmed action to the visible membership, never to a different account or a new chat.
+    @discardableResult
+    func folderBulk(folder: JSONValue, action: JSONValue, account: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["folder"] = folder
+        params["action"] = action
+        params["account"] = account
+        return try await call("folder_bulk", params)
+    }
     /// One folder as the editor shows it: name (and its emoji), icon, colour, chat types, chosen and
     /// excluded chats; ``folder`` None: a new, empty one. Also the icons Telegram offers.
     @discardableResult
@@ -1518,6 +1557,14 @@ public extension TGClient {
         if let key { params["key"] = key }
         if let account { params["account"] = account }
         return try await call("group_change", params)
+    }
+    /// Recover an already loaded main chat page after a dropped event without opening or reading it.
+    @discardableResult
+    func historyCached(account: JSONValue, peer: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["peer"] = peer
+        return try await call("history_cached", params)
     }
     @discardableResult
     func installPack(id: JSONValue) async throws -> JSONValue {
@@ -2006,6 +2053,13 @@ public extension TGClient {
         if let account { params["account"] = account }
         return try await call("open_file", params)
     }
+    /// Open the local home icon editor from the unlocked primary window.
+    @discardableResult
+    func openHomeIcons(account: JSONValue) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        return try await call("open_home_icons", params)
+    }
     @discardableResult
     func openProfilePhoto(peer: JSONValue, account: JSONValue, action: JSONValue, photo: JSONValue? = nil, offset: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -2188,12 +2242,13 @@ public extension TGClient {
         return try await call("profile_tab", params)
     }
     @discardableResult
-    func publishStory(account: JSONValue, key: JSONValue, caption: JSONValue? = nil, audience: JSONValue? = nil) async throws -> JSONValue {
+    func publishStory(account: JSONValue, key: JSONValue, caption: JSONValue? = nil, audience: JSONValue? = nil, options: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["account"] = account
         params["key"] = key
         if let caption { params["caption"] = caption }
         if let audience { params["audience"] = audience }
+        if let options { params["options"] = options }
         return try await call("publish_story", params)
     }
     /// The code of a person (peer) or of this account (no peer): its link, the label under it, its modules
@@ -2260,7 +2315,7 @@ public extension TGClient {
         params["id"] = id
         return try await call("reactions", params)
     }
-    /// End a preview: mark the chat as read now.
+    /// End a preview only while its conversation is still open.
     @discardableResult
     func read(peer: JSONValue) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -2310,7 +2365,7 @@ public extension TGClient {
         params["account"] = account
         return try await call("remove_notify_exception", params)
     }
-    /// Put the folders in ``order`` (their ids) in Telegram; «All chats» keeps its place.
+    /// Zero explicitly positions All chats. Older clients omit it to preserve the server position.
     @discardableResult
     func reorderFolders(order: JSONValue, account: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
@@ -3111,6 +3166,22 @@ public extension TGClient {
         params["peer"] = peer
         params["id"] = id
         return try await call("story_link", params)
+    }
+    @discardableResult
+    func storyLive(account: JSONValue, action: JSONValue, options: JSONValue? = nil, token: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        params["action"] = action
+        if let options { params["options"] = options }
+        if let token { params["token"] = token }
+        return try await call("story_live", params)
+    }
+    @discardableResult
+    func storyOptions(account: JSONValue, peer: JSONValue? = nil) async throws -> JSONValue {
+        var params: [String: JSONValue] = [:]
+        params["account"] = account
+        if let peer { params["peer"] = peer }
+        return try await call("story_options", params)
     }
     @discardableResult
     func storyPin(account: JSONValue, id: JSONValue, pinned: JSONValue? = nil) async throws -> JSONValue {

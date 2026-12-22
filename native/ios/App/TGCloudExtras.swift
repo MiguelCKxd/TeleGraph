@@ -200,7 +200,7 @@ struct TGCloudDraftBar: View {
                     .background(theme.fill(theme.panel), in: Capsule())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(theme.controlStrong)
+            .foregroundStyle(theme.controlStrongStyle)
             .sheet(item: $panel) { item in
                 TGPanelDraft(store: store, chat: chat, conversation: conversation, mode: item.rawValue)
             }

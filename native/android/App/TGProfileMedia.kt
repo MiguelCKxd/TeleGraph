@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -37,23 +36,17 @@ import org.json.JSONObject
 internal fun BoxScope.TGEmptyConversation(store: TGStore, chat: TGChat, state: TGConversationState) {
     val theme = LocalTGTheme.current
     val owner = state.account
-    if (owner == null || state.threadRoot != null || state.preview || state.peer != chat.id) {
+    if (owner == null || state.threadRoot != null || state.peer != chat.id) {
         TGEmpty(store.t("No hay mensajes en este chat."))
         return
     }
-    // A cold open returns cached content before the authoritative history event. Never show a
-    // greeting for a cache miss. Recover once after a lost event, then offer a manual retry.
+    // Both layouts wait for a confirmed empty page. TGConversation owns the timeout
+    // and recovery, so rotating or switching layouts cannot restart the request.
     if (!state.historyConfirmed) {
         TGChatLoading(store)
-        LaunchedEffect(owner, chat.id) {
-            delay(8_000)
-            store.conversation.missingHistory(retry = true)
-            delay(15_000)
-            store.conversation.missingHistory(retry = false)
-        }
         return
     }
-    if (!state.composes || chat.kind != "user" || chat.isSelf) {
+    if (state.preview || !state.composes || chat.kind != "user" || chat.isSelf) {
         TGEmpty(store.t("No hay mensajes en este chat."))
         return
     }
@@ -77,9 +70,9 @@ internal fun BoxScope.TGEmptyConversation(store: TGStore, chat: TGChat, state: T
     Column(Modifier.align(Alignment.Center).padding(20.dp).widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp))
         .background(theme.panel.copy(alpha = .94f)).verticalScroll(rememberScrollState()).padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (title.isNotBlank()) Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.text),
+        if (title.isNotBlank()) Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.text, brush = theme.textBrush),
             textAlign = TextAlign.Center)
-        if (description.isNotBlank()) Text(description, style = theme.style(TGTextStyle.BODY, color = theme.text),
+        if (description.isNotBlank()) Text(description, style = theme.style(TGTextStyle.BODY, color = theme.text, brush = theme.textBrush),
             textAlign = TextAlign.Center)
         val sticker = TGStickerDoc.from(data.optJSONObject("sticker"))
         sticker?.docId?.let { id ->
@@ -232,10 +225,10 @@ internal fun TGAddProfileMusic(model: TGProfileModel, modern: Boolean) {
         }
     }
     Dialog(onDismissRequest = { if (!saving) open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(theme.background).imePadding().padding(16.dp),
+        Column(Modifier.fillMaxSize().tgBackground(theme).imePadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(store.t("Add music"), Modifier.weight(1f), style = theme.style(TGTextStyle.HEADLINE, color = theme.text))
+                Text(store.t("Add music"), Modifier.weight(1f), style = theme.style(TGTextStyle.HEADLINE, color = theme.text, brush = theme.textBrush))
                 TextButton({ open = false }, enabled = !saving) { Text(store.t("Cerrar")) }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -249,7 +242,7 @@ internal fun TGAddProfileMusic(model: TGProfileModel, modern: Boolean) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 items(songs, key = { it.optString("id") }) { row ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(row.songName(store), Modifier.weight(1f), style = theme.style(TGTextStyle.BODY, color = theme.text),
+                        Text(row.songName(store), Modifier.weight(1f), style = theme.style(TGTextStyle.BODY, color = theme.text, brush = theme.textBrush),
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         TextButton({ add(row) }, enabled = !saving, modifier = Modifier.widthIn(max = 144.dp)) {
                             Text(store.t("Add to profile"))
@@ -369,7 +362,7 @@ private fun Playlist(model: TGProfileModel, first: JSONObject, modern: Boolean, 
     val elapsed = (seeking ?: audio.elapsed).coerceIn(0f, duration)
     Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(song.songName(store), style = theme.style(TGTextStyle.HEADLINE, color = theme.text), maxLines = 2,
+        Text(song.songName(store), style = theme.style(TGTextStyle.HEADLINE, color = theme.text, brush = theme.textBrush), maxLines = 2,
             textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
         if (audio.waiting) TGSpinner(theme.controlStrong)
         if (audio.failed) Text(store.t("Error"), style = theme.small(.9f, theme.danger))

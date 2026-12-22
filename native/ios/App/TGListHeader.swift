@@ -1,6 +1,5 @@
 // 5.2.1: optional actions on either side of the list title. Empty lists retain both
 // designs' existing title, primary action and menu.
-import PhotosUI
 import SwiftUI
 
 @available(iOS 17.0, *)
@@ -160,63 +159,74 @@ struct TGHeaderButtons: View {
     }
 }
 
-/// The plus opens the story camera. On a device without a camera use the same
-/// library picker as Stories. Both go through its caption and audience form.
+/// The header and the Stories tab use one camera, editor and privacy flow.
 @available(iOS 17.0, *)
 struct TGListStoryPicker: View {
     let store: TGStore
     @Binding var presented: Bool
     let deck: TGListStoryDeck
     let showHeader: Bool
-    let openChat: (TGChat) -> Void
+    let openRoute: (TGRoute) -> Void
     @StateObject private var stories: TGStories
-    @State private var item: PhotosPickerItem?
-    @State private var captured: URL?
 
     init(store: TGStore, presented: Binding<Bool>, deck: TGListStoryDeck,
-         showHeader: Bool, openChat: @escaping (TGChat) -> Void) {
+         showHeader: Bool, openRoute: @escaping (TGRoute) -> Void) {
         self.store = store
         self.deck = deck
         self.showHeader = showHeader
-        self.openChat = openChat
+        self.openRoute = openRoute
         _presented = presented
         _stories = StateObject(wrappedValue: TGStories(store: store))
     }
 
     var body: some View {
-        let camera = UIImagePickerController.isSourceTypeAvailable(.camera)
-        TGListStorySource(store: store, deck: deck, stories: stories, showHeader: showHeader, openChat: openChat)
+        TGListStorySource(store: store, deck: deck, stories: stories, showHeader: showHeader, openRoute: openRoute)
             .frame(width: 0, height: 0)
             .tgStorySheets(store, stories, modern: store.theme.modern, inViewer: false)
-            .fullScreenCover(isPresented: camera ? $presented : .constant(false), onDismiss: {
-                guard let file = captured else { return }
+            .tgStoryCreation(store, stories, presented: $presented)
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    func tgStoryCreation(_ store: TGStore, _ stories: TGStories, presented: Binding<Bool>) -> some View {
+        modifier(TGStoryCreation(store: store, stories: stories, presented: presented))
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGStoryCreation: ViewModifier {
+    @ObservedObject var store: TGStore
+    let stories: TGStories
+    @Binding var presented: Bool
+    @State private var captured: TGStorySource?
+    @State private var editing: TGStorySource?
+
+    func body(content: Content) -> some View {
+        content
+            .fullScreenCover(isPresented: $presented, onDismiss: {
+                if !store.locked && store.account == stories.account { editing = captured }
                 captured = nil
-                Task { await stage(file) }
             }) {
-                TGCameraPicker(done: { file in
-                    captured = file
-                    presented = false
-                }).ignoresSafeArea()
-            }
-            .photosPicker(isPresented: camera ? .constant(false) : $presented, selection: $item, matching: .any(of: [.images, .videos]),
-                          preferredItemEncoding: .compatible)
-            .onChange(of: item) { _, chosen in
-                guard let chosen else { return }
-                item = nil
-                Task {
-                    guard let picked = try? await chosen.loadTransferable(type: TGPickedFile.self) else {
-                        store.toast = store.t("Error")
-                        return
-                    }
-                    await stage(picked.url)
+                TGStoryCamera(store: store) { file in
+                    let source = TGStorySource(file: file)
+                    if !store.locked, store.account == stories.account { captured = source }
                 }
             }
-            .onChange(of: store.locked) { _, locked in if locked { presented = false; stories.close() } }
+            .fullScreenCover(item: $editing) { source in
+                TGStoryCreator(store: store, stories: stories, source: source) { file in
+                    await stories.stage(file)
+                }
+            }
+            .onChange(of: store.revision) { reset() }
+            .onChange(of: store.locked) { _, locked in if locked { reset() } }
     }
 
-    private func stage(_ file: URL) async {
-        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        if !stories.uploading { await stories.stage(file) }
+    private func reset() {
+        captured = nil
+        editing = nil
+        presented = false
+        stories.close()
     }
 }
 
@@ -259,7 +269,7 @@ struct TGListHeaderSheet: View {
             .font(modern ? theme.font(.body) : theme.ems(1))
             .environment(\.editMode, .constant(.active))
             .scrollContentBackground(.hidden)
-            .background(theme.background.ignoresSafeArea())
+            .background(theme.backdrop.ignoresSafeArea())
             .navigationTitle(store.t("Lista de chats"))
             .navigationBarTitleDisplayMode(.inline)
             .tgBarBackground(theme)
@@ -278,7 +288,7 @@ struct TGListHeaderSheet: View {
     private func section(_ title: String, _ items: Binding<[TGHeaderAction]>) -> some View {
         Section(store.t(title)) {
             ForEach(items.wrappedValue, id: \.self) { item in
-                Label(store.t(item.label), systemImage: item.symbol).foregroundStyle(theme.text)
+                Label(store.t(item.label), systemImage: item.symbol).foregroundStyle(theme.textStyle)
             }
             .onDelete { items.wrappedValue.remove(atOffsets: $0) }
             .onMove { items.wrappedValue.move(fromOffsets: $0, toOffset: $1) }

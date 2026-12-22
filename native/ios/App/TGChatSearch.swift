@@ -264,7 +264,7 @@ struct TGChatFinderField: View {
             .autocorrectionDisabled()
             .submitLabel(.search)
             .onSubmit { finder.submit() }
-            .foregroundStyle(theme.text)
+            .foregroundStyle(theme.textStyle)
             .tint(modern ? theme.controlStrong : theme.text)
             .accessibilityLabel(store.t("Buscar en el chat"))
     }
@@ -284,7 +284,7 @@ struct TGChatFinderField: View {
     /// Moderno: the system's rounded search field, in the bar.
     private var modernField: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(theme.secondary).accessibilityHidden(true)
+            Image(systemName: "magnifyingglass").foregroundStyle(theme.secondaryStyle).accessibilityHidden(true)
             input.font(theme.font(.body))
             if !finder.query.isEmpty { clearButton }
         }
@@ -396,7 +396,7 @@ struct TGChatFinderBar: View {
         .padding(.horizontal, 8).padding(.vertical, 4)
         .modifier(TGFinderBarGlass(theme: theme))
         .padding(.horizontal, theme.glassChat ? 8 : 0).padding(.vertical, theme.glassChat ? 6 : 0)
-        .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.fill(theme.bar))
+        .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.barFill)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2), value: finder.results.isEmpty)
     }
@@ -409,7 +409,7 @@ struct TGChatFinderBar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .foregroundStyle(theme.controlStrong)
+        .foregroundStyle(theme.controlStrongStyle)
         .accessibilityLabel(label)
     }
 
@@ -491,14 +491,14 @@ struct TGChatFinderResults: View {
                     Button { finder.choose(position) } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(alignment: .firstTextBaseline) {
-                                Text(who(message)).font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.text)
+                                Text(who(message)).font(theme.font(.subheadline, bold: true)).foregroundStyle(theme.textStyle)
                                     .lineLimit(1)
                                 Spacer(minLength: 8)
-                                Text(when(message)).font(theme.font(.footnote)).foregroundStyle(theme.secondary)
+                                Text(when(message)).font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle)
                                     .lineLimit(1)
                             }
                             TGInlineLabel(store: store, text: words(message), emoji: message.emoji)
-                                .font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(2)
+                                .font(theme.font(.subheadline)).foregroundStyle(theme.secondaryStyle).lineLimit(2)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -526,12 +526,12 @@ struct TGChatFinderResults: View {
                         Button { finder.choose(position) } label: {
                             VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
                                 HStack(alignment: .firstTextBaseline) {
-                                    Text(who(message)).font(theme.ems(0.9, bold: true)).foregroundStyle(theme.strong).lineLimit(1)
+                                    Text(who(message)).font(theme.ems(0.9, bold: true)).foregroundStyle(theme.accentFill(theme.strong)).lineLimit(1)
                                     Spacer(minLength: theme.emLength(0.5))
                                     Text(when(message)).font(theme.ems(0.8)).foregroundStyle(theme.muted).lineLimit(1)
                                 }
                                 TGInlineLabel(store: store, text: words(message), emoji: message.emoji)
-                                    .font(theme.ems(0.95)).foregroundStyle(theme.text).lineLimit(2)
+                                    .font(theme.ems(0.95)).foregroundStyle(theme.textStyle).lineLimit(2)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, theme.emLength(0.7))
@@ -595,11 +595,11 @@ private struct TGChatFinderCalendar: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button(store.t("Cancelar")) { finder.choosingDay = false }.foregroundStyle(theme.controlStrong)
+                            Button(store.t("Cancelar")) { finder.choosingDay = false }.foregroundStyle(theme.controlStrongStyle)
                         }
                         ToolbarItem(placement: .confirmationAction) {
                             Button(store.t("Buscar")) { finder.jump(to: Calendar.current.startOfDay(for: day)) }
-                                .bold().foregroundStyle(theme.controlStrong)
+                                .bold().foregroundStyle(theme.controlStrongStyle)
                         }
                     }
             }

@@ -20,7 +20,8 @@ class MobileStories:
         return result
 
     async def api_stories(self, account, hidden=False):
-        groups = await self.story_call(account, lambda client: actions.list_stories(client, hidden=bool(hidden)))
+        live = bool(getattr(self, 'native_group_call_manager', None)) and self.feature('calls')
+        groups = await self.story_call(account, lambda client: actions.list_stories(client, hidden=bool(hidden), live=live))
         for group in groups:
             group['name'] = self.text(group['name'])
             for story in group['stories']:
@@ -83,21 +84,26 @@ class MobileStories:
         return await self.story_call(account, lambda client: actions.report(client, int(peer), int(id),
                                                                             str(option or ''), str(message or '')))
 
-    async def api_publish_story(self, account, key, caption='', audience='contacts'):
+    async def api_story_options(self, account, peer=0):
+        from .story_creator import story_options
+        return await story_options(self, account, peer)
+
+    async def api_story_live(self, account, action, options=None, token=None):
+        from .story_live import live_action
+        return await live_action(self, account, action, options, token)
+
+    async def api_publish_story(self, account, key, caption='', audience='contacts', options=None):
         backend = self.story_backend(account)
         path = self.staged(key)
-        if audience not in ('contacts', 'everyone', 'close'):
+        if audience not in ('contacts', 'everyone', 'close', 'selected') or (audience == 'selected' and not options):
             raise ValueError('Invalid story audience')
         pending = self.__dict__.setdefault('_publishing_stories', set())
         if path in pending:
             raise ValueError('Upload in progress')
         pending.add(path)
         try:
-            from telethon import functions, types
-            await backend.client(functions.stories.CanSendStoryRequest(types.InputPeerSelf()))
-            if self.story_backend(account) is not backend:
-                raise PermissionError('Account changed')
-            await backend.publish_story(path, caption, audience)
+            from .story_creator import publish
+            await publish(self, backend, account, path, caption, audience, options)
             path.unlink(missing_ok=True)
         finally:
             pending.discard(path)

@@ -80,10 +80,11 @@ fun main() {
         self.assertIn('TGSheetItem(label, danger) { pick(run) }', actions)
         self.assertIn('material3.DropdownMenuItem(', actions)
         self.assertIn('HorizontalDivider(', actions)
-        self.assertIn('on = state.folder == folder.id', actions)
+        self.assertIn('state.folderIds.forEach { id ->', actions)
+        self.assertIn('item(folder?.title ?: t("Todos los chats"), on = state.folder == id', actions)
         self.assertIn('on = account.current', actions)
-        self.assertEqual(re.findall(r'\bitem\((t\("[^"]+"\)|tgAccountName\(account\)|folder\.title|t\(label\))', actions), [
-            't("Edit folders")', 't("Todos los chats")', 'folder.title', 't("Add contact")', 't("New call")',
+        self.assertEqual(re.findall(r'\bitem\((t\("[^"]+"\)|tgAccountName\(account\)|folder\?\.title|t\(label\))', actions), [
+            't("Edit folders")', 'folder?.title', 't("Add contact")', 't("New call")',
             't("Actualizar")', 't(label)', 't("News settings")', 't("Añadir cuenta")', 'tgAccountName(account)',
             't("Chats")', 't("Show hidden tabs")', 't("Hide tab")'])
         bar = tabs.split('fun TGTabBar(', 1)[1]

@@ -54,6 +54,22 @@ class MobileStoryTests(IsolatedAsyncioTestCase):
         await self.core.call('stories', {'account': 'qa', 'hidden': True})
         self.assertTrue(self.sent(functions.stories.GetAllStoriesRequest)[-1].hidden)
 
+    async def test_listing_a_live_story_does_not_join_or_mark_it_as_seen(self):
+        story = item(3)
+        story.media = types.MessageMediaVideoStream(types.InputGroupCall(14, 32))
+        self.client.return_value = types.stories.AllStories(
+            1, 'state', [types.PeerStories(types.PeerUser(14), [story])],
+            [], [types.User(14, first_name='Ana')], types.StoriesStealthMode())
+        self.core.native_group_call_manager = None
+        self.assertEqual(await self.core.api_stories('qa'), [])
+        self.core.native_group_call_manager = Mock()
+        result = await self.core.api_stories('qa')
+        self.assertEqual(result[0]['stories'][0]['kind'], 'live')
+        self.core.native_group_call_manager.assert_not_called()
+        for request in (functions.phone.JoinGroupCallRequest, functions.stories.ReadStoriesRequest,
+                        functions.stories.IncrementStoryViewsRequest):
+            self.assertFalse(self.sent(request))
+
     async def test_reading_counts_only_other_peoples_stories(self):
         self.assertFalse(await self.core.call('story_read', {'account': 'qa', 'peer': 99, 'id': 2}))
         self.assertEqual(self.sent(functions.stories.ReadStoriesRequest), [])

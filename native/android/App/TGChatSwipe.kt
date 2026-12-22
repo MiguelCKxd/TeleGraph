@@ -52,23 +52,45 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private fun swipeArmed(offset: Float, width: Float) = width > 0f && abs(offset) >= width * 0.45f
+/** The active root pager supplies this. Archive and search surfaces always keep their actions. */
+internal val LocalTGFolderSwipe = androidx.compose.runtime.staticCompositionLocalOf { "actions" }
+
+private fun swipeArmed(offset: Float, width: Float, distance: Float = 1f) =
+    width > 0f && abs(offset) >= width * 0.45f * distance
 
 /** Only a fresh, mainly horizontal fling in the drag direction can finish a short swipe. */
 private fun swipeAction(left: String, right: String, offset: Float, width: Float, released: Boolean,
-                        vx: Float, vy: Float, idleMillis: Long): String? {
+                        vx: Float, vy: Float, idleMillis: Long, distance: Float = 1f): String? {
     if (!released || offset == 0f || width <= 0f) return null
     val fling = abs(vx) >= 3500f && abs(vx) > abs(vy) && vx * offset > 0f && idleMillis in 0L..49L
-    if (!swipeArmed(offset, width) && !fling) return null
+    if (!swipeArmed(offset, width, distance) && !fling) return null
     return (if (offset < 0f) left else right).takeUnless { it == "none" }
+}
+
+/** Search, the archive and non-root surfaces keep the existing row actions. */
+internal fun tgFolderSwipeMode(mode: String, hasFolders: Boolean, searching: Boolean): String = when {
+    searching -> "actions"
+    mode == "folders" || mode == "telegram_android" && hasFolders -> "folders"
+    mode == "mixed" && hasFolders -> "mixed"
+    else -> "actions"
+}
+
+// Capture the initial pointer zone, independent of the current displacement and layout direction.
+internal fun swipeFoldersHere(mixed: Boolean, x: Float, width: Float, density: Float): Boolean {
+    if (!mixed || width <= 0f) return false
+    val edge = (width / 6f).coerceIn(22f * density, 80f * density)
+    return x >= edge && x <= width - edge
 }
 
 @Composable
 internal fun TGChatSwipe(store: TGStore, chat: TGChat, enabled: Boolean, perform: (String) -> Unit,
                          modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val theme = LocalTGTheme.current
-    val left = theme.swipeLeft
-    val right = theme.swipeRight
+    val mixed = LocalTGFolderSwipe.current == "mixed"
+    val folders = LocalTGFolderSwipe.current == "folders"
+    val left = if (folders) "none" else theme.swipeLeft
+    val right = if (folders) "none" else theme.swipeRight
+    val distance = theme.presentation.swipeScale
     val view = LocalView.current
     val runAction by rememberUpdatedState(perform)
     val settings by rememberUpdatedState(theme)
@@ -79,13 +101,14 @@ internal fun TGChatSwipe(store: TGStore, chat: TGChat, enabled: Boolean, perform
     // A row's translations are physical, also in RTL. Leave disabled directions to the folder
     // pager and keep the tap, story, vertical scroll and long-press handlers until horizontal slop.
     val gesture = if (!enabled || left == "none" && right == "none") Modifier else
-        Modifier.pointerInput(chat.id, left, right) {
+        Modifier.pointerInput(chat.id, left, right, distance, mixed) {
             var returning: Job? = null
             try {
                 awaitEachGesture {
                     // Story rings and the bot button consume DOWN. Let them retain a tap, while
                     // a real horizontal drag still cancels the click before it can open anything.
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (swipeFoldersHere(mixed, down.position.x, size.width.toFloat(), density)) return@awaitEachGesture
                     val first = awaitTouchSlopOrCancellation(down.id) { change, over ->
                         if (abs(over.x) > abs(over.y) && (if (over.x < 0f) left else right) != "none")
                             change.consume()
@@ -99,7 +122,7 @@ internal fun TGChatSwipe(store: TGStore, chat: TGChat, enabled: Boolean, perform
                     val max = if (right == "none") 0f else width
                     fun move(dx: Float) {
                         offset = dx.coerceIn(min, max)
-                        val crossed = swipeArmed(offset, width)
+                        val crossed = swipeArmed(offset, width, distance)
                         if (crossed != armed) {
                             armed = crossed
                             if (settings.haptics) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -120,7 +143,7 @@ internal fun TGChatSwipe(store: TGStore, chat: TGChat, enabled: Boolean, perform
                     val velocity = tracker.calculateVelocity()
                     if (up != null) {
                         swipeAction(left, right, offset, width, released && single && !up.pressed,
-                            velocity.x, velocity.y, up.uptimeMillis - trackerTime)?.let(runAction)
+                            velocity.x, velocity.y, up.uptimeMillis - trackerTime, distance)?.let(runAction)
                     }
                     if (settings.reduceMotion) {
                         offset = 0f
@@ -142,19 +165,20 @@ internal fun TGChatSwipe(store: TGStore, chat: TGChat, enabled: Boolean, perform
     // If a side is disabled, give the pager (and vertical list) the entire Main pass.
     // Only cancel a leftover horizontal drag in Final, before it becomes a tap or long press
     // on a chat, e.g. in a search, in selection mode or on an account without folders.
-    val cancelTap = if (enabled && left != "none" && right != "none") Modifier else
-        Modifier.pointerInput(chat.id, enabled, left, right) {
+    val cancelTap = if (enabled && !mixed && left != "none" && right != "none") Modifier else
+        Modifier.pointerInput(chat.id, enabled, left, right, mixed) {
             awaitEachGesture {
                 // A clickable avatar may already have consumed DOWN in Main. Start watching
                 // for movement on the following event, leaving a stationary tap intact.
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                val paging = swipeFoldersHere(mixed, down.position.x, size.width.toFloat(), density)
                 while (true) {
                     val change = awaitPointerEvent(PointerEventPass.Final).changes
                         .firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed || change.isConsumed) break
                     val delta = change.position - down.position
                     if (delta.getDistance() <= viewConfiguration.touchSlop) continue
-                    if (abs(delta.x) > abs(delta.y) && (!enabled || (if (delta.x < 0f) left else right) == "none"))
+                    if (abs(delta.x) > abs(delta.y) && (paging || !enabled || (if (delta.x < 0f) left else right) == "none"))
                         change.consume()
                     break
                 }

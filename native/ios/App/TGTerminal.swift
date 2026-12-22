@@ -31,6 +31,7 @@ struct TGLine: View {
     var color: Color
     /// Chat separators are a physical pixel thick. Bars keep the original point-wide dashes.
     var hairline = false
+    var paint: AnyShapeStyle?
     @Environment(\.displayScale) private var scale
 
     var body: some View {
@@ -39,7 +40,7 @@ struct TGLine: View {
             let width = hairline ? 1 / max(scale, 1) : 1
             let dash: [CGFloat] = style == "dashed" ? (hairline ? [0.01, 2] : [3, 3]) : []
             TGLineShape()
-                .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: hairline ? .round : .butt, dash: dash))
+                .stroke(paint ?? AnyShapeStyle(color), style: StrokeStyle(lineWidth: width, lineCap: hairline ? .round : .butt, dash: dash))
                 .frame(height: width)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -64,7 +65,8 @@ extension View {
         overlay(alignment: .bottom) {
             if theme.presentation.separatorIntensity > 0 {
                 TGLine(style: theme.presentation.separators,
-                       color: theme.chatSeparatorColor.opacity(theme.presentation.separatorIntensity / 100), hairline: true)
+                       color: theme.chatSeparatorColor, hairline: true, paint: theme.separatorStyle)
+                    .opacity(theme.presentation.separatorIntensity / 100)
                     .padding(.leading, inset)
                     .offset(y: bottom)
                     .allowsHitTesting(false)
@@ -96,6 +98,7 @@ struct TGControlFace: View {
     let color: Color
     var symbol: String?
     var bold = false
+    var destructive = false
     /// 5.1: how many lines a long label may take before it is cut (a bot's buttons take two, centred, as Telegram;
     /// in one line their words were cut after a few letters).
     var lines = 1
@@ -105,22 +108,24 @@ struct TGControlFace: View {
 
     var body: some View {
         let icon = symbol.flatMap { TGTheme.icons[$0] }
-        let bracket = bold && color == theme.accentPaint?.ink ? color : theme.muted
+        let filled = bold && color == theme.accentPaint?.ink
+        let paint = filled || destructive ? AnyShapeStyle(color) : (bold ? theme.controlStrongStyle : theme.controlStyle)
+        let bracket = filled ? color : theme.muted
         let compact = symbol != nil || text.count == 1 || Int(text) != nil
         let face = theme.ems(1, bold: bold, px: compact ? 17 * theme.barFontScale : 0)
         let limit = typeSize.isAccessibilitySize ? nil : max(1, lines)
         switch theme.presentation.controls {
         case "icons" where icon != nil:
-            Image(systemName: icon!).font(.system(size: 20, weight: .regular)).foregroundStyle(color)
+            Image(systemName: icon!).font(.system(size: 20, weight: .regular)).foregroundStyle(paint)
         case "brackets":
             // Symbol buttons ([≡], [<]) sit tight; words get the space of «[ Text ]».
             let gap = symbol != nil && text == symbol ? "" : " "
             (Text("[" + gap).foregroundStyle(bracket).fontWeight(.regular)
-             + Text(text).foregroundStyle(color)
+             + Text(text).foregroundStyle(paint)
              + Text(gap + "]").foregroundStyle(bracket).fontWeight(.regular))
                 .font(face).lineLimit(limit).multilineTextAlignment(lines > 1 ? .center : .leading)
         default:
-            Text(text).font(face).foregroundStyle(color).lineLimit(limit).multilineTextAlignment(lines > 1 ? .center : .leading)
+            Text(text).font(face).foregroundStyle(paint).lineLimit(limit).multilineTextAlignment(lines > 1 ? .center : .leading)
         }
     }
 }
@@ -179,7 +184,7 @@ struct TGButton: View {
     var body: some View {
         Button(action: action) {
             TGControlFace(text: text, color: danger ? theme.danger : primary ? (theme.accentPaint?.ink ?? theme.controlStrong) : theme.control,
-                          symbol: symbol, bold: primary, lines: lines)
+                          symbol: symbol, bold: primary, destructive: danger, lines: lines)
                 .padding(.horizontal, theme.emLength(0.35))
         }
         .buttonStyle(TGPressStyle(primary: primary && !danger))
@@ -272,8 +277,8 @@ private struct TGBarRow<Content: View>: View {
     // The classic header occupies its own row. Blur the wallpaper in place, leaving
     // the existing bar height and the positions of its controls unchanged.
     private var surface: AnyShapeStyle {
-        guard chat && theme.presentation.chatTopGradient else { return theme.fill(theme.bar) }
-        return reduceTransparency ? AnyShapeStyle(theme.bar) : AnyShapeStyle(.thinMaterial)
+        guard chat && theme.presentation.chatTopGradient else { return theme.barFill }
+        return reduceTransparency ? theme.barStyle : AnyShapeStyle(.thinMaterial)
     }
 
     var body: some View {
@@ -299,20 +304,23 @@ struct TGBarTitle<Leading: View>: View {
     var subColor: Color?
     var label: TGInlineLabel?
     var titleColor: Color?
+    var conversation = false
+    @Environment(\.layoutDirection) private var direction
     @ViewBuilder var leading: () -> Leading
     @Environment(\.tgTheme) private var theme
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let center = theme.presentation.headerAlignment == "center"
+        let choice = conversation ? theme.presentation.placement(.header) : .auto
+        let center = theme.presentation.headerAlignment == "center" && choice == .auto
         HStack(spacing: theme.emLength(0.55)) {
             leading()
-            VStack(alignment: center ? .center : .leading, spacing: 0) {
+            VStack(alignment: center ? .center : choice.horizontal(rtl: direction == .rightToLeft), spacing: 0) {
                 Group { if let label { label } else { Text(text) } }
                     .font(theme.ems(1, px: theme.presentation.headerFontSize > 0 ? theme.presentation.headerFontSize : 17 * theme.barFontScale,
                                     weight: theme.presentation.titleWeight))
-                    .minimumScaleFactor(0.75).foregroundStyle(titleColor ?? theme.title).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(0.75).foregroundStyle(theme.titleStyle(overriding: titleColor)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 if let sub, !sub.isEmpty {
                     Text(sub).font(theme.ems(0.75, px: theme.presentation.metadataFontSize > 0
                                               ? theme.presentation.metadataFontSize : 12.75 * theme.barFontScale))
@@ -322,6 +330,7 @@ struct TGBarTitle<Leading: View>: View {
                         .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2), value: sub)
                 }
             }
+            .modifier(TGAlignedText(placement: choice, width: .infinity))
         }
         .frame(maxWidth: .infinity, alignment: center ? .center : .leading)
         .accessibilityElement(children: .combine)
@@ -331,8 +340,8 @@ struct TGBarTitle<Leading: View>: View {
 
 @available(iOS 17.0, *)
 extension TGBarTitle where Leading == EmptyView {
-    init(_ text: String, sub: String? = nil, subColor: Color? = nil) {
-        self.init(text: text, sub: sub, subColor: subColor) { EmptyView() }
+    init(_ text: String, sub: String? = nil, subColor: Color? = nil, conversation: Bool = false) {
+        self.init(text: text, sub: sub, subColor: subColor, conversation: conversation) { EmptyView() }
     }
 }
 
@@ -375,7 +384,7 @@ struct TGFieldFrame: ViewModifier {
     func body(content: Content) -> some View {
         content
             .font(theme.ems(1))
-            .foregroundStyle(theme.text)
+            .foregroundStyle(theme.textStyle)
             .tint(theme.text)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
@@ -485,12 +494,13 @@ struct TGSheetTitle: View {
 
     var body: some View {
         (Text(theme.decorated ? "+-- " : "").foregroundStyle(theme.muted)
-         + Text(text).foregroundStyle(theme.strong)
+         + Text(text).foregroundStyle(theme.accentFill(theme.strong))
          + Text(theme.decorated ? " --+" : "").foregroundStyle(theme.muted))
             .font(theme.ems(1, bold: true)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .padding(.horizontal, theme.emLength(0.4))
             .padding(.top, theme.emLength(0.2))
             .padding(.bottom, theme.emLength(0.5))
+            .tgTextAlignment(theme, .sheet)
             .accessibilityLabel(text)
             .accessibilityAddTraits(.isHeader)
     }
@@ -516,13 +526,14 @@ struct TGSheetItem: View {
     var body: some View {
         Button(action: action) {
             Group {
-                if let label { label.foregroundStyle(theme.control) }
+                if let label { label.foregroundStyle(theme.controlStyle) }
                 else {
                     Text(theme.decorated ? "> " : "").foregroundStyle(theme.muted)
                     + Text(text).foregroundStyle(danger ? theme.danger : theme.control)
                 }
             }
                 .font(theme.ems(1))
+                .tgTextAlignment(theme, .menu)
                 .frame(maxWidth: .infinity, minHeight: max(theme.presentation.buttonHeight, 48), alignment: .leading)
                 .padding(.horizontal, theme.emLength(0.6))
                 .contentShape(Rectangle())
@@ -554,6 +565,7 @@ struct TGSectionTitle: View {
     var body: some View {
         Text((theme.decorated ? "## " : "") + text)
             .font(theme.ems(0.85)).foregroundStyle(theme.muted)
+            .tgTextAlignment(theme, .sheet)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, theme.emLength(0.7))
             .padding(.top, theme.emLength(0.7))
@@ -662,6 +674,7 @@ struct TGBackdrop: View {
 /// every later screen, where `AsyncImage` loaded and decoded it again each time (plain colour, then the picture).
 @available(iOS 17.0, *)
 private struct TGBackdropPicture: View {
+    @Environment(\.tgShareChatArt) private var shareHeader
     let url: URL
     let dim: Color
     @State private var loaded: UIImage?
@@ -677,6 +690,9 @@ private struct TGBackdropPicture: View {
                 ZStack {
                     Image(uiImage: image).resizable().scaledToFill()
                     dim
+                }
+                .anchorPreference(key: TGChatHeaderArt.self, value: .bounds) { bounds in
+                    .init(art: shareHeader ? .init(image: image, dim: dim, pattern: false, tilt: nil, bounds: bounds) : nil)
                 }
             }
         }

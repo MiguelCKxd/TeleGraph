@@ -130,20 +130,20 @@ private fun TGSecretSheet(store: TGStore, chat: TGChat, info: TGSecretInfo, busy
     val title = chat.lockedName()
     val details: @Composable ColumnScope.() -> Unit = {
         Text(store.t("Cifrado de extremo a extremo") + if (info.layer > 0) " · MTProto ${info.layer}" else "",
-            style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted),
+            style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted),
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         Text(info.shownEmojis, style = theme.style(TGTextStyle.BODY).copy(fontSize = 30.sp, letterSpacing = 2.sp),
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
         if (info.grid.isNotEmpty()) TGSecretGrid(info.grid, 144.dp, Modifier.align(Alignment.CenterHorizontally))
         val hex = info.hex.ifEmpty { if (info.state == "active") store.t("Unavailable") else "" }
         if (hex.isNotEmpty()) {
-            Text("HEX · $hex", style = if (modern) theme.style(TGTextStyle.CAPTION, color = theme.secondary) else theme.small(0.8f, theme.muted),
+            Text("HEX · $hex", style = if (modern) theme.style(TGTextStyle.CAPTION, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.8f, theme.muted),
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         }
         if (info.grid.isNotEmpty()) {
             Text(store.t("Si estos 5 emojis y la cuadrícula coinciden con los del teléfono de {name}, el cifrado de extremo a extremo está garantizado.")
                 .replace("{name}", info.userName.ifEmpty { store.t("tu contacto") }),
-                style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted),
+                style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted),
                 modifier = Modifier.padding(top = 8.dp))
         }
         problem?.let { Text(it, style = theme.small(0.9f, theme.danger), modifier = Modifier.padding(top = 8.dp)) }
@@ -183,7 +183,7 @@ private fun TGSecretSheet(store: TGStore, chat: TGChat, info: TGSecretInfo, busy
                         Text(store.t("Temporizador de autodestrucción (TTL)"), style = theme.style(TGTextStyle.BODY),
                             modifier = Modifier.weight(1f))
                         if (busy) CircularProgressIndicator(color = theme.strong, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                        else Text(tgTimerLabel(store, info.ttl), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                        else Text(tgTimerLabel(store, info.ttl), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                     }
                     TGModernMaterial {
                         DropdownMenu(timers, { timers = false }, containerColor = theme.fill(theme.panel)) {
@@ -331,13 +331,13 @@ private fun TGExportSheet(store: TGStore, exports: TGExportState, modern: Boolea
         TGToolModernSheet(sheet, if (job == null) exports.name else title, leading, close, onGone, trailing = trailing) {
             Column(Modifier.weight(1f, fill = false).tgSheetCap(0.8f).verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp).padding(top = 6.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (job != null) Text(exports.name, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), modifier = Modifier.tgHeading())
+                if (job != null) Text(exports.name, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), modifier = Modifier.tgHeading())
                 if (job == null) {
                     // The chat's name heads it; the companion that asked for it goes under (the web joins both).
                     exports.source?.let { Text(it, style = theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = theme.strong)) }
                     Text(store.t("En los chats públicos solo se exportan tus mensajes."),
-                        style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
-                    Text(store.t("Formato"), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                        style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
+                    Text(store.t("Formato"), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
                     TGModernMaterial {
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             TG_EXPORT_FORMATS.forEachIndexed { index, (value, label) ->

@@ -25,6 +25,7 @@ import time
 import types
 from weakref import WeakValueDictionary
 from tg_ascii.color_gradients import GRADIENT_KEYS, gradients
+from . import color_stops
 from tg_ascii.media_cache import has_expiry
 
 from .siri_vocabulary import SiriVocabulary, suspend_vocabulary
@@ -396,6 +397,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 pass  # a summary never stops the list
 
     def emit_event(self, kind, payload=None):
+        icons = getattr(self, 'home_icons', None)
+        if icons:
+            icons.event(kind)
         if kind in ('stage', 'lock'):
             news = getattr(self, '_watch_news', None)
             if news and (self.locked or self.stage != 'ready' or self.account != news.owner
@@ -413,6 +417,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         data = json.dumps({'type': kind, 'data': payload, 'account': None if self.locked else self.account},
                           ensure_ascii=False, default=str)
         inactive_event = None
+        packet = None
         for queue in tuple(self.subscribers):
             event = data
             account = getattr(queue, 'window_account', None)
@@ -426,6 +431,16 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     public = self.state_snapshot(window_account=account) if kind == 'stage' else payload
                     inactive_event = json.dumps({'type': kind, 'data': public, 'account': None}, ensure_ascii=False)
                 event = inactive_event
+            # SSE writes UTF-8. One emoji otherwise quadruples the memory charged for a
+            # whole dialog list and causes every newly connected client to disconnect.
+            if getattr(queue, 'wire_format', False):
+                from .event_queue import wire_event
+                if inactive:
+                    event = wire_event(event)
+                else:
+                    if packet is None:
+                        packet = wire_event(event)
+                    event = packet
             budget = getattr(queue, 'would_overflow', None)
             overflow = budget(event) if budget is not None else queue.qsize() >= 500
             if overflow or (kind == 'lock' and self.locked) or (inactive and kind == 'stage'):
@@ -1279,8 +1294,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         snapshot = {key: self.prefs.values.get(key) for key in (*keys, *GRADIENT_KEYS)}
         if any(snapshot[key] for key in GRADIENT_KEYS):
             # The web client can switch between device themes without a new request.
-            snapshot['color_gradients'] = {name: gradients(self.prefs.values, name == 'light')
-                                           for name in ('light', 'dark')}
+            stops = color_stops.validated(self.stored_appearance().get('color_stops'))
+            snapshot['color_gradients'] = {
+                name: color_stops.with_stops(gradients(self.prefs.values, name == 'light'), stops)
+                for name in ('light', 'dark')}
         from tg_ascii.preferences import FONT_SIZE_RANGE, RADIUS_RANGE
         snapshot.update(font_min=FONT_SIZE_RANGE[0], font_max=FONT_SIZE_RANGE[1], radius_max=RADIUS_RANGE[1],
                         photo_previews=self.prefs.values.get('photo_previews', True))
@@ -1306,6 +1323,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             if len(self.recent_incoming_messages) > 4096:
                 self.recent_incoming_messages.popitem(last=False)
         if key != self.account:
+            if not message.outgoing and getattr(self, 'home_icons', None):
+                self.home_icons.incoming(key)
             self.emit('other_account', {'account': key})
             return delivery
         self.record_history_change(peer, 'message', message)
@@ -2039,7 +2058,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         cached = self.histories.get(peer) or []
         if self.backend is not None:
             self.peer_styles.prepare(self)
-            self.loop.create_task(self.reload_and_read(peer) if read else self.refresh_history(peer))
+            self.loop.create_task(self.reload_and_read(peer, source='floating') if read else self.refresh_history(peer))
         chat = next((item for item in self.chats if item.id == peer), None)
         return {'messages': self.peer_styles.rows(self, peer, cached), 'chat': self.chat_json(chat) if chat else None,
                 'draft': self.draft_record(peer), **self.translation_state(peer, cached)}
@@ -2200,11 +2219,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 return '#%02x%02x%02x' % tuple(round(x + (y - x) * weight) for x, y in zip(a, b))
             result['panel'] = blend(result['bg'], result['text'], .05)
             result['muted'] = blend(result['bg'], result['text'], .70)
+        appearance = self.appearance()
         if paints := gradients(values, theme == 'light'):
-            result['gradients'] = paints
+            result['gradients'] = color_stops.with_stops(paints, appearance.get('color_stops', {}))
         if values.get('accent_color'):
             result['strong'] = values['accent_color']
-        appearance = self.appearance()
         effects = appearance['effects']
         result.update(name=values.get('app_display_name') or 'TeleGraph',
                       photo_previews=values.get('photo_previews', True),
@@ -2215,6 +2234,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                       reduce_animations=bool(values.get('reduce_animations')))
         from tg_ascii.i18n import get_language
         result['language'] = get_language()  # 3.5.1: the watch shows its texts in the app's language
+        from tg_ascii.message_translation import watch_language
+        p = appearance.get('presentation') or {}
+        mode = p.get('translation_mode', 'ask')
+        result['translation_mode'] = mode
+        result['translation_language'] = (watch_language(result['language']) if mode == 'auto'
+                                          else p.get('translation_language', '') if mode == 'fixed' else '')
         return result
 
     def publish_wear_appearance(self):
@@ -2390,7 +2415,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             ids = request.get('ids')
             if not isinstance(ids, list) or not 1 <= len(ids) <= 25 or any(type(item) is not int or item <= 0 for item in ids):
                 raise ValueError('Invalid message selection.')
-            values = await self.api_translate(peer, ids, language, chat=request.get('chat') is True)
+            # This is a one-off translation of the visible watch page, not
+            # activation of the phone's automatic per-conversation translator.
+            # The backend checks Premium. watch_request rechecks the owner.
+            if request.get('chat') is True or len(ids) > 1:
+                result = await asyncio.wait_for(self.backend.translate_messages(peer, ids, language, premium=True), 120)
+                return {str(key): value.text for key, value in result.items() if value.text}
+            values = await self.api_translate(peer, ids, language, chat=False)
             return {key: value['text'] for key, value in values.items() if value.get('text')}
         if op == 'accounts':
             return [{'key': item['key'], 'name': item.get('alias') or item.get('label') or ''} for item in self.account_list()]
@@ -3319,6 +3350,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 print('remove conversation shortcut:', type(error).__name__)
 
     async def api_take_notification_chat(self):
+        icons = getattr(self, 'home_icons', None)
+        if icons:
+            home = icons.take()
+            if home:
+                return home
         take = getattr(self, 'native_take_notification_chat', None)
         if not take or self.locked or self.stage not in ('choose_account', 'ready'):
             return None
@@ -3435,11 +3471,24 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     async def api_archived(self):
         return self.visible_chat_rows(archived=True)
 
+    async def api_history_cached(self, account, peer):
+        """Recover an already loaded main chat page after a dropped event without opening or reading it."""
+        if (not account or account != self.account or self.locked or self.in_background
+                or self.stage != 'ready' or type(peer) is not int or peer != self.open_peer
+                or self.open_discussion is not None):
+            return None
+        messages = self.histories.get(peer)
+        if messages is None or not messages and peer not in getattr(self, 'history_fresh', {}):
+            return None
+        return {'peer': peer, 'messages': self.peer_styles.rows(self, peer, messages),
+                **self.translation_state(peer, messages)}
+
     async def api_open(self, peer, read=True, window=False, account=None):
         """Open a chat. read=False is the preview: nothing is marked as read.
         window=True: in its own system window, leaving the main window's chat."""
-        if account is not None:
-            self._news_backend(account)
+        self.check_active_account(account)
+        if account is not None and (self.locked or self.in_background):
+            raise PermissionError('The conversation is not visible.')
         if window:
             # A restored scene can precede the chat list. Resolve its group before reading mixed history.
             revision = self.window_revisions[peer] = object()
@@ -3481,7 +3530,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if self.backend is not None:
             self.peer_styles.prepare(self)
             AIWriter._prepare_chat_style(self, peer)
-            self.loop.create_task(self.reload_and_read(peer) if read else self.refresh_history(peer))
+            load = self.reload_and_read(peer, source='window' if window else 'main',
+                                        revision=self.open_revision) if read else self.refresh_history(peer)
+            self.loop.create_task(load)
             self.loop.create_task(self.refresh_header(peer))
         elif self.stage == 'ready':
             # 5.0.1.1: opened before the account connected: read it once it is online.
@@ -3535,7 +3586,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return
         account = self.account
         try:
-            inbox = await asyncio.wait_for(read_inbox_of(backend, peer), 10)
+            inbox = await shared_inbox(self, backend, peer, 10)
         except Exception:
             return
         if inbox is None or self.account != account or self.backend is not backend:
@@ -3566,7 +3617,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             inbox = getattr(backend, '__dict__', {}).get('read_inbox', {}).get(peer)
         from tg_ascii.secret_chats import is_secret_peer
         if inbox is None and not is_secret_peer(peer):
-            inbox = await asyncio.wait_for(read_inbox_of(backend, peer), 15)
+            inbox = await shared_inbox(self, backend, peer, 15)
             self.check_backend_context(owner, backend)
         if inbox is None:
             return {'messages': [], 'more': False, 'unread': count, 'read_inbox_max_id': None,
@@ -3629,13 +3680,25 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         task.add_done_callback(tasks.discard)
         return failure
 
-    async def reload_and_read(self, peer):
-        """Returns the reading error, if any (see _reload_history)."""
-        backend = self.backend
-        if backend is not None:
-            await self.learn_read_inbox(peer, backend)
-        failure = await self.refresh_history(peer)
-        if backend is None or backend is not self.backend or self.locked or self.is_forum_chat(peer):
+    async def reload_and_read(self, peer, *, source='main', revision=None):
+        """Loading can outlive a tab, including a close and reopen of the same peer."""
+        backend, account = self.backend, self.account
+
+        def visible():
+            if self.locked or backend is None or backend is not self.backend or account != self.account:
+                return False
+            if source == 'floating':
+                return peer in self.floating_peers
+            if source == 'window':
+                return peer in self.window_peers
+            return revision is None or (revision == self.open_revision and peer == self.open_peer and not self.preview)
+
+        if not visible():
+            return
+        # A dialog lookup for the unread boundary can take ten seconds. Let history
+        # reach the views immediately, but never mark it read ahead of that lookup.
+        _, failure = await asyncio.gather(self.learn_read_inbox(peer, backend), self.refresh_history(peer))
+        if not visible() or self.in_background or self.is_forum_chat(peer):
             return failure
         history = self.histories.get(peer) or []
         incoming = [m.id for m in history if not m.outgoing]
@@ -3647,7 +3710,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 pass
         return failure
 
-    async def api_close(self, peer=None, window=False):
+    async def api_close(self, peer=None, window=False, account=None):
+        self.check_active_account(account)
         if window:
             self.window_peers.discard(peer)
             self.window_revisions.pop(peer, None)
@@ -3669,7 +3733,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return True
 
     async def api_read(self, peer):
-        """End a preview: mark the chat as read now."""
+        """End a preview only while its conversation is still open."""
+        if self.locked or (peer != self.open_peer and peer not in self.window_peers):
+            return False
         if peer == self.open_peer:
             self.preview = False
         chat = next((item for item in self.chats if item.id == peer), None)
@@ -4336,6 +4402,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     await asyncio.to_thread(self.draft_store.flush)
 
     async def api_typing(self, peer):
+        if self.locked or self.in_background:
+            return False
+        if not ((self.open_peer == peer and not self.preview) or peer in self.window_peers
+                or peer in self.floating_peers or any(context and context[:2] == (self.account, peer)
+                                                     for context, _ in self.active_discussions())):
+            return False
         backend = self.backend
         if backend is not None:
             try:
@@ -4352,22 +4424,49 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         from tg_ascii.telegram_features import compile_folder, in_chat_list
         self.check_active_account(account)
         owner, backend = self.account, self.backend
-        if backend is not None and hasattr(backend, 'folders') and (refresh or not self.folder_records):
-            try:
-                records = await asyncio.wait_for(backend.folders(), 30)
-            except Exception:
-                records = None
+        if refresh and backend is not None and hasattr(backend, 'folders'):
+            # A cache miss is still a local result. Only explicit refreshes go to Telegram.
+            # Coalesce simultaneous refreshes from the list and any additional windows.
+            flights = self.__dict__.setdefault('_folder_reads', {})
+            key = owner, id(backend)
+            request = flights.get(key)
+            if request is None or request.done():
+                async def fetch():
+                    try:
+                        return await asyncio.wait_for(backend.folders(), 30)
+                    except Exception:
+                        return None
+                    finally:
+                        if flights.get(key) is asyncio.current_task():
+                            flights.pop(key, None)
+                request = flights[key] = asyncio.create_task(fetch())
+            records = await asyncio.shield(request)
             if self.account != owner or self.backend is not backend:
                 raise ValueError('The active account changed.')
-            if records is not None:
+            if records is not None and records != self.folder_records:
                 self.folder_records = records
+                if getattr(self, 'stage', None) == 'ready' and hasattr(self, 'loop'):
+                    self.schedule_save()
+        from .folder_editor import RULES
         result = []
+        order = getattr(backend, 'folder_order', None) or []
+        known = {item.id for item in self.folder_records}
+        all_index = sum(i in known for i in order[:order.index(0)]) if 0 in order else 0
         for folder in self.folder_records:
             compiled = compile_folder(folder)
             raw = getattr(folder, 'title', '')
             title = getattr(raw, 'text', raw) or ''
-            ids = [chat.id for chat in self.chats if in_chat_list(chat, folder, compiled)]
+            members = [chat for chat in self.chats if in_chat_list(chat, folder, compiled)]
+            ids = [chat.id for chat in members]
+            shareable = (bool(folder.include_peers or folder.pinned_peers)
+                         and not getattr(folder, 'exclude_peers', None)
+                         and not any(getattr(folder, flag, False) for flag in RULES))
             result.append({'id': folder.id, 'title': self.text(str(title)), 'chats': ids,
+                           'all_chats': all_index, 'can_share': shareable,
+                           'exclude_read': bool(getattr(folder, 'exclude_read', False)),
+                           'muted_all': bool(members) and all(getattr(chat, 'muted', False) for chat in members),
+                           'unread_count': sum(bool(getattr(chat, 'unread', 0) or getattr(chat, 'unread_mark', False))
+                                               for chat in members),
                            'pins': [utils.get_peer_id(p) for p in getattr(folder, 'pinned_peers', ())],
                            # Custom emoji in the folder name (Telegram's TextWithEntities).
                            'emojis': custom_emoji_spans(str(title), getattr(raw, 'entities', None)),
@@ -4493,11 +4592,25 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     async def api_profile(self, peer):
         cached = self.cached_detail(('profile', peer))
         if cached is not None:
-            return cached
+            return {**cached, 'card': self.local_card()} if 'card' in cached else cached
         return self.remember_detail(('profile', peer), await self._profile(peer))
 
-    async def _profile(self, peer):
+    def local_card(self):
         from tg_ascii.contact_appearance import validated_contact
+        values = self.prefs.values if self.prefs else {}
+        card = validated_contact(values)
+        look = self.stored_appearance()
+        stops = color_stops.validated(look.get('color_stops'), color_stops.CONTACT)
+        if stops:
+            card['color_stops'] = stops
+            ui = look.get('presentation')
+            if not isinstance(ui, dict):
+                ui = {}
+            card['animate_color_stops'] = ui.get('animate_color_stops') is True
+            card['color_motion_exceptions'] = color_stops.motion_exceptions(ui.get('color_motion_exceptions'))
+        return card
+
+    async def _profile(self, peer):
         account, backend = self.account, self.backend
         self.peer_styles.prepare(self)
         from tg_ascii.capability_cache import cached_stats
@@ -4534,7 +4647,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'emoji_status_until': emoji_status_expiry(getattr(data.get('entity'), 'emoji_status', None)),
                 'about_emojis': custom_emoji_spans(about_text, getattr(about, 'entities', None)
                                                   or data.get('about_entities'), limit=200),
-                'card': validated_contact(self.prefs.values if self.prefs else {}),
+                'card': self.local_card(),
                 'bot_verification_icon': verification_icon(data.get('entity')),
                 'emoji_status': emoji_status_id(data.get('entity')),
                 'phone': data.get('phone', '') or '', 'about': self.text(about_text),
@@ -4633,15 +4746,29 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if self.account != account or not self.prefs:
             raise ValueError('The active account changed.')
         current = validated_contact(self.prefs.values)
+        look = self.appearance()
         if changes is not None:
-            if not isinstance(changes, dict) or changes.keys() - CONTACT_DEFAULTS.keys():
+            if not isinstance(changes, dict) or changes.keys() - CONTACT_DEFAULTS.keys() - {'color_stops', 'color_motion_exceptions'}:
                 raise ValueError('Invalid contact card settings.')
             updated = {**current, **changes}
+            patch = updated.pop('color_stops', {})
+            if 'color_motion_exceptions' in updated:
+                ui = look['presentation']
+                previous = color_stops.motion_exceptions(ui.get('color_motion_exceptions'), color_stops.FIELDS)
+                card = color_stops.motion_exceptions(updated.pop('color_motion_exceptions'), color_stops.CONTACT)
+                ui['color_motion_exceptions'] = color_stops.motion_exceptions(previous + ',' + card)
+            updated.update(color_stops.edit(look, patch, contacts=True))
             if validated_contact(updated) != updated:
                 raise ValueError('Invalid contact card settings.')
             self.prefs.save(updated)
+            color_stops.reconcile(look, self.prefs.values)
+            if patch or 'color_motion_exceptions' in changes or look['color_stops'] != self.stored_appearance().get('color_stops', {}):
+                self.save_appearance(look)
             current = updated
-        return {'values': current, 'defaults': CONTACT_DEFAULTS}
+        return {'values': current, 'defaults': CONTACT_DEFAULTS,
+                'color_motion_exceptions': look['presentation'].get('color_motion_exceptions', ''),
+                'animate_color_stops': look['presentation'].get('animate_color_stops', False),
+                'color_stops': color_stops.validated(look['color_stops'], color_stops.CONTACT)}
 
     async def profile_banner(self, color):
         """Colours (#rrggbb) and pattern emoji of a profile colour, for this theme."""
@@ -5097,6 +5224,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if self.lock_record() is not None and not self.locked:
             self.disconnect_tv()
             self.locked = True
+            from .story_live import on_lock
+            on_lock(self)
             self.__dict__.pop('_list_media', None)
             self.invalidate_mini_apps()
             self.__dict__.pop('_notice_replies', None)
@@ -5219,6 +5348,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 self.loop.create_task(self.preload())
         self.siri_vocabulary.sync(self, force=True)
         self.sync_incoming_call_notification()
+        if was_hidden and not self.locked and getattr(self, 'home_icons', None):
+            self.emit('notification_route', {})
         return {'locked': self.locked, 'biometric': info['biometric'] and info['biometric_available']}
 
     def _refresh_hidden_dialogs(self):
@@ -5245,6 +5376,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.locked = False
         self.hidden_at = None
         self.emit('lock', False)
+        if getattr(self, 'home_icons', None):
+            self.emit('notification_route', {})
         if not self.in_background and self.stage == 'ready':
             self._refresh_hidden_dialogs()
         if self.feature('preload_startup'):
@@ -5575,7 +5708,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                   'layout': 'auto', 'side_width': 0, 'windows': [], 'watch_own': False,
                   'swipe_right': 'read', 'swipe_left': 'menu',
                   'adaptive_incoming': False, 'incoming_source': 'auto', 'keep_connected': False, 'background_sync': False, 'chat_sync': {}, 'effects': {},
-                  'brand_logo': {}, 'brand_photo': '', 'official_logo': '', 'presentation': {},
+                  'brand_logo': {}, 'brand_photo': '', 'official_logo': '', 'presentation': {}, 'color_stops': {},
                   'native_dialogs': False, 'native': {}}
     LAYOUTS = ('auto', 'single', 'double')
     ICONS = tuple(NATIVE_LOGOS)
@@ -5655,6 +5788,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         values['native'] = native_options(values['native'])
         from .presentation import validated as validated_presentation
         values['presentation'] = validated_presentation(values['presentation'])
+        color_stops.reconcile(values, self.prefs.values if self.prefs else {})
         # 4.1: 4.0.1's «Pestañas inferiores» is now Appearance's «Navegación»; a file of 4.0.1 keeps what it showed
         # until the next save, which stores the native options without it.
         navigation = legacy_navigation(stored)
@@ -5834,6 +5968,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 defaults[key] = values[key]
         return defaults
 
+    async def api_open_home_icons(self, account):
+        """Open the local home icon editor from the unlocked primary window."""
+        self.check_active_account(account)
+        icons = getattr(self, 'home_icons', None)
+        return await icons.open(account) if icons else False
+
     async def api_logo_catalogue(self):
         from tg_ascii.logos import LOGO_PALETTES, VARIANTS
         return {'variants': list(VARIANTS.items()), 'colors': list(LOGO_PALETTES)}
@@ -5920,9 +6060,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 current['effects'] = effects_json({**current['effects'], **values['effects']})
             if isinstance(values.get('native'), dict):
                 current['native'] = native_options({**current['native'], **values['native']})
+            motion = (current.get('presentation') or {}).get('animate_color_stops', False)
             if isinstance(values.get('presentation'), dict):
-                from .presentation import validated as validated_presentation
-                current['presentation'] = validated_presentation(values['presentation'])
+                from .presentation import INDEPENDENT_KEYS, validated as validated_presentation
+                previous = validated_presentation(current.get('presentation'))
+                independent = {k: previous[k] for k in INDEPENDENT_KEYS}
+                current['presentation'] = validated_presentation({**independent, **values['presentation']})
             if isinstance(values.get('presentation_changes'), dict):
                 # 5.1.1 (2): a few options changed from the screens themselves (the archive's row hidden from the
                 # chat list), over the presentation as it is now rather than a copy of it the app had.
@@ -5931,6 +6074,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                                                                   **values['presentation_changes']})
                 if type(values['presentation_changes'].get('list_avatar_size')) is int:
                     current['presentation']['avatar_size'] = 0
+            if current['presentation'].get('animate_color_stops', False) != motion:
+                current['presentation']['color_motion_exceptions'] = ''
             if 'background_sync' in values:
                 current['background_sync'] = bool(values['background_sync'])
             if 'side_width' in values:
@@ -5975,7 +6120,17 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 apply_changes(self.wallpaper_dir(account), current, values)
             if 'windows' in values and account != self.account:
                 raise ValueError('The active account changed.')
+            changes = {}
+            if 'color_stops' in values:
+                if account is not None and account != self.account or self.locked:
+                    raise ValueError('The active account changed.')
+                changes = color_stops.edit(current, values['color_stops'])
+            if changes:
+                self.prefs.save(changes)
+            color_stops.reconcile(current, self.prefs.values if self.prefs else {})
             self.save_appearance(current)
+            if changes:
+                self.emit('settings', self.settings_snapshot())
             if 'keep_connected' in values:
                 self.keep_connected()
         return current
@@ -6619,13 +6774,24 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             raise ValueError('Invalid discussion thread.')
         return f'{int(peer)}/{thread_root}'
 
+    def translation_scope(self):
+        presentation = self.stored_appearance().get('presentation')
+        scope = presentation.get('translation_scope') if isinstance(presentation, dict) else None
+        return scope if scope in ('sent', 'received') else 'all'
+
+    @staticmethod
+    def translation_in_scope(message, scope):
+        return scope == 'all' or bool(message.outgoing) == (scope == 'sent')
+
     def translation_state(self, peer, messages, thread_root=None):
         key = self.translation_key(peer, thread_root)
         store = self.translations()
         language = store.language(key)
         translated = {}
         if language:
-            cached = store.lookup(key, language, ((m.id, m.raw_text or m.text) for m in messages))
+            scope = self.translation_scope()
+            cached = store.lookup(key, language, ((m.id, m.raw_text or m.text) for m in messages
+                                                   if self.translation_in_scope(m, scope)))
             for ident, value in cached.items():
                 translated[str(ident)] = self.display_translation(value)
         return {'translate': language, 'translated': translated}
@@ -6673,7 +6839,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         store = self.translations()
         if store.language(key) != language:
             return {}
-        texts = {m.id: (m.raw_text or m.text or '') for m in messages if m.id in ids}
+        scope = self.translation_scope()
+        requested = set(ids)
+        texts = {m.id: (m.raw_text or m.text or '') for m in messages
+                 if m.id in requested and self.translation_in_scope(m, scope)}
+        if scope != 'all':
+            ids = [ident for ident in ids if ident in texts]
+            if not ids:
+                return {}
         found, missing = {}, []
         saved = store.lookup(key, language, texts.items())
         for ident in ids:
@@ -6684,14 +6857,20 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 missing.append(ident)
         if missing:
             result = await asyncio.wait_for(backend.translate_messages(peer, missing, language, premium=True), 120)
-            if self.account != account or self.backend is not backend or store.language(key) != language:
+            if (self.account != account or self.backend is not backend or store.language(key) != language
+                    or self.translation_scope() != scope):
                 return {}
             current = self.discussion_view(window_peer)[1].values() if thread_root is not None else self.histories.get(peer) or ()
             if thread_root is not None and self.discussion_view(window_peer)[0] != context:
                 return {}
-            current_texts = {m.id: (m.raw_text or m.text or '') for m in current if m.id in texts}
+            current_texts = {m.id: (m.raw_text or m.text or '') for m in current
+                             if m.id in texts and self.translation_in_scope(m, scope)}
+            found = {k: v for k, v in found.items() if current_texts.get(int(k)) == texts.get(int(k))}
             rows = []
             for ident, value in result.items():
+                if int(ident) not in missing or (int(ident) in texts and
+                        current_texts.get(int(ident)) != texts[int(ident)]):
+                    continue
                 content = translated_content(value)
                 found[str(ident)] = self.display_translation(content)
                 if int(ident) in texts and current_texts.get(int(ident)) == texts[int(ident)]:
@@ -6868,6 +7047,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         notify(token, schedule_decline)
 
     async def close_call_manager(self):
+        if getattr(self, '_story_live', None):
+            from .story_live import leave_broadcast
+            try:
+                await leave_broadcast(self)
+            except Exception:
+                pass  # The device must always release the camera and microphone.
         if getattr(self, 'call_pip', None):
             self.call_pip.close()
         async with self.call_manager_lock:
@@ -6969,12 +7154,15 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if not snapshot:
             return None
         manager = self.group_call_manager
+        live_peer = getattr(manager, 'live_peer', None)
+        if live_peer is not None:
+            snapshot = {**snapshot, 'peer':live_peer, 'live_story':True}
         chat = next((item for item in self.chats if item.id == snapshot.get('peer')), None)
         return {**snapshot, 'name': self.text(chat.name) if chat else '',
                 'conference': bool(manager and manager.conference),
                 'can_pip': bool(getattr(self, 'call_pip', None)),
                 'can_manage': bool(manager and manager.can_manage),
-                'can_share_screen': bool(manager and hasattr(manager, 'share_screen'))}
+                'can_share_screen': bool(live_peer is None and manager and hasattr(manager, 'share_screen'))}
 
     def channel_calls(self):
         from tg_ascii.channel_calls import ChannelCalls
@@ -7035,6 +7223,17 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return self.group_call_json(manager.snapshot)
         if not token or token != manager.snapshot.get('token'):
             raise ValueError(tr('This call is no longer active'))
+        if getattr(manager, 'live_peer', None) is not None:
+            allowed = {'leave', 'view', 'participant_volume'}
+            if not manager.view_only:
+                allowed.update(('end_all', 'mute', 'camera'))
+            if action not in allowed:
+                raise ValueError(tr('This call is no longer active'))
+        stream = getattr(self, '_story_live', None)
+        if (action in ('leave', 'end_all') and stream and stream.manager is manager
+                and stream.group_token == token and not stream.ended):
+            await self.api_story_live(self.account, 'stop', token=stream.token)
+            return self.group_call_json(manager.snapshot)
         if action == 'leave':
             await manager.hangup(token=token)
         elif action == 'end_all':
@@ -7115,11 +7314,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return {}
         return result
 
-    async def api_calls(self, offset=None, missed=False):
+    async def api_calls(self, offset=None, missed=False, account=None):
         from tg_ascii.call_outcomes import LABELS
         from tg_ascii.i18n import tr
 
-        result = await asyncio.wait_for(self.backend.call_history(offset, bool(missed)), 30)
+        self.check_active_account(account)
+        owner, backend = self.account, self.backend
+        result = await asyncio.wait_for(backend.call_history(offset, bool(missed)), 30)
+        self.check_backend_context(owner, backend)
         items = []
         for item in result['items']:
             outcome = item.get('outcome')
@@ -7127,6 +7329,88 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             items.append({**item, 'name': self.text(item['name']), 'date': _timestamp(item['date']),
                           'outcome_label': tr(label) if label else ''})
         return {**result, 'items': items}
+
+    async def api_call_link(self, account, action, token=None):
+        """Keep the call handle private and bind revocation to the creating account."""
+        from .call_links import create_link, revoke_link
+        from .native_ui import qr_matrix
+
+        backend = self.backend
+        if not account or not backend or not self.feature('calls'):
+            raise PermissionError('Calls are unavailable on this device.')
+        self.check_backend_context(account, backend)
+        links = self.__dict__.setdefault('_created_call_links', {})
+        if action == 'create' and token is None:
+            link, call = await create_link(backend.client)
+            self.check_backend_context(account, backend)
+            token = secrets.token_urlsafe(24)
+            links[token] = (account, call)
+            if len(links) > 64:
+                del links[next(iter(links))]
+            matrix = await asyncio.to_thread(qr_matrix, link)
+            self.check_backend_context(account, backend)
+            return {'link': link, 'token': token, 'matrix': matrix}
+        if action == 'join' and isinstance(token, str) and links.get(token, (None,))[0] == account:
+            call = links[token][1]
+            manager = await self.enable_group_call_manager()
+            self.check_backend_context(account, backend)
+            if manager is None or manager is not self.group_call_manager:
+                raise ValueError('Calls are unavailable on this device.')
+            if self.call_manager is not None and self.call_manager.snapshot.get('state') not in ('idle', 'ended'):
+                raise ValueError('Another call is already active')
+            result = await manager.start('me', conference=True, link_call=call)
+            self.check_backend_context(account, backend)
+            return self.group_call_json(result)
+        if action != 'revoke' or not isinstance(token, str) or links.get(token, (None,))[0] != account:
+            raise ValueError('This call is no longer active')
+        await revoke_link(backend.client, links[token][1])
+        links.pop(token, None)
+        self.check_backend_context(account, backend)
+        return True
+
+    async def api_call_history_delete(self, account, peer=None, ids=None, clear=False, everyone=False):
+        """One confirmed call group or a separate, explicit whole-history action."""
+        from telethon import functions, types, utils
+
+        backend = self.backend
+        if not account or not backend or not self.feature('call_history'):
+            raise PermissionError('Call history unavailable.')
+        self.check_backend_context(account, backend)
+        if type(clear) is not bool or type(everyone) is not bool:
+            raise ValueError('Invalid call history request.')
+        if clear:
+            if peer is not None or ids is not None:
+                raise ValueError('Select either a group or the entire call history.')
+            previous = None
+            while True:
+                result = await asyncio.wait_for(backend.client(
+                    functions.messages.DeletePhoneCallHistoryRequest(revoke=everyone)), 30)
+                self.check_backend_context(account, backend)
+                removed = tuple(result.messages)
+                if removed:
+                    self.on_change(account, 'delete', (None, removed))
+                if not result.offset:
+                    return True
+                if not removed or removed == previous:
+                    raise RuntimeError('Call history did not advance.')
+                previous = removed
+
+        if (type(peer) is not int or not peer or not isinstance(ids, list) or not 1 <= len(ids) <= 100
+                or any(type(i) is not int or i <= 0 for i in ids)):
+            raise ValueError('Invalid call history selection.')
+        ids = list(dict.fromkeys(ids))
+        # Non-channel message IDs are account-wide. Confirm both the peer and
+        # service action before letting a stale selection reach delete_messages.
+        messages = await asyncio.wait_for(backend.client.get_messages(peer, ids=ids), 30)
+        self.check_backend_context(account, backend)
+        actions = (types.MessageActionPhoneCall, types.MessageActionConferenceCall)
+        if ({m.id for m in messages if isinstance(getattr(m, 'action', None), actions)
+                and utils.get_peer_id(m.peer_id) == peer} != set(ids)):
+            raise ValueError('This message is no longer available in this chat.')
+        await asyncio.wait_for(backend.client.delete_messages(peer, ids, revoke=everyone), 30)
+        self.check_backend_context(account, backend)
+        self.on_change(account, 'delete', (peer, tuple(ids)))
+        return True
 
     # -- Telegram Premium (desktop: profile customization, privacy) ----------------------
     async def api_premium_settings(self):
@@ -7583,6 +7867,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                                if (key in MOBILE_FEATURES or key in MOBILE_FEATURES_OFF) and type(value) is bool})
                 changes['mobile_features'] = stored
             self.prefs.save(changes)
+            if any(key.endswith('_color') for key in changes):
+                stored = self.stored_appearance().get('color_stops')
+                if stored:
+                    look = self.appearance()
+                    if look['color_stops'] != stored:
+                        self.save_appearance(look)
             await self.apply_settings_changes(changes)
         return self.settings_snapshot()
 
@@ -7885,6 +8175,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         else:
             aliases.pop(key, None)
         self.prefs.save({'account_aliases': aliases})
+        self.emit('accounts', self.account_list())
         return self.account_list()
 
     # accounts
@@ -7964,10 +8255,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         finally:
             self._push_logging_out.discard(key)
             if key not in self.accounts.entries:
+                from .story_live import forget_external
+                forget_external(self, key)
                 from tg_ascii.recent_searches import RecentSearches
                 RecentSearches(self.root).forget_account(key)
                 self.__dict__.get('_frequent_peers', {}).pop(key, None)
                 self.siri_vocabulary.forget(key)
+                if getattr(self, 'home_icons', None):
+                    self.home_icons.forget(key)
                 self.forget_notification_chats(key)
                 if (self.root / 'mobile' / 'notification-receipts.sqlite3').is_file():
                     with self.android_receipts() as db:
@@ -8524,6 +8819,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 await asyncio.wait_for(self.accounts.logout(key), 30)
             except Exception:
                 pass
+        if getattr(self, 'home_icons', None):
+            self.home_icons.forget('')
         await self.shutdown()
         if safe_to_wipe(self.root):
             await asyncio.to_thread(wipe, self.root)
@@ -8962,6 +9259,24 @@ async def mark_contents_read(backend, peer, ident):
         else:
             await backend.client(functions.messages.ReadMessageContentsRequest([ident]))
     await asyncio.wait_for(send(), 30)
+
+
+async def shared_inbox(core, backend, peer, timeout):
+    """The first live page can ask for its unread anchor while the opening is still finding it."""
+    pending = core.__dict__.setdefault('_inbox_reads', {})
+    key = core.account, id(backend), peer
+    task = pending.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(asyncio.wait_for(read_inbox_of(backend, peer), timeout))
+        pending[key] = task
+
+        def done(finished):
+            if pending.get(key) is finished:
+                pending.pop(key)
+            if not finished.cancelled():
+                finished.exception()
+        task.add_done_callback(done)
+    return await asyncio.shield(task)
 
 
 async def read_inbox_of(backend, peer):

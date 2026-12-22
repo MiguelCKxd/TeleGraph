@@ -371,22 +371,99 @@ class FolderEditor:
         self.check_backend_context(owner, backend)
         return [self._folder_peer(utils.get_peer_id(peer)) for peer in result or ()]
 
+    async def api_folder_bulk(self, folder, action, account):
+        """Apply one confirmed action to the visible membership, never to a different account or a new chat."""
+        from tg_ascii.telegram_features import compile_folder, in_chat_list
+        if not account or type(folder) is not int or folder <= 0 or action not in ('read', 'mute', 'unmute'):
+            raise ValueError('Invalid folder action.')
+        owner, backend = self._folder_backend(account)
+        before = next((f for f in self.folder_records if f.id == folder), None)
+        if before is None:
+            raise ValueError('Folder no longer exists. Refresh and try again.')
+        def members(record):
+            compiled = compile_folder(record)
+            return {chat.id: chat for chat in self.chats if in_chat_list(chat, record, compiled)}
+        visible = members(before)
+        record = await self._folder_record(owner, backend, folder)
+        current = members(record)
+        if current.keys() != visible.keys() or (action != 'read' and len(current) > 200):
+            raise ValueError('Folder changed. Refresh and try again.')
+        done = failed = 0
+        for peer, chat in current.items():
+            self.check_backend_context(owner, backend)
+            try:
+                if action == 'read':
+                    marked = bool(chat.unread_mark)
+                    if not (marked or chat.unread):
+                        continue
+                    if chat.unread:
+                        # Keep a bounded read receipt when the user has already seen a preview.
+                        last = (self.previews.get(peer) or {}).get('id')
+                        if type(last) is not int or last <= 0:
+                            latest = await asyncio.wait_for(backend.client.get_messages(peer, limit=1), TIMEOUT)
+                            self.check_backend_context(owner, backend)
+                            last = latest[0].id if latest else None
+                        if type(last) is not int or last <= 0:
+                            failed += 1
+                            continue
+                        await asyncio.wait_for(backend.mark_read(peer, last), TIMEOUT)
+                        self.check_backend_context(owner, backend)
+                        current_id = (self.previews.get(peer) or {}).get('id')
+                        if current_id is None or (type(current_id) is int and current_id <= last):
+                            chat.unread = 0
+                    if marked:
+                        await asyncio.wait_for(backend.set_chat_unread(peer, False), TIMEOUT)
+                        self.check_backend_context(owner, backend)
+                        chat.unread_mark = False
+                else:
+                    mute = action == 'mute'
+                    if bool(chat.muted) == mute:
+                        continue
+                    result = await asyncio.wait_for(backend.mute_chat(peer, mute), TIMEOUT)
+                    self.check_backend_context(owner, backend)
+                    if result is False:
+                        failed += 1
+                        continue
+                    chat.muted = mute
+                done += 1
+            except Exception as exc:
+                self.check_backend_context(owner, backend)
+                failed += 1
+                if isinstance(exc, (OSError, asyncio.TimeoutError)) or hasattr(exc, 'seconds'):
+                    break
+        self.check_backend_context(owner, backend)
+        if done or failed:
+            self.emit('chats', self.visible_chat_rows())
+            self.schedule_save()
+        folders = await self.api_folders(False, owner)
+        self.emit('folders', folders)
+        return {'done': done, 'failed': failed, 'folders': folders}
+
     async def api_reorder_folders(self, order, account=None):
-        """Put the folders in ``order`` (their ids) in Telegram; «All chats» keeps its place."""
+        """Zero explicitly positions All chats. Older clients omit it to preserve the server position."""
         owner, backend = self._folder_backend(account)
         await asyncio.wait_for(backend.folders(), TIMEOUT)
         self.check_backend_context(owner, backend)
         current = list(getattr(backend, 'folder_order', []) or [])
-        wanted = [int(ident) for ident in order]
-        if sorted(wanted) != sorted(ident for ident in current if ident != ALL_CHATS):
+        if ALL_CHATS not in current:
+            current.insert(0, ALL_CHATS)
+        if not isinstance(order, (list, tuple)) or any(type(ident) is not int for ident in order):
             raise ValueError('Folder changed. Refresh and try again.')
-        moved = iter(wanted)
-        full = [ident if ident == ALL_CHATS else next(moved) for ident in current]
+        full = list(order)
         if ALL_CHATS not in full:
-            full.insert(0, ALL_CHATS)
-        await asyncio.wait_for(backend.reorder_folders(full), TIMEOUT)
-        self.check_backend_context(owner, backend)
-        return await self.api_folders(True, owner)
+            full.insert(current.index(ALL_CHATS), ALL_CHATS)
+        if sorted(full) != sorted(current):
+            raise ValueError('Folder changed. Refresh and try again.')
+        if full.index(ALL_CHATS) != current.index(ALL_CHATS) and full.index(ALL_CHATS) != 0:
+            if not await asyncio.wait_for(backend.premium_enabled(), TIMEOUT):
+                raise ValueError('Telegram Premium')
+            self.check_backend_context(owner, backend)
+        if full != current:
+            await asyncio.wait_for(backend.reorder_folders(full), TIMEOUT)
+            self.check_backend_context(owner, backend)
+        result = await self.api_folders(True, owner)
+        self.emit('folders', result)
+        return result
 
     async def api_suggested_folders(self, account=None):
         """Telegram's recommended folders, each ready for ``save_folder`` (name, icon, chat types, chats)."""

@@ -81,11 +81,13 @@ internal class TGFolderUnjoinedModel {
 /** Loads the model whenever the folder tab (or the account) changes. */
 @Composable
 internal fun rememberFolderUnjoined(store: TGStore, chats: TGChatsState, archive: Boolean): TGFolderUnjoinedModel {
-    val model = remember { TGFolderUnjoinedModel() }
     val account = store.state.collectAsState().value.account
+    // A neighbouring shared folder may still be loading. Never offer to join a peer
+    // from the previous page or let an old request update the next account.
+    val model = remember(account, chats.folder) { TGFolderUnjoinedModel() }
     val shared = chats.folders.firstOrNull { it.id == chats.folder }?.shared == true
-    LaunchedEffect(archive, chats.folder, shared, account) {
-        if (!archive) model.load(store, chats)
+    LaunchedEffect(archive, chats.folder, shared, account, chats.unreadOnly) {
+        if (!archive && !chats.unreadOnly) model.load(store, chats)
     }
     return model
 }
@@ -116,7 +118,7 @@ internal fun LazyListScope.tgFolderUnjoined(
         ) {
             if (modern) TGModernChatAvatar(store, peer.chat, 46.dp) else TGChatAvatar(store, peer.chat, 38.dp)
             Column(Modifier.weight(1f)) {
-                Text(peer.name, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.text),
+                Text(peer.name, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.text, brush = theme.textBrush),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(store.t(if (peer.kind == "channel") "Channel" else "Group"),
                     style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.muted), maxLines = 1)

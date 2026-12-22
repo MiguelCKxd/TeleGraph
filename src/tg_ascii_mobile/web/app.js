@@ -21,10 +21,14 @@ const MAC = Q.get('mac') === '1';
 const TOUCH = (PLATFORM === 'Android' || PLATFORM === 'iOS') && !MAC;
 // iPad, Mac and wide windows: chat list beside the conversation.
 // View setting (Settings › Appearance › View): automatic, single or double.
+const LISTS = ['news', 'stories', 'chats', 'archived', 'contacts', 'settings', 'calls'];
 const WIDE = () => {
   if (WINDOW_CHAT !== null) return false;  // a system window shows only its chat
   const layout = (typeof state !== 'undefined' && state.appearance && state.appearance.layout) || 'auto';
   if (layout === 'single') return false;
+  const sections = state.appearance?.presentation?.split_sections;
+  const section = state.view === 'devices' ? 'settings' : LISTS.includes(state.view) ? state.view : state.list;
+  if (sections && section && !['chats','archived'].includes(section) && !sections.split(',').includes(section)) return false;
   return innerWidth >= (layout === 'double' ? 560 : 760);
 };
 // The list covers the whole width (dragged over the chat): chats open full screen.
@@ -36,13 +40,14 @@ for (const [name, value] of [['--top', Q.get('top')], ['--bottom', Q.get('bottom
 const QUICK = ['👍', '❤', '😂', '😮', '😢', '🔥', '👏', '🎉'];
 
 const KEYS = [
-  /* Telegram tools */ 'Telegram tools', 'Mentions', 'Mark all mentions as read', 'Media calendar', 'Send as', 'Story albums', 'Public posts', 'Telegram Business', 'Quick replies', 'Requests and recent actions', 'Statistics', 'Next mention', 'Next month', 'Previous month', 'Mention',
+  'Action menus', 'Tap to show or hide an action. Drag to reorder.', 'Selected chats', 'Selected messages', 'Chat header', 'Chat list header', 'Selected contacts', 'Featured actions', 'Highlight action', 'Remove highlight', 'Bubble tails',
+  /* Telegram tools */ 'Telegram tools', 'Mentions', 'Mark all mentions as read', 'Media calendar', 'Send as', 'Send anonymously', 'Story albums', 'Public posts', 'Telegram Business', 'Quick replies', 'Requests and recent actions', 'Statistics', 'Next mention', 'Next month', 'Previous month', 'Mention',
   /* Shared composer and presentation controls */ 'Invite links', 'Moderation', 'Restrict saving content', 'Caption below', 'Caption above', 'Search with bot', 'View as messages', 'Content protection', 'Caption above media',
   /* cloud keys */ 'Unsupported draft. Changes stay on this device.', 'Address (up to 96 characters)', 'Your system may use its own sound for some notifications.', 'Next poll', 'Unread poll votes', 'Mark all poll votes as read', 'Search filters', 'Chat type', 'Video messages', 'Archived only', 'From date', 'To date', 'Type at least two characters or choose a media type.', 'Birthdays', 'Tomorrow', 'Telegram sounds', 'Add sound', 'Save for notifications', 'Play sound', 'Stop playback', 'Remove this sound from your account?', 'Sound limit reached.', 'Choose a shorter or smaller audio file.', 'Maximum duration', 'Maximum size', 'Business hours', 'Business location', 'Open 24 hours', 'Add interval', 'Next day', 'Opening time', 'Closing time', 'Include coordinates', 'Latitude', 'Longitude', 'Remove business hours', 'Remove business location', 'Telegram Business is unavailable for this account.', 'Enter valid coordinates.', 'Check the opening and closing times.', 'Next poll vote', 'GIF', 'Archived chats', 'Archived chats only', 'Clear', 'Check the date range.', 'Enter two characters or select a media type.', 'Today', 'Yesterday', 'Remove location', 'Use both coordinates or leave both blank.', 'Check the address and coordinates.', 'You need Telegram Business to edit this information.', 'Remove interval', 'Notification sounds', 'Upload sound', 'Remove sound', 'Remove this notification sound from your Telegram account?', 'Sound saved.', 'This audio file is too large.', 'Could not play this sound.', 'Manage sounds', 'Use this sound', 'No notification sounds yet.', 'System notification settings', 'Sound settings', 'Select a sound', 'Choose a time zone', 'Notification sound limits',
 
   'Saved', 'Saved Tags', 'Tags', 'Search by tags', 'Tags require Telegram Premium.', 'Edit tag',
   'Choose one or more tags to filter.', 'Could not save changes.', 'Remove the old reactions from this message before adding tags.',
-  'Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors', 'Bottom bar style', 'Custom', 'Search bubble', 'Show tab labels', 'Tab color', 'Tab order', 'Third-party verification', 'Colored silhouettes', 'Move up', 'Move down', 'Música del perfil',
+  'Top gradient', 'Gray background for pinned chats', 'Telegram blur', 'Show peer colors', 'Use channel colors in News', 'Bottom bar style', 'Custom', 'Search bubble', 'Show tab labels', 'Tab color', 'Tab order', 'Third-party verification', 'Colored silhouettes', 'Move up', 'Move down', 'Música del perfil',
   'Business introduction', 'Full screen', 'Exit full screen', 'Mini app', 'Add to profile', 'No messages yet', 'Send a message or tap the sticker', 'Music', 'monthly users', 'Open in Telegram', 'Showing saved news', 'Shuffle', 'Repeat', 'Packs', 'View {count} packs',
   // 3.5.1 histories: retention choices and «Delete by period» presets.
   '1 day', '7 days', '30 days', '90 days', '1 year', 'Unlimited', 'Last hour', 'Last 24 hours', 'Last 7 days',
@@ -85,7 +90,54 @@ const KEYS = [
   'Incorrect app password.', 'Unlock your messages', 'Remember this password. It is separate from your Telegram password and cannot be recovered.',
   'Confirm', 'Close chat', 'Open chat in new window', 'Windows', 'Choose account',
   'Choose account at startup when several are saved', 'Lock after', 'Immediately', '1 minute', '5 minutes', '1 hour',
-  'Single view', 'Double view', 'Automatic', 'Reset panel sizes', 'Dock to the side', 'Float', 'Minimize', 'View',
+  'Double view by section', 'All sections', 'Choose sections', 'Chats always uses double view when it is on.',
+  'Incoming call', 'Outgoing call', 'Expanded story alignment', 'Left', 'Centered', 'Right', 'Text and element alignment', 'Chat names', 'Chat previews', 'Message text', 'Message field', 'Conversation title', 'News text', 'Menu items', 'Panel titles',
+  'Swipe on the chat list', 'Chat actions', 'Switch folders', 'Mixed',
+  'Edit folder', 'Add chats', 'Read all', 'Mute all', 'Unmute all', 'Show unread', 'Reorder tabs', 'Share folder', 'Done', 'Delete', 'Edit folders', 'Mute all chats in this folder?', 'Unmute all chats in this folder?', 'Mark all chats in this folder as read?', 'Some chats could not be updated.', 'Folder changed. Refresh and try again.',
+  'Chats tab counter', 'Counter background', 'Counter number',
+  'Counter shape', 'Number only', 'Pill',
+  'Rounded square', 'Custom bar only',
+  'Animate gradient',
+  'Animate custom gradients',
+  'Reset the stream key? This disconnects external encoders.', 'Start streaming now?', 'Delete this comment?',
+  'Microphone is unavailable.', 'Stream unavailable.', 'No camera on this device.',
+  'Show stream key', 'Hide stream key', 'Discard collage?',
+  'Photo', 'Video', 'Live',
+  'Collage', 'Dual camera', 'Flash',
+  'Switch camera', 'Camera is unavailable.', 'Allow camera access in Settings.',
+  'Microphone', 'Allow microphone access in Settings.', 'Retake',
+  'Post as', 'Post to my profile', 'Allow screenshots',
+  'Exclude people', 'Allow comments', 'Stars per comment',
+  'Start live stream', 'Stream with another app', 'Live settings',
+  'Stream key', 'Reset stream key', 'End live stream',
+  'End this live stream?', 'Start live story as', 'Story duration',
+  'Available stories', 'Weekly limit', 'Monthly limit',
+  'Story limits', 'Photo library', 'Personal account',
+  'Video cover', 'Mute video', 'Add link',
+  'Add reaction', 'Add music', 'Add location',
+  'Story unavailable.', 'Story limit reached.', 'Check your story settings.',
+  'Delete comment', 'Save draft', 'Discard draft',
+  'My story', 'Grid', 'Use this video',
+  'Choose a photo or a video up to 60 seconds long.', 'Allow access', 'Start recording',
+  'Stop recording', 'Add weather', 'Temperature',
+  'Stream URL', 'Reset the stream key?', 'Anyone with the stream key can broadcast. Keep it private.',
+  'Save on this device', 'Resume draft', 'The previous draft will be replaced.',
+  'Active stories', 'Allow replies', 'Change layout',
+  'Move elements by dragging them on the preview.', 'Video duration', 'Split into {count} stories and publish?',
+  'Parts already published', 'Part', 'A live story is already active.',
+  'Story posting requires Telegram Premium.', 'Try again later.', 'Live stream unavailable.',
+  'A story can last up to 60 seconds.', 'Your weekly story limit has been reached.', 'Your monthly story limit has been reached.',
+  'Live stream', 'Selected people', 'Stream ended.',
+  'Active story limit', 'Trim video', 'Start time',
+  'End time', 'Split into %d stories', 'Published parts',
+  'There are not enough available stories for this video.', 'Review the published parts before trying again.', 'Temperature (°C)',
+  'Move on the preview', 'Preview story', 'Story elements',
+  'Story link', 'Discard this story?', 'Only photos and videos can be used in a story.',
+  'Who can see your story?', 'Caption formatting', 'Video processing failed.',
+  'Preparing video',
+  'Recent calls', 'All calls', 'Missed calls', 'Call details', 'Clear call history', 'Delete these call entries and their service messages?', 'Delete the entire call history and its service messages?',
+  'Create call link', 'Call link', 'Anyone with this link can join the call.', 'Open call', 'Join with camera on', 'Revoke the link and end the call for everyone?', 'Revoke call link', 'Get QR code', 'Missed call color', 'Incoming', 'Outgoing',
+  'Calls are unavailable on this device.', 'Single view', 'Double view', 'Automatic', 'Reset panel sizes', 'Swap panels', 'Dock to the side', 'Float', 'Minimize', 'View',
   'Funciones complejas', 'Watch with its own connection',
   'The watch connects to Telegram by itself, with its own session approved by this app, and keeps working with the phone off. Off: the watch shows what this app receives.',
   'Android keeps TG-ASCII connected with a permanent notification, so new messages arrive with the app closed. Uses more battery.',
@@ -97,7 +149,7 @@ const KEYS = [
   'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
   'Group', 'Channel', 'User', 'Biografia', 'Description', 'Linked discussion / channel',
   'Accept calls', 'Accept secret chats',
-  'Unirse / salir', 'Diseño del perfil',
+  'Accessibility', 'System default', 'Unirse / salir', 'Diseño del perfil',
   // deletionItems: its labels and questions reach t() through a variable.
   'Delete for me', 'Delete for everyone', 'Delete this message for everyone?', 'Delete this message for you?',
   // FORMAT_BUTTONS: the titles of the format bar reach t() through a variable.
@@ -162,6 +214,14 @@ const state = {
 const NO_RETRY = new Set(['mini_app_open', 'mini_app_session', 'business_intro', 'profile_music_save', 'story_react', 'story_reply', 'story_share', 'story_hide', 'story_pin', 'story_delete', 'story_report', 'reply_to_notice', 'delete', 'delete_many', 'news_page', 'news_ad_event', 'native_dialog', 'download_open', 'download_cancel', 'download_retry', 'react', 'window_send', 'send_article', 'send_checklist', 'save_to_saved', 'share_contacts', 'bot_button', 'forum_create', 'forum_manage', 'contact_photo', 'suggest_birthday', 'forum_send', 'forum_forward', 'move_pin', 'scheduled_action', 'account.add', 'login.qr', 'restart', 'reset_settings', 'report_message', 'apply_chat_wallpaper', 'publish_story', 'voice_start', 'voice_stop', 'notify_reset', 'group_call_action', 'group_call_manage', 'send', 'send_files', 'send_voice', 'send_sticker', 'send_poll', 'poll_answer', 'poll_close', 'send_contact', 'forward', 'forward_many', 'create_group', 'create_community', 'member_admin', 'member_restrict', 'members_add', 'set_discussion', 'group_change', 'call_action', 'secret_start', 'secret_ttl', 'secret_rekey', 'secret_screenshot', 'secret_discard']);
 NO_RETRY.add('scheduled_edit');
 NO_RETRY.add('story_read');
+NO_RETRY.add('read');
+NO_RETRY.add('call_history_delete');
+NO_RETRY.add('call_link');
+NO_RETRY.add('story_live');
+NO_RETRY.add('publish_story');
+NO_RETRY.add('folder_bulk');
+NO_RETRY.add('typing');
+for (const name of ['open', 'forum_open', 'close', 'group_call_action', 'call_action']) NO_RETRY.add(name);
 for (const method of ['telegram_panel', 'mentions', 'tone_change', 'poll_votes', 'business_hours', 'business_location']) NO_RETRY.add(method);
 for (const method of ['save_folder', 'delete_folder', 'reorder_folders', 'set_folder_tags', 'save_folder_link',
   'delete_folder_link', 'join_folder_link', 'answer_folder_updates']) NO_RETRY.add(method);
@@ -176,13 +236,15 @@ for (const method of ['set_auto_download', 'reset_auto_download', 'set_auto_save
   'set_style', 'set_my_photo', 'delete_my_photo', 'set_emoji_photo', 'save_chat_theme', 'apply_chat_theme']) NO_RETRY.add(method);
 async function api(method, params = {}, signal) {
   const revision = state.accountRevision;
+  const owner = WINDOW_ACCOUNT ?? (method === 'read' ? state.account : null);
+  if (method === 'read' && !owner) throw new Error(t('Error'));
   let response;
   for (let attempt = 0; ; attempt++) {
     try {
       if (signal?.aborted || (attempt && state.accountRevision !== revision)) throw new Error(t('Reconnecting…'));
       response = await fetch('/api/' + method.replace(/\./g, '_'), {
         method: 'POST', headers: {'X-TG-Token': TOKEN, 'Content-Type': 'application/json',
-          ...(WINDOW_ACCOUNT === null ? {} : {'X-TG-Window-Account': WINDOW_ACCOUNT})},
+          ...(owner === null ? {} : {'X-TG-Window-Account': owner})},
         body: JSON.stringify(params), signal,
       });
       break;
@@ -418,8 +480,66 @@ function backdropVeil() {
 function backdrop(name) {
   return name ? backdropVeil() + 'url("' + backgroundUrl(name) + '")' : '';
 }
+function validRamp(colors) {
+  return Array.isArray(colors) && colors.length >= 2 && colors.length <= 4 &&
+    colors.every(c => /^#[0-9a-f]{6}$/i.test(c));
+}
+function rampMoves(key, ui = state.appearance?.presentation) {
+  return !!key && !!ui?.animate_color_stops !== (ui?.color_motion_exceptions || '').split(',').includes(key);
+}
+function rampMotionEdit(ui, changes) {
+  const keys = new Set((ui?.color_motion_exceptions || '').split(',').filter(Boolean));
+  for (const [key, active] of Object.entries(changes)) {
+    if (active === !!ui?.animate_color_stops) keys.delete(key); else keys.add(key);
+  }
+  return [...keys].sort().join(',');
+}
+function rampPaint(colors, key, moving = rampMoves(key)) {
+  if (!validRamp(colors)) return '';
+  const angle = moving ? 'var(--tg-ramp-angle,135deg)' : '135deg';
+  return 'linear-gradient(' + angle + ', ' + colors.join(', ') + ')';
+}
+function syncRampMotion() {
+  const look = state.appearance || {};
+  const animated = Object.keys(look.color_stops || {}).some(key => rampMoves(key)) ||
+    ['accent','bubble_in','bubble_out'].some(key => state.settings?.[key+'_end_color'] && rampMoves('s:'+key+'_color'));
+  document.documentElement.toggleAttribute('data-ramp-motion', !!(animated && !state.locked && !document.hidden &&
+    !state.settings?.reduce_animations && window.CSS?.registerProperty));
+}
+document.addEventListener('visibilitychange', syncRampMotion);
+function applyRamps(look) {
+  syncRampMotion();
+  const html = document.documentElement;
+  for (const [prefix,fields] of [['p', ['title','secondary','panel','separator','badge','control','tab','missed_call',
+      'incoming_text','outgoing_text','incoming_metadata','outgoing_metadata']],
+      ['s',['text','background']],['e',['button_border','menu_border']]]) {
+    for (const field of fields) {
+      const key = prefix + ':' + field + '_color';
+      const paint = rampPaint(look.color_stops?.[key], key);
+      const name = 'ramp-' + field.replaceAll('_','-');
+      html.toggleAttribute('data-' + name, !!paint);
+      html.style.setProperty('--' + name, paint);
+    }
+  }
+}
+
 function applySettings() {
   updateConnectionIndicator();
+  const scope = translationScope();
+  if (state.renderedTranslationScope !== scope) {
+    state.renderedTranslationScope = scope;
+    for (const chat of [state.open, ...(state.windows || [])]) {
+      if (!chat?.translate) continue;
+      clearTimeout(chat.translateTimer);
+      chat.translating = new Set();
+      // Leave manual translations and the user's per-message original choices intact.
+      queueMicrotask(() => {
+        if (!translationViewActive(chat) || !chat.translate) return;
+        if (state.open === chat) drawMessages(false); else drawWindowMessages(chat, false);
+        translatePending(chat);
+      });
+    }
+  }
   const settings = state.settings || {};
   const theme = settings.theme === 'system'
     ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : (settings.theme || 'dark');
@@ -445,7 +565,7 @@ function applySettings() {
     const valid = paint && [paint.start, paint.end, paint.ink].every(value => /^#[0-9a-f]{6}$/i.test(value));
     document.documentElement.toggleAttribute('data-' + name.replace('_', '-') + '-gradient', !!valid);
     if (!valid) return false;
-    style.setProperty(prefix, 'linear-gradient(135deg, ' + paint.start + ', ' + paint.end + ')');
+    style.setProperty(prefix, rampPaint(validRamp(paint.colors) ? paint.colors : [paint.start, paint.end], 's:' + name + '_color'));
     style.setProperty(prefix + '-ink', paint.ink);
     return true;
   }
@@ -470,6 +590,7 @@ function applySettings() {
     style.setProperty(prefix, color);
     style.setProperty(prefix + '-ink', luminance > .179 ? '#000' : '#fff');
   }
+  document.documentElement.toggleAttribute('data-round-tails', Number(settings.bubble_radius) >= 14);
   // 0 keeps each element's usual shape.
   for (const [key, name] of [['bubble_radius', '--bubble-radius'], ['button_radius', '--button-radius'], ['menu_radius', '--menu-radius']]) {
     if (Number(settings[key]) > 0) style.setProperty(name, Number(settings[key]) + 'px'); else style.removeProperty(name);
@@ -497,7 +618,9 @@ function applySettings() {
   effect('--fx-button-shadow', fx.button_shadow ? '0 0 ' + fx.button_shadow + 'px ' + (fx.button_shadow_color || 'var(--line)') : '');
   effect('--fx-menu-border', fx.menu_border ? fx.menu_border + 'px solid ' + (fx.menu_border_color || 'var(--line)') : '');
   effect('--fx-menu-shadow', fx.menu_shadow ? '0 0 ' + fx.menu_shadow + 'px ' + (fx.menu_shadow_color || 'var(--line)') : '');
-  document.getElementById('app').style.backgroundImage = backdrop(look.background);
+  applyRamps(look);
+  document.getElementById('app').style.backgroundImage = backdrop(look.background) ||
+    rampPaint(look.color_stops?.['s:background_color'], 's:background_color');
   const scroll = document.getElementById('scroll');
   if (scroll && state.open) paintChatWallpaper(scroll, state.open.peer);
   for (const win of state.windows) {
@@ -511,6 +634,7 @@ function applySettings() {
   document.documentElement.lang = state.language || 'en';
   document.dispatchEvent(new Event('appearancechange'));
   window.tgPresentation?.apply();
+  window.tgNews?.refreshColors();
   window.tgNativeGlass?.refresh();
   window.tgNativeDialogs?.sync();
 }
@@ -552,14 +676,15 @@ document.addEventListener('visibilitychange', () => {
 let notificationRoute = null;
 let checkingNotificationRoute = false;
 async function openAndroidNotification() {
-  if (PLATFORM !== 'Android' || WINDOW_CHAT !== null || !state.started || document.hidden ||
-      state.locked || checkingNotificationRoute || !['choose_account', 'ready'].includes(state.stage)) return;
+  if (!['Android', 'iOS'].includes(PLATFORM) || WINDOW_CHAT !== null || !state.started || document.hidden ||
+      state.locked || !state.accounts?.length || checkingNotificationRoute || !['choose_account', 'ready'].includes(state.stage)) return;
   checkingNotificationRoute = true;
   try {
     const route = await api('take_notification_chat');
     if (route) notificationRoute = route;
     if (!notificationRoute || state.locked) return;
-    const {account, peer} = notificationRoute;
+    const {account, peer, home_icon: homeIcon} = notificationRoute;
+    if (homeIcon) notificationRoute = null;
     if (!state.accounts.some(item => item.key === account)) { notificationRoute = null; return; }
     if (state.stage === 'choose_account') {
       await api('choose_account', {key: account, ask: state.settings.ask_account_startup !== false});
@@ -570,7 +695,7 @@ async function openAndroidNotification() {
       await api('account.select', {key: account});
       await resync();
     }
-    if (!state.locked && state.stage === 'ready' && state.account === account) {
+    if (!homeIcon && !state.locked && state.stage === 'ready' && state.account === account) {
       notificationRoute = null;
       await openChat(peer);
     }
@@ -665,6 +790,7 @@ const EVENTS = {
   group_call(snapshot) { receiveGroupCall(snapshot); },
   chats(list) {
     state.chats = list;
+    window.tgPresentation?.updateTabCounter();
     for (const win of state.windows) {
       const forum = list.find(chat => chat.id === win.peer && chat.forum);
       if (forum) showFloatingForum(win, forum);
@@ -718,6 +844,7 @@ const EVENTS = {
   forum_topics({peer, topic_id}) { return refreshOpenForum(peer, topic_id); },
   peer_palettes({styles}) {
     state.peerPalettes = new Map((styles || []).map(style => [style.color, style]));
+    window.tgNews?.refreshColors();
     queueChatList();
   },
   emoji_status({peer, status, until}) {
@@ -759,11 +886,16 @@ const EVENTS = {
       appendMessage(message);
     }
   },
-  header({ peer, status, can_join }) {
+  header({ peer, status, can_join, can_send }) {
+    if (state.openingChat?.peer === peer && state.openingChat.account === state.account) {
+      state.openingChat.header = {can_send, can_join};
+    }
     if (state.open && state.open.peer === peer) {
       state.open.status = status; drawHeaderStatus();
       // 5.0.1: a group or channel the account is not in offers «Join» in place of the composer.
       if (typeof can_join === 'boolean' && !state.open.thread) { state.open.canJoin = can_join; drawJoinBar(); }
+      if (typeof can_send === 'boolean') state.open.canSend = can_send;
+      syncAuthor(state.open.chat);
     }
   },
   typing({ peer, status }) {
@@ -883,7 +1015,8 @@ const EVENTS = {
     if (value) downloads.reset();
     drawNativeCall();
     drawGroupCall();
-    if (value) { flushOpenDrafts(); state.bioTried = false; render(); } else resync();
+    if (value) { flushOpenDrafts(); state.bioTried = false; render(); }
+    else resync().then(openAndroidNotification).catch(() => {});
   },
   notice_revoked(tokens) {
     const current = document.getElementById('message-notice');
@@ -958,7 +1091,7 @@ function adopt(snapshot) {
     state.accountRevision++;
     state.contacts = state.contactSelection = state.forwarding = null;
     state.visibleContacts = [];
-    state.folders = []; state.folder = null; state.foldersLoaded = false; state.foldersAt = 0;
+    state.folders = []; state.folder = null; state.unreadOnly = false; state.foldersLoaded = false; state.foldersAt = 0;
     state.settingsQuery = ''; state.listTyping = {}; state.list = 'chats'; state.me = null;
     state.premiumInfo = null; state.shared = null; state.visibleChats = [];
     state.peerPalettes = null; tagCache = null;
@@ -1046,6 +1179,92 @@ async function syncState() {
 }
 
 // -- navigation (history: Android back gesture / button) -----------------------
+// Only the destination survives a trip through a single-pane tab. In particular,
+// a hidden pane never owns a reader, reaction watcher, editor or typing timer.
+let parkedChat = null, closingPane = null;
+const sectionView = () => LISTS.includes(state.view) || state.view === 'devices';
+const showsChat = () => state.view === 'chat' || (sectionView() && WIDE() && !listCoversAll());
+function startPaneRequest() {
+  parkedChat = null;
+  return state.openRequest = (state.openRequest || 0) + 1;
+}
+function closeMainPane(account) {
+  const close = api('close', {account}).catch(error => {
+    if (account === state.account && !state.locked) toast(error.message, 'error');
+  }).finally(() => { if (closingPane === close) closingPane = null; });
+  closingPane = close;
+}
+function syncSplitChat() {
+  if (WINDOW_CHAT !== null) return;
+  const account = state.account, revision = state.accountRevision;
+  if (!account || state.locked || state.stage !== 'ready' || parkedChat &&
+      (parkedChat.account !== account || parkedChat.revision !== revision)) {
+    parkedChat = null;
+    return;
+  }
+  if (!sectionView()) return;
+  if (!showsChat()) {
+    const open = state.open;
+    if (!open && !parkedChat?.restoring && !(state.pendingPane && state.pendingPane !== state.view)) return;
+    if (open) {
+      rememberChatPlace();
+      saveDraft();
+      parkedChat = {account, revision, peer:open.peer, preview:!!open.preview, topic:open.topic?.id,
+        forum:!!open.forumList, source:open.thread?.source, post:open.thread?.post};
+    }
+    if (parkedChat) parkedChat.restoring = false;
+    state.openRequest = (state.openRequest || 0) + 1;
+    state.open = state.reply = state.editing = state.selection = state.openingChat = state.pendingPane = null;
+    state.attachments = [];
+    closeMainPane(account);
+    return;
+  }
+  if (!parkedChat || state.open || parkedChat.restoring) return;
+  const target = parkedChat;
+  target.restoring = true;
+  const request = state.openRequest;
+  Promise.resolve(closingPane).then(async () => {
+    if (request !== state.openRequest || target !== parkedChat || !showsChat() || !sectionView() ||
+        state.open || state.account !== account || state.accountRevision !== revision || state.locked) return;
+    const chat = id => state.chats.find(item => item.id === id) || {id, name:String(id)};
+    let task;
+    if (target.topic) task = openForumTopic(chat(target.peer), {id:target.topic}, false, true);
+    else if (target.forum) task = openForumList(chat(target.peer), false, '', true);
+    else if (target.post) task = loadComments(target.source, target.post, chat(target.source), false);
+    else task = openChat(target.peer, false, null, target.preview);
+    // Keep the destination cancellable during the request, including rapid tab changes.
+    parkedChat = target;
+    try { await task; }
+    finally { if (parkedChat === target && request + 1 === state.openRequest) parkedChat = null; }
+  });
+}
+
+function splitSectionSettings(look) {
+  const selected = look.presentation?.split_sections || '';
+  const choices = [['chats','Chats'],['contacts','Contactos'],['news','Noticias'],['calls','Calls'],
+    ['settings','Ajustes'],['stories','Stories']];
+  const included = new Set(selected ? selected.split(',') : choices.map(([key]) => key));
+  const save = values => saveLook({presentation_changes:{split_sections:values.join(',')}});
+  const label = t('Double view by section');
+  return h('div', {class:'split-sections'},
+    h('label', {class:'setting'}, h('span',{},label),
+      h('select', {'aria-label':label, onchange:e=>save(e.target.value === 'all' ? [] : [...included])},
+        h('option',{value:'all',selected:!selected},t('All sections')),
+        h('option',{value:'choose',selected:!!selected},t('Choose sections')))),
+    selected ? h('div', {class:'muted small'}, t('Chats always uses double view when it is on.')) : null,
+    selected ? choices.map(([key,name]) => {
+      if ((key==='calls' && !feature('call_history')) || (key==='stories' && !feature('stories'))) return null;
+      const row = switchSetting(t(name), key==='chats' || included.has(key), () => {
+        if (key === 'chats') return;
+        const next = new Set(included);
+        if (next.has(key)) next.delete(key); else next.add(key);
+        save([...next]);
+      });
+      if (key==='chats') row.querySelector('button').disabled = true;
+      return row;
+    }) : null);
+}
+
 function go(view, extra = {}) {
   Object.assign(state, extra, { view });
   history.pushState({ view }, '');
@@ -1092,7 +1311,8 @@ async function back(pop = true) {
     rememberChatPlace();
     if (!(await saveDraft()) || state.open !== open || state.view !== 'chat') return;
     state.openRequest = (state.openRequest || 0) + 1;
-    api('close', { peer: open?.peer }).catch(() => {});
+    parkedChat = null;
+    closeMainPane(state.account);
     state.open = null; state.reply = state.editing = null; state.attachments = []; state.selection = null;
   }
   const list = LISTS.includes(state.list) ? state.list : 'chats';
@@ -1116,6 +1336,7 @@ async function back(pop = true) {
 // -- rendering -------------------------------------------------------------------
 const root = document.getElementById('app');
 function listView(view) {
+  if (view === 'calls') return callHistoryView();
   if (view === 'news') return tgNews.view();
   if (view === 'stories') return storiesView();
   if (view === 'settings') return settingsView();
@@ -1126,6 +1347,8 @@ function listView(view) {
   return chatListView();
 }
 function render(direction = 'forward') {
+  syncSplitChat();
+  wasWide = WIDE();
   if (miniViewer && !miniViewer.current()) miniViewer.close();
   const open = state.open;
   const screen = [state.accountRevision, state.locked, state.stage, state.view, open?.peer, open?.thread?.root,
@@ -1141,7 +1364,7 @@ function render(direction = 'forward') {
   const listTop = previousList?.parentElement.scrollTop || 0;
   const settingsTop = document.getElementById('settings-scroll')?.scrollTop || 0;
   const previousScroll = document.getElementById('scroll');
-  const sameChat = !changed && state.view === 'chat' && !open?.forumList && root.mountedConversation === open;
+  const sameChat = !!open && showsChat() && !open.forumList && root.mountedConversation === open;
   const position = sameChat && previousScroll ? {top:previousScroll.scrollTop,
     bottom:previousScroll.scrollHeight - previousScroll.clientHeight - previousScroll.scrollTop} : null;
   // A preference refresh must not detach an active mobile composer: WebKit would dismiss its keyboard.
@@ -1194,7 +1417,7 @@ function renderContent(kept = null) {
         if (prompt) prompt.textContent = node.querySelector('.composer-prompt').textContent;
         const format = kept.composer.querySelector('#selection-format');
         if (format) format.textContent = t('Format');
-        const controls = '.line > button, .format-bar > button';
+        const controls = '.line > button:not(#author-choice), .format-bar > button';
         const updatedButtons = [...node.querySelectorAll(controls)];
         kept.composer.querySelectorAll(controls).forEach((button, index) => {
           const replacement = updatedButtons[index];
@@ -1224,9 +1447,8 @@ function renderContent(kept = null) {
   if (WINDOW_CHAT !== null && state.view === 'chats' && !state.open)
     return paint(h('div', {class: 'center'}, t('Cargando...')));
   if (LISTS.includes(state.view)) state.list = state.view;
-  if (state.view === 'news') { syncWindows(false); return paint(...tgNews.view()); }
   const detail = (state.view === 'chat' && state.open) || state.view === 'profile' || state.view === 'shared';
-  if (!WIDE() || (listCoversAll() && detail)) {
+  if (!WIDE() || (listCoversAll() && (detail || sectionView()))) {
     syncWindows(false);
     if (state.view === 'chat' && state.open) return paint(...chatView(kept).filter(Boolean));
     if (state.view === 'profile') return paint(...profileView().filter(Boolean));
@@ -1234,12 +1456,9 @@ function renderContent(kept = null) {
     return paint(...listView(state.view).filter(Boolean));
   }
   // Wide (iPad, Mac, landscape tablets): list on the side, chat or profile beside it.
-  root.className = 'wide';
-  const width = Number((state.appearance || {}).side_width) || 0;
-  const side = h('div', { class: 'pane side' + (width === 1 ? ' collapsed' : ''),
-    style: width >= 2 ? 'width:' + Math.min(width, innerWidth - 7) + 'px' : null }, ...listView(listMode()));
-  const divider = h('div', { class: 'divider', title: t('Reset panel sizes'), onpointerdown: (event) => resizePanes(event, side),
-    ondblclick: () => saveLook({ side_width: 0 }) });
+  root.className = state.appearance?.presentation?.swap_panels ? 'wide swapped' : 'wide';
+  const side = h('div', { class: 'pane side', id:'list-pane' }, ...listView(listMode()));
+  const divider = panelDivider(side);
   let main;
   if (state.view === 'profile') main = profileView();
   else if (state.view === 'shared' && state.shared) main = sharedView();
@@ -1497,6 +1716,10 @@ function chatListView(forwarding = false, archived = false) {
   }
   if (archived && state.archived === null) attempt(fetchArchived);
   // Only these controls belong to this list. The conversation beside it keeps its own header.
+  if (main && TOUCH) {
+    installFolderPaging(list, tabs, scroll);
+    list.classList.toggle('folder-pages', (state.appearance?.presentation?.chat_swipe_mode || 'actions') !== 'actions');
+  }
   const shelf = main ? chatStories.install(scroll, bar.querySelector('#chat-list-title')) : null;
   list.storyShelf = shelf;
   const surfaces = [bar, selectionBar, search, tabs, shelf?.strip].filter(Boolean);
@@ -1547,10 +1770,9 @@ async function fetchArchived() {
 }
 
 // Which list is on screen (on wide screens it stays beside an open chat).
-const LISTS = ['news', 'stories', 'chats', 'archived', 'contacts', 'settings'];
 function listMode() {
   if (LISTS.includes(state.view) || state.view === 'forward' || state.view === 'devices') return state.view;
-  return state.list === 'news' ? 'chats' : state.list || 'chats';
+  return state.list || 'chats';
 }
 
 // A folder name with its custom emoji (animated unless the folder asks not to).
@@ -1570,35 +1792,201 @@ async function fetchFolders(refresh) {
   return folders;
 }
 
+function orderedTabs(folders = state.folders) {
+  const tabs = folders.slice();
+  tabs.splice(folders[0]?.all_chats || 0, 0, {id:null, title:t('Todos los chats')});
+  return tabs;
+}
+
+function sourceForFolder(source, folder, filterUnread) {
+  if (folder) {
+    const ids = new Set(folder.chats);
+    source = source.filter(chat => ids.has(chat.id));
+    if (!state.settings.local_pins) {
+      const rank = new Map((folder.pins || []).map((peer, index) => [peer, index]));
+      source = source.map(chat => ({...chat, pinFolder: folder.id, pinned: rank.has(chat.id)}))
+        .sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
+    }
+  }
+  if (filterUnread && !folder?.exclude_read) {
+    const unread = source.filter(chat => chat.unread > 0 || chat.unread_mark);
+    if (unread.length) return unread;
+  }
+  return source;
+}
+
+function selectChatFolder(id, unread = state.unreadOnly) {
+  const tabs = document.getElementById('tabs');
+  if (!tabs || tabs.reordering || !tabs.buttons?.has(id)) return;
+  const scroll = tabs.parentElement;
+  const previous = state.folder;
+  state.folder = id;
+  state.unreadOnly = !!unread;
+  for (const [key, item] of tabs.buttons) {
+    const active = key === id;
+    item.classList.toggle('on', active);
+    item.setAttribute('aria-selected', String(active));
+    item.tabIndex = active ? 0 : -1;
+  }
+  // Keep the search bar in its current state, but never inherit a deep scroll from another folder.
+  if (previous !== id || unread) scroll.scrollTop = Math.min(scroll.scrollTop, tabs.offsetTop);
+  drawChatList();
+  const button = tabs.buttons.get(id);
+  const a = button.getBoundingClientRect(), b = tabs.getBoundingClientRect();
+  if (a.left < b.left || a.right > b.right) tabs.scrollBy({left:(a.left + a.right - b.left - b.right) / 2,
+    behavior:state.settings.reduce_animations ? 'auto' : 'smooth'});
+}
+
+function folderTabMenu(id) {
+  const folder = state.folders.find(f => f.id === id);
+  if ((id !== null && !folder) || state.chatSelection || state.locked) return;
+  const account = state.account, revision = state.accountRevision;
+  const live = () => account === state.account && revision === state.accountRevision && !state.locked;
+  const members = new Set(folder?.chats || []);
+  const rows = folder ? state.chats.filter(c => members.has(c.id)) : state.chats;
+  const unread = rows.some(c => c.unread > 0 || c.unread_mark);
+  const muted = rows.length > 0 && rows.every(c => c.muted);
+  const bulk = (action, text) => () => confirmThen(text, () => {
+    if (!live()) return;
+    attempt(() => api('folder_bulk', {account, folder:id, action}), data => {
+      if (!live()) return;
+      if (Array.isArray(data.folders)) state.folders = data.folders;
+      drawFolderTabs(); drawChatList();
+      if (data.failed) toast(t('Some chats could not be updated.'), 'error');
+    });
+  });
+  const commands = [
+    folder ? [t('Edit folder'), () => folderManager(id)] : [t('Edit folders'), () => folderManager()],
+    folder && [t('Add chats'), () => folderManager(id, 'add')],
+    folder && unread && [t('Read all'), bulk('read', t('Mark all chats in this folder as read?'))],
+    folder && members.size > 0 && members.size <= 200 && (muted
+      ? [t('Unmute all'), bulk('unmute', t('Unmute all chats in this folder?'))]
+      : [t('Mute all'), bulk('mute', t('Mute all chats in this folder?'))]),
+    unread && !folder?.exclude_read && !state.unreadOnly && [t('Show unread'), () => selectChatFolder(id, true)],
+    folder?.can_share && [t('Share folder'), () => folderManager(id, 'share')],
+    folder && [folder.shared ? t('Leave folder') : t('Delete'), () => folderManager(id, 'delete'), 'danger'],
+    [t('Reorder tabs'), reorderChatTabs],
+  ].filter(Boolean);
+  sheet(folder?.title || t('Todos los chats'), commands.map(([title, action, kind]) =>
+    [title, () => { if (live()) action(); }, kind]));
+}
+
+function reorderChatTabs() {
+  const tabs = document.getElementById('tabs'), list = document.getElementById('chatlist');
+  if (!tabs || !list || tabs.reordering || !state.folders.length) return;
+  const account = state.account, revision = state.accountRevision;
+  const premium = state.accounts?.some(a => a.current && a.key === account && a.premium);
+  const order = orderedTabs().map(f => f.id ?? 0), initial = order.slice();
+  let saving = false;
+  const live = () => tabs.isConnected && revision === state.accountRevision && account === state.account && !state.locked;
+  const done = h('button', {class:'tab-order-done', onclick:() => finish(true)}, t('Done'));
+  const close = h('button', {class:'tab-order-cancel', onclick:() => finish(false), 'aria-label':t('Cancelar')}, '×');
+  const panel = h('div',{class:'tab-order-controls'}, close, done);
+  const bar = tabs.parentElement.parentElement.querySelector('.bar');
+  (bar || tabs.parentElement).prepend(panel);
+  const release = () => {
+    panel.remove();
+    tabs.reordering = false;
+    list.removeAttribute('inert'); list.classList.remove('ordering-tabs');
+    tabs.classList.remove('ordering-tabs');
+    tabs.onkeydown = null;
+    drawFolderTabs(); drawChatList();
+  };
+  async function finish(save, remove = null) {
+    if (!live() || saving) return;
+    if (save && initial.join() !== order.join()) {
+      if (orderedTabs().map(f => f.id ?? 0).join() !== initial.join()) {
+        release(); toast(t('Folder changed. Refresh and try again.'), 'error'); return;
+      }
+      saving = done.disabled = close.disabled = true;
+      try {
+        const folders = await api('reorder_folders', {order:order.slice(), account});
+        if (!live()) return;
+        if (Array.isArray(folders)) state.folders = folders;
+      } catch (error) {
+        if (live()) { saving = done.disabled = close.disabled = false; toast(error.message, 'error'); }
+        return;
+      }
+    }
+    release();
+    if (remove) folderManager(remove, 'delete');
+  }
+  tabs.reordering = true;
+  tabs.classList.add('ordering-tabs');
+  list.classList.add('ordering-tabs'); list.setAttribute('inert', '');
+  tabs.onkeydown = e => { if (e.key === 'Escape') finish(false); };
+  const labels = new Map(orderedTabs().map(f => [f.id ?? 0, f]));
+  const tab = id => {
+    const label = labels.get(id);
+    const grip = h('button', {type:'button', class:'tab-grip', 'aria-label':label.title}, folderTitle(label));
+    const remove = id ? h('button', {type:'button', class:'tab-remove', 'aria-label':t('Delete') + ' · ' + label.title,
+      onclick:() => finish(true, id)}, '×') : null;
+    const node = h('div', {class:'tab' + (state.folder === label.id ? ' on' : ''), 'data-order':id}, grip, remove);
+    const move = next => {
+      const from = order.indexOf(id);
+      if (saving || from === next || next < 0 || next >= order.length) return;
+      const proposal = order.slice();
+      proposal.splice(next, 0, proposal.splice(from, 1)[0]);
+      if (!premium && proposal.indexOf(0) !== initial.indexOf(0)) return;
+      order.splice(0, order.length, ...proposal);
+      // Move siblings around the grabbed tab so pointer capture stays attached.
+      if (from < next) for (let i=from; i<next; i++) node.before(node.nextElementSibling);
+      else for (let i=from; i>next; i--) node.after(node.previousElementSibling);
+    };
+    grip.onkeydown = e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      move(order.indexOf(id) + ((e.key === 'ArrowRight') !== (getComputedStyle(tabs).direction === 'rtl') ? 1 : -1));
+      node.scrollIntoView({block:'nearest',inline:'nearest'});
+    };
+    grip.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0 || (!id && !premium) || saving) return;
+      grip.setPointerCapture(e.pointerId);
+      node.classList.add('moving');
+    };
+    grip.onpointermove = e => {
+      if (!grip.hasPointerCapture(e.pointerId)) return;
+      const rect = tabs.getBoundingClientRect();
+      if (e.clientX > rect.right - 28) tabs.scrollLeft += 14;
+      if (e.clientX < rect.left + 28) tabs.scrollLeft -= 14;
+      const target = document.elementFromPoint(e.clientX, rect.top + rect.height/2)?.closest('[data-order]');
+      if (target && target.parentNode === tabs) move(order.indexOf(Number(target.dataset.order)));
+    };
+    grip.onlostpointercapture = () => node.classList.remove('moving');
+    return node;
+  };
+  tabs.replaceChildren(...order.map(tab));
+  done.focus({preventScroll:true});
+}
+
 function drawFolderTabs() {
   const tabs = document.getElementById('tabs');
-  if (!tabs) return;
+  if (!tabs || tabs.reordering) return;
   if (!state.folders.some(folder => folder.id === state.folder)) state.folder = null;
-  if (!state.folders.length) { tabs.folderPeers = null; tabs.replaceChildren(); return; }
+  tabs.buttons = new Map();
+  if (!state.folders.length) { state.unreadOnly = false; tabs.folderPeers = null; tabs.replaceChildren(); return; }
   const restoreFocus = tabs.contains(document.activeElement);
-  const tab = (id, label) => h('button', { class: 'tab' + (state.folder === id ? ' on' : ''),
-    role: 'tab', 'aria-controls': 'chatlist', 'aria-selected': String(state.folder === id), tabindex: state.folder === id ? 0 : -1,
-    onclick: event => {
-      state.folder = id;
-      for (const item of tabs.children) {
-        const active = item === event.currentTarget;
-        item.classList.toggle('on', active);
-        item.setAttribute('aria-selected', String(active));
-        item.tabIndex = active ? 0 : -1;
-      }
-      drawChatList();
-    }, onkeydown: event => {
-      const choices = Array.from(tabs.children), index = choices.indexOf(event.currentTarget);
-      const forward = getComputedStyle(tabs).direction === 'rtl' ? -1 : 1;
-      const next = { Home: 0, End: choices.length - 1, ArrowLeft: index - forward, ArrowRight: index + forward }[event.key];
-      if (next === undefined) return;
-      event.preventDefault();
-      const target = choices[(next + choices.length) % choices.length];
-      target.focus(); target.click();
-    } }, label);
-  tabs.replaceChildren(tab(null, t('Todos los chats')), ...state.folders.map((folder) => tab(folder.id, folderTitle(folder))));
+  const tab = ({id, ...folder}) => {
+    const hold = holdContextMenu(() => folderTabMenu(id), 500);
+    const button = h('button', { class:'tab' + (state.folder === id ? ' on' : ''), ...hold.events,
+      role:'tab', 'aria-controls':'chatlist', 'aria-selected':String(state.folder === id), tabindex:state.folder === id ? 0 : -1,
+      onclick:e => { if (!hold.fired || e.detail === 0) selectChatFolder(id, state.unreadOnly && state.folder !== id); },
+      onkeydown:event => {
+        hold.events.onkeydown();
+        const choices = Array.from(tabs.buttons.values()), index = choices.indexOf(event.currentTarget);
+        const forward = getComputedStyle(tabs).direction === 'rtl' ? -1 : 1;
+        const next = {Home:0, End:choices.length - 1, ArrowLeft:index - forward, ArrowRight:index + forward}[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        const target = choices[(next + choices.length) % choices.length];
+        target.focus(); target.click();
+      }}, folderTitle(folder));
+    tabs.buttons.set(id, button);
+    return button;
+  };
+  tabs.replaceChildren(...orderedTabs().map(tab));
   tabs.folderPeers = state.folders.map(folder => new Set(folder.chats));
-  if (restoreFocus) tabs.querySelector('[aria-selected="true"]').focus({preventScroll: true});
+  if (restoreFocus) tabs.querySelector('[aria-selected="true"]').focus({preventScroll:true});
 }
 
 // Last message of a chat: waiting to be sent, sent, read (as in Telegram).
@@ -1680,8 +2068,8 @@ function listAvatar(chat) {
     h('span', {class:'saved-mark'}));
   return avatar(chat.id, chat.name, '', null, chat.color);
 }
-function peerInk(item) {
-  if (state.appearance?.presentation?.peer_colors === false || item.self) return '';
+function peerInk(item, enabled = state.appearance?.presentation?.peer_colors !== false) {
+  if (!enabled || item.self) return '';
   const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
   const style = item.peer_style || {};
   const code = style.color ?? item.color;
@@ -1697,9 +2085,9 @@ function verificationBadge(id) {
 // existing buttons so a read event cannot move keyboard focus or restart emoji.
 function updateFolderCounts(pending) {
   const tabs = document.getElementById('tabs');
-  if (!tabs?.childElementCount || !tabs.folderPeers) return;
+  if (!tabs?.childElementCount || !tabs.folderPeers || tabs.reordering) return;
   tabs.folderPeers.forEach((peers, i) => {
-    const node = tabs.children[i + 1];
+    const node = tabs.buttons.get(state.folders[i]?.id);
     if (!node) return;
     let count = 0, unmuted = false;
     for (const peer of peers) {
@@ -1885,6 +2273,7 @@ function chatRow(chat, mode, selecting, formats) {
 }
 
 function drawChatList() {
+  window.tgPresentation?.updateTabCounter();
   const list = document.getElementById('chatlist');
   if (!list) return;
   const query = state.search.trim().toLowerCase();
@@ -1898,16 +2287,15 @@ function drawChatList() {
   }
   if (pending) updateFolderCounts(pending);
   const folder = mode === 'chats' && state.folder !== null ? state.folders.find((item) => item.id === state.folder) : null;
-  list.listScope = JSON.stringify([state.accountRevision, state.account, mode, folder?.id, query]);
-  if (folder) {
-    const ids = new Set(folder.chats);
-    source = source.filter(chat => ids.has(chat.id));
-    if (!state.settings.local_pins) {
-      const rank = new Map((folder.pins || []).map((peer, index) => [peer, index]));
-      source = source.map(chat => ({...chat, pinFolder: folder.id, pinned: rank.has(chat.id)}))
-        .sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
-    }
+  if (mode === 'chats') {
+    if (state.unreadOnly && (folder?.exclude_read || !pending?.size || (folder && !folder.chats.some(id => pending.has(id)))))
+      state.unreadOnly = false;
+    source = sourceForFolder(source, folder, state.unreadOnly);
+    const tabs = document.getElementById('tabs');
+    for (const [id, button] of tabs?.buttons || [])
+      button.classList.toggle('unread-only', !!state.unreadOnly && id === state.folder);
   }
+  list.listScope = JSON.stringify([state.accountRevision, state.account, mode, folder?.id, query, !!state.unreadOnly]);
   const filters=mode==='chats' ? globalFilters() : {};
   const filtered=!!filters.kind;
   const remote=mode==='chats' && (query.length>=2 || filtered && filters.kind!=='all');
@@ -1999,26 +2387,42 @@ function showArchiveRow(shown) {
 
 // global search (chats, people and messages on Telegram) -----------------------------
 let globalTimer = null;
+// The shell reports both product support and whether the native host is ready.
+function availableDesigns(result) {
+  return Array.isArray(result?.designs) ? result.designs.filter(d => d.available === true) : [];
+}
+function designMenu() {
+  const account = state.account, revision = state.accountRevision;
+  sheet(t('Diseños'), state.designChoices.map(d => [(d.id === 'web' ? '✓ ' : '') + t(d.name), async () => {
+    if (d.id === 'web' || !await flushOpenDrafts()) return;
+    await appearanceWrites;
+    if (state.account !== account || state.accountRevision !== revision || state.locked) return;
+    await attempt(() => api('design', {design:d.id}), designVisit);
+  }]));
+}
+
 function chatsMenu() {
-  sheet(t('Chats'), [
-    [t('Edit folders'), () => folderManager()],
-    [t('Descargas'), () => downloads.show()],
-    [t('Contactos'), () => go('contacts', { contacts: null, search: '' })],
-    [t('Noticias'), tgNews.open],
-    ...(feature('stories') ? [[t('Stories'), openStories]] : []),
-    ...(feature('call_history') ? [[t('Calls'), () => callsView(false)]] : []),
-    [t('Saved Messages'), () => attempt(() => api('saved_messages'), (me) => openChat(me.id, true, { id: me.id, self:true, name: t('Saved Messages') }))],
-    [t('Nuevo chat'), newChat],
-    [t('Nuevo grupo'), () => createCommunity(false)],
-    [t('New channel'), () => createCommunity(true)],
-    [t('Archivados'), () => go('archived', { archived: null, search: '' })],
+  actionSheet('chats', t('Chats'), [
+    ['folders', t('Edit folders'), () => folderManager()],
+    ['downloads', t('Descargas'), () => downloads.show()],
+    ['contacts', t('Contactos'), () => go('contacts', { contacts: null, search: '' })],
+    ['news', t('Noticias'), tgNews.open],
+    ...(feature('stories') ? [['stories', t('Stories'), openStories]] : []),
+    ...(feature('call_history') ? [['calls', t('Calls'), () => callsView(false)]] : []),
+    ['saved', t('Saved Messages'), () => attempt(() => api('saved_messages'), (me) => openChat(me.id, true, { id: me.id, self:true, name: t('Saved Messages') }))],
+    ['new_chat', t('Nuevo chat'), newChat],
+    ['new_group', t('Nuevo grupo'), () => createCommunity(false)],
+    ['new_channel', t('New channel'), () => createCommunity(true)],
+    ['archive', t('Archivados'), () => go('archived', { archived: null, search: '' })],
     // 5.1.1 (2): the archive's row, hidden from its own menu, comes back from here (as in Telegram).
-    ...(state.appearance?.presentation?.archive_row === false ? [[t('Show archived chats'), () => showArchiveRow(true)]] : []),
-    [t('Ajustes'), () => go('settings')],
+    ...(state.appearance?.presentation?.archive_row === false ? [['show_archive', t('Show archived chats'), () => showArchiveRow(true)]] : []),
+    ...(WINDOW_CHAT === null && !state.designVisit && state.designChoices?.length > 1
+      ? [['designs', t('Diseños'), designMenu]] : []),
+    ['settings', t('Ajustes'), () => go('settings')],
     ...state.accounts.filter((item) => !item.current && item.label).map((item) =>
-      [accountMenuLabel(item,t('Usar') + ': ' + (item.alias || item.label)), () => switchAccount(item.key)]),
-    [t('Añadir cuenta'), async () => { if (await flushOpenDrafts()) await attempt(() => api('account.add')); }],
-    ...appLifeItems(),
+      ['accounts', accountMenuLabel(item,t('Usar') + ': ' + (item.alias || item.label)), () => switchAccount(item.key)]),
+    ['add_account', t('Añadir cuenta'), async () => { if (await flushOpenDrafts()) await attempt(() => api('account.add')); }],
+    ...appLifeItems().map((row, i) => [['reconnect','restart','quit'][i], ...row]),
   ]);
 }
 
@@ -2051,7 +2455,7 @@ function folderPin(chat, changes) {
 function pinMoves(chat) {
   if (!chat.pinned || (chat.kind === 'secret' && !state.settings.local_pins)) return [];
   return [[-1, 'Move pin up'], [1, 'Move pin down']].map(([direction, label]) =>
-    [t(label), () => chat.pinFolder != null ? folderPin(chat, {direction}) : attempt(() => api('move_pin', {peer: chat.id, direction, account: state.account}), async () => {
+    [direction < 0 ? 'move_up' : 'move_down', t(label), () => chat.pinFolder != null ? folderPin(chat, {direction}) : attempt(() => api('move_pin', {peer: chat.id, direction, account: state.account}), async () => {
       if (chat.archived) await attempt(fetchArchived);
     })]);
 }
@@ -2099,6 +2503,7 @@ async function peekChat(chat,panel) {
         h('span',{class:'peek-text'},summaryText(text,m.formats,m.custom_emojis)),
         h('small',{},m.time||''));
     });
+    if (bubbleTailsEnabled()) nodes.forEach((node,i) => shapeBubble(node,visible[i],visible[i-1],visible[i+1],isSavedChat(chat)));
     if(live()) tail.replaceChildren(...nodes);
   } catch(_) { /* The local last message is still useful offline. */ }
 }
@@ -2124,19 +2529,19 @@ function accountMenuLabel(item,label) {
 function chatMenu(chat) {
   const previous=currentSheetPanel;
   const read = chat.unread || chat.unread_mark;
-  sheet(nameWithStatus(chat.name, chat.emoji_status), [
-    [t('Preview'), () => openChat(chat.id, true, chat, true)],
-    [t('Select'), () => toggleChatSelected(chat.id)],
-    [read ? t('Marcar como leido') : t('Marcar como no leido'), () => read
+  actionSheet('chat', nameWithStatus(chat.name, chat.emoji_status), [
+    ['preview', t('Preview'), () => openChat(chat.id, true, chat, true)],
+    ['select', t('Select'), () => toggleChatSelected(chat.id)],
+    ['read', read ? t('Marcar como leido') : t('Marcar como no leido'), () => read
       ? attempt(() => api('mark_read_chat', { peer: chat.id }), queuedNote)
       : attempt(() => api('mark_unread', { peer: chat.id, unread: true }), queuedNote)],
-    [chat.pinned ? t('Desfijar') : t('Fijar'), () => chat.pinFolder != null ? folderPin(chat, {pinned: !chat.pinned}) : attempt(() => api('pin_chat', { peer: chat.id, pinned: !chat.pinned }), queuedNote)],
-    [chat.muted ? t('Activar sonido') : t('Silenciar'), () => muteSheet(chat)],
-    [t('Notifications'), () => chatNotifications(chat)],
-    [chat.archived ? t('Desarchivar') : t('Archivar'), () => attempt(() => api('archive_chat', { peer: chat.id, archived: !chat.archived }), (result) => {
+    ['pin', chat.pinned ? t('Desfijar') : t('Fijar'), () => chat.pinFolder != null ? folderPin(chat, {pinned: !chat.pinned}) : attempt(() => api('pin_chat', { peer: chat.id, pinned: !chat.pinned }), queuedNote)],
+    ['mute', chat.muted ? t('Activar sonido') : t('Silenciar'), () => muteSheet(chat)],
+    ['notifications', t('Notifications'), () => chatNotifications(chat)],
+    ['archive', chat.archived ? t('Desarchivar') : t('Archivar'), () => attempt(() => api('archive_chat', { peer: chat.id, archived: !chat.archived }), (result) => {
       queuedNote(result); if (state.view === 'archived') { state.archived = null; render(); }
     })],
-    [t('Add to folder'), () => folderSheet([chat.id])],
+    ['folder', t('Add to folder'), () => folderSheet([chat.id])],
     ...pinMoves(chat),
     ...chatTools(chat, false),
     ...leaveItems(chat, false),
@@ -2163,44 +2568,44 @@ function chatTools(chat, inChat) {
   const isSecret = chat.kind === 'secret';
   const origin = inChat && isSavedChat(chat) && state.open?.bySource && state.open.savedFilter?.peer;
   return [
-    dial ? [t('Call'), () => nativeCallAction('start', {peer: chat.id})] : null,
-    dial ? [t('Video call'), () => nativeCallAction('start', {peer: chat.id, video: true})] : null,
-    dial && state.groupCallsAvailable ? [t('Conference call'), () => groupCallAction('conference', {peer: chat.id})] : null,
-    community ? [t('Group call'), () => groupCallSheet(chat)] : null,
-    chat.kind === 'user' && !chat.self && !chat.bot ? ['🔒 ' + t('Iniciar chat secreto'), () => startSecretChat(chat.id)] : null,
-    isSecret ? ['🔒 ' + t('Clave de cifrado y autodestrucción'), () => secretChatSheet(chat)] : null,
-    !isSecret ? [t('Exportar chat'), () => chatExporter.open(chat.id)] : null,
-    [t('Profile'), () => openProfile(chat)],
-    [t('Buscar en el chat'), async () => { if (!inChat) await openChat(chat.id, true, chat); searchInChat(); }],
-    PLATFORM === 'iOS' && !isSecret ? [t('Mostrar en Apple TV'), () => shareChatWithTV(chat, null, state.account)] : null,
-    PLATFORM === 'iOS' ? [t('Desconectar Apple TV'), () => attempt(() => api('tv_disconnect'))] : null,
-    [t('Shared media'), () => openShared(chat, 'photos')],
-    chat.forum ? [t('Forum view'),()=>telegramTools('forum_view',chat.id)] : null,
-    !isSecret ? [t('Telegram tools'),()=>telegramTools('tools',chat.id,inChat?state.open?.topic?.id:null)] : null,
-    !isSecret ? [t('Media calendar'),()=>telegramTools('calendar',chat.id,inChat?state.open?.topic?.id:null,
+    dial ? ['call', t('Call'), () => nativeCallAction('start', {peer: chat.id})] : null,
+    dial ? ['video', t('Video call'), () => nativeCallAction('start', {peer: chat.id, video: true})] : null,
+    dial && state.groupCallsAvailable ? ['conference', t('Conference call'), () => groupCallAction('conference', {peer: chat.id})] : null,
+    community ? ['group_call', t('Group call'), () => groupCallSheet(chat)] : null,
+    chat.kind === 'user' && !chat.self && !chat.bot ? ['start_secret', '🔒 ' + t('Iniciar chat secreto'), () => startSecretChat(chat.id)] : null,
+    isSecret ? ['secret_key', '🔒 ' + t('Clave de cifrado y autodestrucción'), () => secretChatSheet(chat)] : null,
+    !isSecret ? ['export', t('Exportar chat'), () => chatExporter.open(chat.id)] : null,
+    ['profile', t('Profile'), () => openProfile(chat)],
+    ['search', t('Buscar en el chat'), async () => { if (!inChat) await openChat(chat.id, true, chat); searchInChat(); }],
+    PLATFORM === 'iOS' && !isSecret ? ['tv', t('Mostrar en Apple TV'), () => shareChatWithTV(chat, null, state.account)] : null,
+    PLATFORM === 'iOS' ? ['tv_disconnect', t('Desconectar Apple TV'), () => attempt(() => api('tv_disconnect'))] : null,
+    ['media', t('Shared media'), () => openShared(chat, 'photos')],
+    chat.forum ? ['forum_view', t('Forum view'),()=>telegramTools('forum_view',chat.id)] : null,
+    !isSecret ? ['tools', t('Telegram tools'),()=>telegramTools('tools',chat.id,inChat?state.open?.topic?.id:null)] : null,
+    !isSecret ? ['calendar', t('Media calendar'),()=>telegramTools('calendar',chat.id,inChat?state.open?.topic?.id:null,
       origin ? {saved_peer:origin} : {})] : null,
-    chat.can_admin ? [t('Requests and recent actions'),()=>telegramTools('admin',chat.id)] : null,
-    chat.can_view_stats && chat.id<=-1000000000000 ? [t('Statistics'),()=>telegramTools('stats',chat.id)] : null,
-    chat.kind==='user' && !chat.self && !chat.bot ? [t('Quick replies'),()=>telegramTools('shortcuts',chat.id)] : null,
-    !isSecret ? [t('Pinned messages'), () => pinnedList(chat)] : null,
-    !isSecret ? [t(isSavedChat(chat) ? 'Reminders' : 'Scheduled messages'), () => scheduledList(chat)] : null,
-    [t('Chat background'), () => chatBackgroundMenu(chat)],
-    !isSecret && inChat && feature('chat_translation') ? [(state.open && state.open.translate ? '✓ ' : '') + t('Automatic translation (Premium)'), translateChat] : null,
-    [t('Open chat in new window'), () => openChatWindow(chat)],
+    chat.can_admin ? ['admin', t('Requests and recent actions'),()=>telegramTools('admin',chat.id)] : null,
+    chat.can_view_stats && chat.id<=-1000000000000 ? ['stats', t('Statistics'),()=>telegramTools('stats',chat.id)] : null,
+    chat.kind==='user' && !chat.self && !chat.bot ? ['shortcuts', t('Quick replies'),()=>telegramTools('shortcuts',chat.id)] : null,
+    !isSecret ? [inChat ? 'pin' : 'pinned', t('Pinned messages'), () => pinnedList(chat)] : null,
+    !isSecret ? ['scheduled', t(isSavedChat(chat) ? 'Reminders' : 'Scheduled messages'), () => scheduledList(chat)] : null,
+    ['wallpaper', t('Chat background'), () => chatBackgroundMenu(chat)],
+    !isSecret && inChat && feature('chat_translation') ? ['translate', (state.open && state.open.translate ? '✓ ' : '') + t('Automatic translation (Premium)'), translateChat] : null,
+    ['new_window', t('Open chat in new window'), () => openChatWindow(chat)],
   ].filter(Boolean);
 }
 
 // Clear history, leave a group or channel, delete a chat (asks first).
 function leaveItems(chat, inChat) {
   const after = (result) => { queuedNote(result); if (inChat) back(); };
-  const items = [[t('Clear history'), () => confirmThen(t('Clear history') + '?', () => attempt(() => api('clear_chat', { peer: chat.id }), (result) => {
+  const items = [['clear', t('Clear history'), () => confirmThen(t('Clear history') + '?', () => attempt(() => api('clear_chat', { peer: chat.id }), (result) => {
     queuedNote(result); if (state.open && state.open.peer === chat.id) { state.open.messages = []; state.open.historyLoaded = true; drawMessages(true); }
   })), 'danger']];
-  if (chat.kind === 'secret') items.push([t('Cerrar chat secreto'), () => confirmThen(t('Cerrar chat secreto') + ': ' + chat.name + '?',
+  if (chat.kind === 'secret') items.push(['close_secret', t('Cerrar chat secreto'), () => confirmThen(t('Cerrar chat secreto') + ': ' + chat.name + '?',
     () => attempt(() => api('secret_discard', { peer: chat.id, delete_history: true }), after)), 'danger']);
-  else if (chat.kind === 'channel' || chat.kind === 'group') items.push([t('Leave'), () => confirmThen(t('Leave') + ': ' + chat.name + '?',
+  else if (chat.kind === 'channel' || chat.kind === 'group') items.push(['leave', t('Leave'), () => confirmThen(t('Leave') + ': ' + chat.name + '?',
     () => attempt(() => api('leave_chat', { peer: chat.id }), after)), 'danger']);
-  else items.push([t('Delete chat'), () => confirmThen(t('Delete chat') + ': ' + chat.name + '?',
+  else items.push(['delete', t('Delete chat'), () => confirmThen(t('Delete chat') + ': ' + chat.name + '?',
     () => attempt(() => api('delete_chat', { peer: chat.id }), after)), 'danger']);
   return items;
 }
@@ -2407,14 +2812,14 @@ function chatSelectionMenu(clear) {
     toast(t('Saved.')); clear();
     if (state.view === 'archived') { state.archived = null; render(); }
   });
-  sheet(t('Selected') + ': ' + peers.length, [
-    [t('Select all'), () => { state.chatSelection = new Set(state.visibleChats || peers); drawChatSelection(); drawChatList(); }],
-    [t('Archivar'), () => run('archive', true)], [t('Desarchivar'), () => run('archive', false)],
-    [t('Silenciar'), () => run('mute', true)], [t('Activar sonido'), () => run('mute', false)],
-    [t('Marcar como leido'), () => run('read', true)], [t('Marcar como no leido'), () => run('read', false)],
-    [t('Fijar'), () => run('pin', true)], [t('Desfijar'), () => run('pin', false)],
-    [t('Add to folder'), () => folderSheet(peers, clear)],
-    [t('Delete chat'), () => confirmThen(t('Delete chat') + ' (' + peers.length + ')?', () => run('delete')), 'danger'],
+  actionSheet('chat_selection', t('Selected') + ': ' + peers.length, [
+    ['select_all', t('Select all'), () => { state.chatSelection = new Set(state.visibleChats || peers); drawChatSelection(); drawChatList(); }],
+    ['archive', t('Archivar'), () => run('archive', true)], ['unarchive', t('Desarchivar'), () => run('archive', false)],
+    ['mute', t('Silenciar'), () => run('mute', true)], ['unmute', t('Activar sonido'), () => run('mute', false)],
+    ['read', t('Marcar como leido'), () => run('read', true)], ['unread', t('Marcar como no leido'), () => run('read', false)],
+    ['pin', t('Fijar'), () => run('pin', true)], ['unpin', t('Desfijar'), () => run('pin', false)],
+    ['folder', t('Add to folder'), () => folderSheet(peers, clear)],
+    ['delete', t('Delete chat'), () => confirmThen(t('Delete chat') + ' (' + peers.length + ')?', () => run('delete')), 'danger'],
   ]);
 }
 const queuedNote = (result) => {
@@ -2442,29 +2847,34 @@ async function switchAccount(key) {
 async function openChat(peer, navigate = true, known = null, preview = false, newsSource = null, jumpFromSaved = false) {
   if (known?.forum) return openForumList(known, navigate);
   const account = state.account;
-  const request = state.openRequest = (state.openRequest || 0) + 1, revision = state.accountRevision;
+  const request = startPaneRequest(), revision = state.accountRevision;
+  if (closingPane) await closingPane;
   const current = () => revision === state.accountRevision && account === state.account && request === state.openRequest && !state.locked && !unavailableWindow() && (!newsSource || newsSource.active());
   rememberChatPlace();
   if (state.open && !(await saveDraft())) return;
   if (!current()) return;
   // The fresh history event can arrive before the request returns its cached page.
+  state.pendingPane = state.view;
   const pending = state.openingChat = {account, peer, history: null};
   let data, bySource = false;
   try {
-    data = await api('open', {peer, read: !preview, window: WINDOW_CHAT === peer, ...(newsSource ? {account} : {})}, newsSource?.signal);
+    data = await api('open', {peer, read: !preview, window: WINDOW_CHAT === peer, account}, newsSource?.signal);
     if (!data || !current()) return;
+    if (!data.forum && (!Array.isArray(data.messages) || !Array.isArray(data.outbox?.items)))
+      throw new Error(t('Reconnecting…'));
     const chat = data.chat || state.chats.find(row=>row.id === peer);
     if (chat?.self || chat?.is_self || known?.self || data.is_self)
       bySource = (await api('saved_view', {account}).catch(()=>false)) === true;
   }
   catch (error) { if (current()) toast(error.message, 'error'); return; }
-  finally { if (state.openingChat === pending) state.openingChat = null; }
+  finally { if (state.openingChat === pending) state.openingChat = state.pendingPane = null; }
   if (!data || !current()) return;
-  if (data.forum) return openForumList(data.chat, navigate);
+  if (data.forum) return openForumList(data.chat, navigate, '', !navigate && sectionView());
   if (pending.history) Object.assign(data, pending.history);
   const found = data.chat || state.chats.find((item) => item.id === peer) || known || {id:peer, name:String(peer)};
   const isSelf = !!(found.self || found.is_self || known?.self || data.is_self);
-  state.open = { peer, chat: found, isSelf, preferredSaved:bySource, bySource:bySource && !jumpFromSaved,
+  state.open = { peer, chat: found, isSelf, canSend:pending.header?.can_send ?? data.can_send,
+    canJoin:pending.header?.can_join ?? data.can_join, preferredSaved:bySource, bySource:bySource && !jumpFromSaved,
     messages: data.messages, historyLoaded: !!pending.history || data.messages.length > 0, outbox: data.outbox.items.filter(item => item.thread_root == null), loadingOlder: false, done: false, status: '', typing: '', preview,
     // Automatic translation kept for this account and chat (shown from the saved translations).
     translate: data.translate || null, translated: data.translated || {}, translating: new Set(), originals: new Set() };
@@ -2485,11 +2895,13 @@ async function refreshOpenChat(open) {
   const account = state.account, revision = state.accountRevision;
   if (!(await saveDraft()) || state.open !== open) return;
   let data;
-  try { data = await api('open', {peer: open.peer, read: !open.preview, window: WINDOW_CHAT === open.peer}); }
+  try { data = await api('open', {peer: open.peer, read: !open.preview, account:state.account, window: WINDOW_CHAT === open.peer}); }
   catch { return; }  // what is shown stays; the event stream brings the rest
   if (state.open !== open || account !== state.account || revision !== state.accountRevision || state.locked || !data) return;
   if (data.forum) { await openForumList(data.chat, false); return; }
-  if (data.chat) { Object.assign(open.chat, data.chat); syncAuthor(open.chat); }
+  if (typeof data.can_send === 'boolean') open.canSend = data.can_send;
+  if (data.chat) Object.assign(open.chat, data.chat);
+  syncAuthor(open.chat);
   open.outbox = (data.outbox?.items || []).filter(item => item.thread_root == null);
   drawOutbox();
   const key = draftKey(open.peer), field = document.getElementById('field');
@@ -2613,7 +3025,7 @@ async function showLatest(open = state.open) {
   open.wantsLatest = open.fetchingLatest = true;
   updateDownButton();
   let data;
-  try { data = await api('open', {peer: open.peer, read: !open.preview}); }
+  try { data = await api('open', {peer: open.peer, read: !open.preview, account:state.account}); }
   catch (error) {
     if (state.open === open) { open.wantsLatest = false; toast(error.message, 'error'); }
     return;
@@ -2808,7 +3220,7 @@ function showSaved(open, chats, search = false) {
 function savedMenu(open) {
   const account = state.account, revision = state.accountRevision;
   const current = () => state.open === open && !state.locked && revision === state.accountRevision;
-  const option = (chats, title) => [(open.preferredSaved === chats ? '✓ ' : '') + title, async () => {
+  const option = (chats, title) => [chats ? 'as_chats' : 'as_messages', (open.preferredSaved === chats ? '✓ ' : '') + title, async () => {
     if (!current() || open.savingView) return;
     open.savingView = true;
     try {
@@ -2822,7 +3234,7 @@ function savedMenu(open) {
     finally { open.savingView = false; }
   }];
   return [option(false,t('View as Messages')), option(true,t('View as Chats')),
-    [t('Search Saved Messages'), () => { if (current()) showSaved(open, true, true); }]];
+    ['search_tags', t('Search Saved Messages'), () => { if (current()) showSaved(open, true, true); }]];
 }
 
 function savedChanged() {
@@ -2836,7 +3248,7 @@ function savedChanged() {
 
 async function loadSavedTitles(open) {
   const revision = state.accountRevision;
-  if (state.open !== open || state.locked || state.view !== 'chat') return;
+  if (state.open !== open || state.locked || !showsChat()) return;
   const ticket = open.tagRequest = (open.tagRequest || 0)+1;
   const data = await api('saved_tags', {account:state.account}).catch(()=>null);
   if (open.tagRequest !== ticket) return;
@@ -2888,7 +3300,7 @@ async function savedTagEditor(message, me, current) {
       if (item) {
         item.saved_tags = result.saved_tags;
         item.reactions = result.saved_tags.map(v=>[v,1,true]);
-        if (state.view === 'chat') replaceMessage(item);
+        if (showsChat()) replaceMessage(item);
       }
       values.set(value, values.get(value) || '');
       draw();
@@ -2921,7 +3333,7 @@ function savedBrowser(panel, owner, profile = false) {
     'aria-label':t('Search Saved Messages'), maxlength:256});
   const current = () => !state.locked && account === state.account && revision === state.accountRevision &&
     panel.isConnected && !panel.hidden && panel.contains(input) &&
-    (profile ? state.view === 'shared' && state.shared === owner : state.view === 'chat' && state.open === owner);
+    (profile ? state.view === 'shared' && state.shared === owner : showsChat() && state.open === owner);
   const scope = h('div', {class:'saved-tools'});
   const tags = h('div', {class:'saved-tags', 'aria-label':t('Filter by tags'), role:'group'});
   const list = h('div', {class:'scroll saved-rows'});
@@ -3076,19 +3488,34 @@ function chatView(kept = null) {
   const {chat, thread} = open;
   const wide = WIDE() && !listCoversAll();
   const bar = h('div', { class: 'bar conversation-header' }, WINDOW_CHAT !== null && !thread ? null
-      : backButton(),
+      : symbolButton('<', t('Volver'), () => {
+          if (sectionView()) state.view = 'chat';
+          back();
+        }),
     !thread && isSavedChat(chat) ? savedHeader(open) : peerControl({ class: 'title with-avatar peer-control', onclick: () => openProfile(chat) }, avatar(chat.id, chat.name, 'small'),
       h('div', { class: 'names' }, nameWithStatus(open.topic?.title || (thread ? t('Comments') : chat.name), thread ? null : chat.emoji_status, true), h('span', { class: 'sub', id: 'chat-status' }, thread?.channel.name || ''))),
     wide && !thread && WINDOW_CHAT === null ? h('button', { class: 'btn', title: t('Open chat in new window'), onclick: () => openChatWindow(chat) }, '⧉') : null,
     chat.kind === 'secret' && !thread ? h('button', { class: 'btn', title: t('Clave de cifrado y autodestrucción'), onclick: () => secretChatSheet(chat) }, '🔒') : null,
     symbolButton('⋯', t('More options'), () => conversationMenu(chat)));
-  const peer = state.open.peer;
-  const previewBar = state.open.preview ? h('div', { class: 'preview-bar', id: 'preview-bar' },
+  const account = state.account, revision = state.accountRevision;
+  const previewBar = open.preview ? h('div', { class: 'preview-bar', id: 'preview-bar' },
     h('span', {}, '👁 ' + t('Preview: not marked as read')),
-    button(t('Mark as read'), () => attempt(() => api('read', { peer }), (result) => {
-      queuedNote(result); if (state.open && state.open.peer === peer) state.open.preview = false;
-      document.getElementById('preview-bar')?.remove(); updateReactionButton();
-    }))) : null;
+    button(t('Mark as read'), async () => {
+      const current = () => state.open === open && open.preview && !state.locked && !unavailableWindow() &&
+        state.account === account && state.accountRevision === revision;
+      if (open.marking || !current()) return;
+      open.marking = true;
+      try {
+        const result = await api('read', {peer: open.peer});
+        if (!current()) return;
+        if (result !== true && typeof result?.queued !== 'boolean') throw new Error(t('Error'));
+        queuedNote(result); open.preview = false;
+        syncAuthor(open.chat);
+        document.getElementById('preview-bar')?.remove(); updateReactionButton();
+      } catch (error) {
+        if (current()) toast(error.message, 'error');
+      } finally { open.marking = false; }
+    })) : null;
   const scroll = h('div', { class: 'scroll chat-scroll' + (state.settings.bubbles ? ' bubbles' : ''), id: 'scroll',
     onscroll: (event) => chatScrolled(event.target),
     // The person scrolls: stop keeping the newest message in view.
@@ -3124,7 +3551,10 @@ function mountChatView(kept = null) {
     if (state.editing) field.value = state.editing.currentText || '';
     else restoreComposer(field, state.drafts[composerPeer(open)]);
   }
-  if (field) { drawContext(); drawAttachments(); drawFormatPreview(); resizeComposer(field); composerMode(); }
+  if (field) {
+    drawContext(); drawAttachments(); drawFormatPreview(); resizeComposer(field); composerMode();
+    syncAuthor(open.chat);
+  }
   if (!open.thread) drawHeaderStatus();
   drawMessages(!kept?.scroll); drawOutbox();
   // Once per opening, not when a preference or an event redraws the same chat.
@@ -3185,7 +3615,7 @@ function visibleReaction(open, id) {
 async function acknowledgeReactions(open, action, ids = []) {
   const account = state.account, revision = state.accountRevision;
   const current = () => open === state.open && account === state.account && revision === state.accountRevision &&
-    state.view === 'chat' && !state.locked && !document.hidden && reactionSource(open);
+    showsChat() && !state.locked && !document.hidden && reactionSource(open);
   if (!current() || open.reactionBusy) return;
   const invoke = (action, ids) => api('unread_reactions', {account, peer:open.peer, action, ids,
     topic_id:open.topic?.id, window_peer:WINDOW_CHAT});
@@ -3288,7 +3718,7 @@ async function jumpTo(id) {
   const account = state.account, revision = state.accountRevision;
   const request = open.jumpRequest = (open.jumpRequest || 0) + 1;
   const active = () => state.open === open && state.account === account && revision === state.accountRevision &&
-    open.jumpRequest === request && state.view === 'chat' && !state.locked;
+    open.jumpRequest === request && showsChat() && !state.locked;
   const target = () => document.getElementById('m' + id);
   // chatView schedules its initial drawing and bottom scroll when opening a chat.
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -3365,16 +3795,16 @@ function selectionMenu(ids, clear) {
   const selectedIds = new Set(ids);
   const chosen = state.open.messages.filter(item => selectedIds.has(item.id));
   const isSecret = state.open.chat?.kind === 'secret';
-  const protectedOne = isSecret || chosen.some((item) => item.protected);
+  const protectedOne = isSecret || state.open.chat?.protected || chosen.length !== ids.length || chosen.some((item) => item.protected);
   const items = [
-    [t('Select all'), () => { state.selection = new Set(state.open.messages.filter((m) => !m.service).map((m) => m.id)); drawMessages(false); drawSelection(); }],
-    [t('Copy text'), () => { copy(chosen.map((m) => m.sender + ': ' + (m.text || '')).join('\n\n')); clear(); }],
+    ['select_all', t('Select all'), () => { state.selection = new Set(state.open.messages.filter((m) => !m.service).map((m) => m.id)); drawMessages(false); drawSelection(); }],
+    !protectedOne && ['copy', t('Copy text'), () => { copy(chosen.map((m) => m.sender + ': ' + (m.text || '')).join('\n\n')); clear(); }],
   ];
   if (!protectedOne) items.push(
-    [t('Forward message'), () => { clear(); chooseForwardTarget({peer, ids}); }],
-    [t('Save to Saved Messages'), () => attempt(() => api('forward_many', { account: state.account, peer, ids, destination: 'me' }), (result) => { queuedNote(result); clear(); })]);
+    ['forward', t('Forward message'), () => { clear(); chooseForwardTarget({peer, ids}); }],
+    ['save_messages', t('Save to Saved Messages'), () => attempt(() => api('forward_many', { account: state.account, peer, ids, destination: 'me' }), (result) => { queuedNote(result); clear(); })]);
   if (chosen.length === ids.length) items.push(...deletionItems(state.open, state.open.chat, chosen, clear));
-  sheet(t('Selected') + ': ' + ids.length, items);
+  actionSheet('message_selection', t('Selected') + ': ' + ids.length, items);
 }
 
 // 5.0.1: «Join» stands where the composer goes while the open group or channel is one the account is not in.
@@ -3403,7 +3833,7 @@ async function joinOpenChat() {
     if (state.open === open) toast(error.message, 'error');
   } finally {
     open.joining = false;
-    if (state.open === open) drawJoinBar();
+    if (state.open === open) { drawJoinBar(); syncAuthor(open.chat); }
   }
 }
 
@@ -3420,28 +3850,28 @@ function conversationMenu(chat) {
     const open = state.open;
     if (open.topic) { forumTopicMenu(open.chat, open.topic); return; }
     const group = {id: open.peer, name: t('Comments')};
-    sheet(t('Comments'), [
-      [t('Buscar en el chat'), searchInChat],
-      [t('Pinned messages'), () => pinnedList(group, open.thread.root)],
-      [t('Scheduled messages'), () => scheduledList(group, open.thread.root)],
-      feature('chat_translation') ? [(state.open.translate ? '✓ ' : '') + t('Automatic translation (Premium)'), translateChat] : null,
-      [t('Chat background'), () => chatBackgroundMenu(group)],
+    actionSheet('conversation', t('Comments'), [
+      ['search', t('Buscar en el chat'), searchInChat],
+      ['pin', t('Pinned messages'), () => pinnedList(group, open.thread.root)],
+      ['scheduled', t('Scheduled messages'), () => scheduledList(group, open.thread.root)],
+      feature('chat_translation') ? ['translate', (state.open.translate ? '✓ ' : '') + t('Automatic translation (Premium)'), translateChat] : null,
+      ['wallpaper', t('Chat background'), () => chatBackgroundMenu(group)],
     ]);
     return;
   }
   const person = chat.kind === 'user' && !(state.open && state.open.isSelf) && !chat.self;
-  sheet(chat.name, [
+  actionSheet('conversation', chat.name, [
     ...(isSavedChat(chat) ? savedMenu(state.open) : []),
     ...chatTools(chat, true),
-    chat.has_link ? [t('Debate vinculado'), () => openLinkedDiscussion(chat)] : null,
-    chat.forum ? [t('Todos los temas'), () => openForumList(chat, false)] : null,
-    WINDOW_CHAT !== null ? [t('Nombre visible de la app'), editDisplayName] : null,
-    person ? [t('Share contact'), () => shareContacts([chat.id])] : null,
-    [chat.muted ? t('Activar sonido') : t('Silenciar'), () => muteSheet(chat)],
-    [t('Notifications'), () => chatNotifications(chat)],
-    [chat.pinned ? t('Desfijar') : t('Fijar'), () => attempt(() => api('pin_chat', { peer: chat.id, pinned: !chat.pinned }), (result) => { queuedNote(result); })],
-    [chat.archived ? t('Desarchivar') : t('Archivar'), () => attempt(() => api('archive_chat', { peer: chat.id, archived: !chat.archived }), (result) => { chat.archived = !chat.archived; queuedNote(result); })],
-    [t('Add to folder'), () => folderSheet([chat.id])],
+    chat.has_link ? ['discussion', t('Debate vinculado'), () => openLinkedDiscussion(chat)] : null,
+    chat.forum ? ['topics', t('Todos los temas'), () => openForumList(chat, false)] : null,
+    WINDOW_CHAT !== null ? ['display_name', t('Nombre visible de la app'), editDisplayName] : null,
+    person ? ['share', t('Share contact'), () => shareContacts([chat.id])] : null,
+    ['mute', chat.muted ? t('Activar sonido') : t('Silenciar'), () => muteSheet(chat)],
+    ['notifications', t('Notifications'), () => chatNotifications(chat)],
+    ['pin_chat', chat.pinned ? t('Desfijar') : t('Fijar'), () => attempt(() => api('pin_chat', { peer: chat.id, pinned: !chat.pinned }), (result) => { queuedNote(result); })],
+    ['archive', chat.archived ? t('Desarchivar') : t('Archivar'), () => attempt(() => api('archive_chat', { peer: chat.id, archived: !chat.archived }), (result) => { chat.archived = !chat.archived; queuedNote(result); })],
+    ['folder', t('Add to folder'), () => folderSheet([chat.id])],
     ...leaveItems(chat, true),
   ].filter(Boolean));
 }
@@ -3518,7 +3948,14 @@ function quickReact(message, node) {
 
 // A WebView can emit contextmenu before or after the long-press timer. Both
 // signals belong to the same press; a later pointer or keyboard starts anew.
+function gestureValue(key, fallback) {
+  const v = state.appearance?.presentation?.[key];
+  return v > 0 ? v : fallback;
+}
+const dragDistance = base => gestureValue('drag_threshold', base);
+const swipeDistance = base => base * gestureValue('swipe_threshold', 100) / 100;
 function holdContextMenu(action, delay, replacement = null) {
+  const interval = () => gestureValue('long_press_ms', delay);
   let timer, fired = false, untrack;
   const clear = () => { clearTimeout(timer); untrack?.(); untrack = null; };
   function open(node, vibrate) {
@@ -3538,7 +3975,7 @@ function holdContextMenu(action, delay, replacement = null) {
         // Observe the press outside the old node too. An edited bubble can be
         // replaced while the mouse is still down. Never capture a text drag.
         const move = event => {
-          if (Math.hypot(event.clientX - x, event.clientY - y) > 8) clear();
+          if (Math.hypot(event.clientX - x, event.clientY - y) > dragDistance(8)) clear();
         };
         const stops = ['pointerup', 'pointercancel', 'scroll'];
         window.addEventListener('pointermove', move, {capture:true, passive:true});
@@ -3550,14 +3987,18 @@ function holdContextMenu(action, delay, replacement = null) {
           for (const name of stops) window.removeEventListener(name, clear, true);
           window.removeEventListener('blur', clear);
         };
-        timer = setTimeout(() => open(node, false), delay);
+        timer = setTimeout(() => open(node, false), interval());
       },
       onkeydown: () => { fired = false; },
-      oncontextmenu: event => { event.preventDefault(); open(event.currentTarget, false); },
+      oncontextmenu: event => {
+        event.preventDefault();
+        if (event.pointerType === 'touch' && state.appearance?.presentation?.long_press_ms > 0) return;
+        open(event.currentTarget, false);
+      },
       ontouchstart: event => {
         clear(); fired = false;
         const node = event.currentTarget;
-        if (event.touches.length === 1) timer = setTimeout(() => open(node, true), delay);
+        if (event.touches.length === 1) timer = setTimeout(() => open(node, true), interval());
       },
       ontouchend: clear, ontouchmove: clear, ontouchcancel: clear,
     },
@@ -3684,6 +4125,10 @@ function messageNode(message) {
   // Swipe a message to the side (left; right in RTL languages) to reply.
   let startX = 0, startY = 0, shift = 0, swiping = false, scrolling = false;
   const direction = state.rtl ? 1 : -1;
+  const resetSwipe = () => {
+    node.style.transition = ''; node.style.transform = ''; node.classList.remove('swipe-ready');
+    shift = 0; swiping = false;
+  };
   const node = h('article', { tabindex: 0, 'aria-haspopup': 'dialog', class: 'msg' + (message.out ? ' out' : '') + (state.selection && state.selection.has(message.id) ? ' selected' : ''), id: 'm' + message.id,
     // As on the desktop: a tap selects (in selection mode), a double tap sends the
     // quick reaction, a long press (or right click) opens the message's tools.
@@ -3691,8 +4136,8 @@ function messageNode(message) {
       if (held || hold.fired) return;
       if (state.selection) { toggleSelected(message); return; }
       const now = Date.now();
-      if (lastTap.id === message.id && now - lastTap.at < 350) { lastTap.id = null; quickReact(message, node); }
-      else { lastTap.id = message.id; lastTap.at = now; }
+      if (lastTap.peer === open.peer && lastTap.revision === state.accountRevision && lastTap.id === message.id && now - lastTap.at < gestureValue('double_tap_ms', 350)) { lastTap.id = null; quickReact(message, node); }
+      else { lastTap.peer = open.peer; lastTap.revision = state.accountRevision; lastTap.id = message.id; lastTap.at = now; }
     },
     ...hold.events,
     onkeydown: (event) => messageActionKey(event, () => {
@@ -3708,23 +4153,24 @@ function messageNode(message) {
     },
     ontouchmove: (event) => {
       const point = event.touches[0], dx = point.clientX - startX, dy = point.clientY - startY;
-      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) hold.events.ontouchend();
+      if (Math.abs(dx) > dragDistance(8) || Math.abs(dy) > dragDistance(8)) hold.events.ontouchend();
       if (scrolling || state.selection || state.editing) return;
       if (!swiping) {
         if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { scrolling = true; return; }
-        if (dx * direction > 14) { swiping = true; node.style.transition = 'none'; } else return;
+        if (dx * direction > dragDistance(14)) { swiping = true; node.style.transition = 'none'; } else return;
       }
-      shift = Math.max(0, Math.min(90, dx * direction));
+      shift = Math.max(0, Math.min(Math.max(90, swipeDistance(60) + 12), dx * direction));
       node.style.transform = 'translateX(' + (shift * direction) + 'px)';
-      node.classList.toggle('swipe-ready', shift > 60);
+      node.classList.toggle('swipe-ready', shift > swipeDistance(60));
     },
     ontouchend: () => {
       hold.events.ontouchend();
       if (!swiping) return;
-      node.style.transition = ''; node.style.transform = ''; node.classList.remove('swipe-ready');
-      if (shift > 60) { held = true; startReply(message); setTimeout(() => { held = false; }, 400); }
-      swiping = false;
-    } },
+      const reply = shift > swipeDistance(60);
+      resetSwipe();
+      if (reply) { held = true; startReply(message); setTimeout(() => { held = false; }, 400); }
+    },
+    ontouchcancel: () => { hold.events.ontouchcancel(); resetSwipe(); } },
     h('div', { class: 'head' }, state.selection ? h('span', { class: 'mark' }, state.selection.has(message.id) ? '☑ ' : '☐ ') : null,
       h('span', { class: 'who', style:peerInk(message) ? 'color:' + peerInk(message) : null }, message.sender, message.member_tag ? h('small',{class:'member-tag'},' · '+message.member_tag) : null,
         message.via_username ? ' · @'+message.via_username : ''), h('time', {class: 'header-clock'}, messageClock(message))),
@@ -3811,7 +4257,7 @@ function messageReactions(message, peer) {
 
 // The message's text, or its translation while the chat is being translated.
 function messageText(message, open = state.open) {
-  const translated = open && open.translate && open.translated && open.translated[message.id];
+  const translated = open?.translate && autoTranslateMessage(message) && open.translated?.[message.id];
   const toggle = (label) => h('div', { class: 'meta translation-toggle', dir: document.documentElement.dir, role: 'button',
     onclick: (event) => { event.stopPropagation(); if (open !== state.open || !state.selection) toggleOriginal(message, open); } }, '⇄ ' + label);
   if (translated && translated.text.trim() && !(open.originals && open.originals.has(message.id))) return h('div', { class: 'text translated', dir: 'auto' },
@@ -3826,8 +4272,65 @@ const TRANSLATE_LANGS = [['es', 'Español'], ['en', 'English'], ['ca', 'Català'
   ['fr', 'Français'], ['it', 'Italiano'], ['nl', 'Nederlands'], ['pl', 'Polski'], ['ru', 'Русский'], ['uk', 'Українська'],
   ['ro', 'Română'], ['el', 'Ελληνικά'], ['tr', 'Türkçe'], ['ar', 'العربية'], ['he', 'עברית'], ['hi', 'हिन्दी'], ['zh', '中文'],
   ['ja', '日本語'], ['ko', '한국어'], ['vi', 'Tiếng Việt'], ['th', 'ไทย'], ['id', 'Bahasa Indonesia']];
-const interfaceLanguage = () => (state.language || 'en').split('-')[0].replace('oc', 'ca').replace('an', 'es');
+function targetCode(value) {
+  const code = String(value || '').toLowerCase().split(/[-_]/)[0];
+  return code === 'oc' ? 'ca' : code === 'an' ? 'es' : /^[a-z]{2,3}$/.test(code) && code !== 'de' ? code : '';
+}
+const interfaceLanguage = () => targetCode(state.language) || 'en';
+function preferredTranslation() {
+  const p = state.appearance?.presentation || {};
+  if (p.translation_mode === 'auto') return interfaceLanguage();
+  return p.translation_mode === 'fixed' ? targetCode(p.translation_language) : '';
+}
+function translationScope() {
+  const scope = state.appearance?.presentation?.translation_scope;
+  return scope === 'received' || scope === 'sent' ? scope : 'all';
+}
+function autoTranslateMessage(message) {
+  const scope = translationScope();
+  return scope === 'all' || Boolean(message.out) === (scope === 'sent');
+}
+function translationScopeSetting() {
+  const label = t('Automatic translation');
+  const select = h('select', {'aria-label':label, onchange: () =>
+    saveLook({presentation_changes:{translation_scope:select.value}})},
+    [['all', t('Translate entire chat')], ['sent', t('Translate sent messages only')],
+      ['received', t('Translate received messages only')]].map(([value, name]) =>
+      h('option',{value, selected:value === translationScope()},name)));
+  return h('div',{class:'setting column'},h('span',{},label),select);
+}
+function translationSetting() {
+  const p = state.appearance?.presentation || {}, mode = p.translation_mode || 'ask';
+  const save = changes => saveLook({presentation_changes:changes});
+  const label = t('Translation language'), fixed = t('Always translate to…');
+  const select = h('select', {'aria-label':label, onchange: () => {
+    if (select.value === 'fixed') { select.value = mode; choose(); }
+    else save({translation_mode:select.value});
+  }}, [['ask',t('Ask every time')],['auto',t('Automatic (app language)')],['fixed',fixed]]
+    .map(([value,title]) => h('option',{value,selected:mode===value},title)));
+  const names = new Map(TRANSLATE_LANGS), chosen = targetCode(p.translation_language);
+  const change = button(names.get(chosen) || chosen.toUpperCase(), () => choose());
+  if (chosen && !names.has(chosen)) names.set(chosen,chosen.toUpperCase());
+  const node = h('div',{class:'setting column'},h('span',{},label), select, mode === 'fixed' && change);
+  let catalogue;
+  async function choose() {
+    // Cancel/Back leaves the previous pair untouched.
+    catalogue ||= api('languages').catch(() => []);
+    const list = await catalogue;
+    if (!node.isConnected || state.locked) return;
+    for (const [locale,name] of list || []) {
+      const code = targetCode(locale);
+      if (code && !names.has(code)) names.set(code,name);
+    }
+    sheet(fixed,[...names].map(([language,name]) => [name, () => {
+      if (node.isConnected) save({translation_mode:'fixed',translation_language:language});
+    }]),null,false);
+  }
+  return node;
+}
 function chooseLanguage(title, done) {
+  const preferred = preferredTranslation();
+  if (preferred) return done(preferred);
   const mine = interfaceLanguage();
   const list = [...TRANSLATE_LANGS.filter(([code]) => code === mine), ...TRANSLATE_LANGS.filter(([code]) => code !== mine)];
   sheet(title, list.map(([code, name]) => [name, () => done(code)]));
@@ -3906,7 +4409,7 @@ function translatePending(open = state.open) {
     if (!translationViewActive(open) || !open.translate) return;
     const translating = open.translating;
     if (translating.size) return;
-    const messages = open.messages.filter((m) => !m.service && translationText(m) && !(m.id in open.translated)).slice(-60);
+    const messages = open.messages.filter((m) => !m.service && autoTranslateMessage(m) && translationText(m) && !(m.id in open.translated)).slice(-60);
     if (!messages.length) return;
     const ids = messages.map((m) => m.id);
     ids.forEach((id) => translating.add(id));
@@ -3917,7 +4420,7 @@ function translatePending(open = state.open) {
       if (!current()) return;
       for (const before of messages) {
         const message = open.messages.find((item) => item.id === before.id);
-        if (message && translationText(message) === translationText(before)) {
+        if (message && autoTranslateMessage(message) && translationText(message) === translationText(before)) {
           open.translated[message.id] = result[String(message.id)] || {text: '', emojis: []};
           if (open === state.open) replaceMessage(message);
         }
@@ -3963,12 +4466,15 @@ function openComments(post) {
 
 async function loadComments(source, post, channel, openThread = true) {
   const account = state.account;
-  const request = state.openRequest = (state.openRequest || 0) + 1;
+  const request = startPaneRequest();
+  if (closingPane) await closingPane;
   const current = () => account === state.account && request === state.openRequest && !state.locked && !unavailableWindow();
   if (!(await saveDraft()) || !current()) return;
   let data;
+  state.pendingPane = state.view;
   try { data = await api('comments', {peer: source, id: post, window_peer: WINDOW_CHAT}); }
   catch (error) { if (current()) toast(error.message, 'error'); return; }
+  finally { if (request === state.openRequest) state.pendingPane = null; }
   if (!data || !current()) return;
   const previous = state.open;
   const thread = {source, post, channel, root: data.root_id, cursor: data.next};
@@ -4157,9 +4663,9 @@ function drawGroupCall() {
     call.view_only || call.screen ? null : button(t(call.video ? 'Stop camera' : 'Start camera'), () => groupCallAction('camera', {value: !call.video})),
     !call.view_only && call.can_share_screen ? button(t(call.screen ? 'Stop sharing screen' : 'Share screen'),
       () => groupCallAction('screen', {value: !call.screen})) : null,
-    !call.conference && !call.view_only && mine ? button(t(mine.raised_hand ? 'Lower hand' : 'Raise hand'), () =>
+    !call.live_story && !call.conference && !call.view_only && mine ? button(t(mine.raised_hand ? 'Lower hand' : 'Raise hand'), () =>
       groupCallAction('raise_hand', {value: !mine.raised_hand}).then(refreshGroupDetails)) : null,
-    call.conference || call.can_manage ? button(t('Add members'), () => inviteToGroupCall(call)) : null,
+    !call.live_story && (call.conference || call.can_manage) ? button(t('Add members'), () => inviteToGroupCall(call)) : null,
     button(t('Minimize'), () => { state.groupMinimised = true; drawGroupCall(); }),
     button(t('Hang up'), () => groupCallAction('leave'), 'danger'),
     call.can_manage && !call.conference ? button(t('End call for everyone'), () => confirmThen(t('End call for everyone?'),
@@ -4283,57 +4789,256 @@ async function inviteToGroupCall(call) {
 }
 
 // call history (desktop: Calls) -----------------------------------------------------------
-async function callsView(missed = false) {
+function callsView(missed = false) {
+  go('calls', {callsMissed:missed});
+}
+
+function showCallPanel(title, ...children) {
   const layer = document.getElementById('sheet-layer');
-  const account = state.account;
-  const list = h('div', { class: 'scroll calls' }, h('div', { class: 'empty spinner' }, t('Cargando...')));
-  const status = h('div', { class: 'muted small', role: 'status' });
-  let next = null, items = [], loading = false;
-  const more = button(t('More'), () => load(true)); more.hidden = true;
-  const when = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString(state.language || undefined, { dateStyle: 'short', timeStyle: 'short' }) : '';
-  const draw = () => list.replaceChildren(...(items.length ? items.map((call) => h('div', { class: 'row', role: 'button',
-      onclick: () => {
-        closeSheet();
-        if (call.conference && state.groupCallsAvailable && feature('calls')) conferenceInvitation(call, call.peer);
-        else openChat(call.peer, true, { id: call.peer, name: call.name });
-      } },
-    avatar(call.peer, call.name),
-    h('div', { class: 'body' },
-      h('div', { class: 'top' }, h('span', { class: 'name' + (call.missed ? ' missed' : '') }, call.name), h('span', { class: 'when' }, when(call.date))),
-      h('div', { class: 'bottom' }, h('span', { class: 'preview' }, [
-        call.outgoing ? t('Outgoing call') : t('Incoming call'),
-        call.conference ? t('Conference call') : call.video ? t('Video call') : t('Call'),
-        call.outcome_label || (call.missed ? t('Missed') : ''),
-        call.duration ? clockTime(call.duration) : '',
-      ].filter(Boolean).join(' · ')))))) : [h('div', { class: 'empty' }, t('Sin resultados.'))]));
-  const load = async (page = false) => {
-    if (loading || (page && more.hidden)) return;
-    loading = more.disabled = true;
-    status.textContent = '';
-    try {
-      const result = await api('calls', { offset: page ? next : null, missed });
-      if (!list.isConnected || account !== state.account) return;
-      const unique = new Map((page ? items : []).map((call) => [call.peer + ':' + call.id, call]));
-      for (const call of result.items) unique.set(call.peer + ':' + call.id, call);
-      items = [...unique.values()];
-      next = result.next;
-      more.hidden = !result.more;
-      draw();
-    } catch (error) {
-      if (!list.isConnected || account !== state.account) return;
-      if (!page) list.replaceChildren();
-      status.textContent = error.message;
-    } finally {
-      loading = more.disabled = false;
+  const panel = h('div', {class:'sheet tall call-options', onclick:e=>e.stopPropagation()},
+    h('h3',{},title), ...children, button(t('Cancelar'),closeSheet,'item'));
+  layer.replaceChildren(panel);
+  activateSheet(layer);
+  layer.onclick = closeSheet;
+  return panel;
+}
+
+async function newCallPanel() {
+  const account = state.account, revision = state.accountRevision;
+  const valid = () => !state.locked && account === state.account && revision === state.accountRevision;
+  const canGroup = feature('calls') && state.groupCallsAvailable;
+  const canDial = feature('calls') && state.callsAvailable;
+  const search = h('input',{type:'search',placeholder:t('Search contacts'),'aria-label':t('Search contacts')});
+  const list = h('div',{class:'scroll'}, t('Cargando...'));
+  const [toggle, camera] = check(t('Join with camera on'));
+  const selected = new Set();
+  const dial = button(t('Call'),async () => {
+    if (!selected.size || !valid() || dial.disabled) return;
+    dial.disabled = true;
+    const [peer,...others] = [...selected], video = camera.checked;
+    closeSheet();
+    if (!others.length && canDial) return nativeCallAction('start',{peer,video});
+    if (!canGroup) return;
+    const call = await groupCallAction('conference',{peer,video});
+    for (const user of others) {
+      if (!valid() || !call?.token || call.token !== state.groupCall?.token) break;
+      await groupCallAction('invite',{user});
     }
+  },'primary');
+  dial.disabled = true;
+  const link = button(t('Create call link'), async () => {
+    if (link.disabled || !valid()) return;
+    link.disabled = true;
+    const data = await attempt(()=>api('call_link',{account,action:'create'}));
+    link.disabled = false;
+    if (data && valid() && panel.isConnected) showCallLink(data,account,valid);
+  },'item');
+  const panel = showCallPanel(t('New call'),canGroup && link,search,toggle,dial,list);
+  const contacts = await attempt(()=>api('contacts'));
+  if (!valid() || !panel.isConnected) return;
+  const self = state.accounts?.find(a=>a.key===account)?.user_id;
+  const people = new Map();
+  for (const person of [...(contacts || []),...state.chats.filter(c=>c.kind==='user')]) {
+    if (person.id>0 && person.id!==self && !person.self && !person.is_self && !person.bot && !people.has(person.id))
+      people.set(person.id,person);
+  }
+  const draw = () => {
+    const searchText = value => value.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f]/g, '');
+    const query = searchText(search.value);
+    const matches = [...people.values()].filter(p=>!query || searchText(p.name+' '+(p.username||'')).includes(query));
+    let offset = 0;
+    list.replaceChildren();
+    function page() {
+      for (const person of matches.slice(offset,offset+80)) {
+        const row = h('button',{class:'item', 'aria-pressed':String(selected.has(person.id)),onclick:()=>{
+          if (selected.has(person.id)) selected.delete(person.id);
+          else {
+            if (!canGroup) selected.clear();
+            selected.add(person.id);
+          }
+          for (const node of list.querySelectorAll('[data-person]')) {
+            node.setAttribute('aria-pressed',String(selected.has(Number(node.dataset.person))));
+          }
+          dial.disabled = !selected.size;
+          dial.textContent = t('Call') + (selected.size ? ' (' + selected.size + ')' : '');
+        },'data-person':person.id},avatar(person.id,person.name,'small'),h('bdi',{},person.name));
+        list.append(row);
+      }
+      offset += 80;
+      if (matches.length > offset) {
+        const more = button(t('More'),()=>{more.remove();page();});
+        list.append(more);
+      }
+    }
+    page();
+    if (!matches.length) list.append(h('div',{class:'empty'},t('Sin resultados.')));
   };
-  layer.replaceChildren(h('div', { class: 'sheet tall', onclick: (event) => event.stopPropagation() },
-    h('h3', {}, t('Calls')),
-    h('div', { class: 'tabs' }, h('button', { class: 'tab' + (missed ? '' : ' on'), onclick: () => callsView(false) }, t('All')),
-      h('button', { class: 'tab' + (missed ? ' on' : ''), onclick: () => callsView(true) }, t('Missed'))),
-    list, status, more, h('button', { class: 'item', onclick: closeSheet }, t('Cancelar'))));
-  activateSheet(layer); layer.onclick = closeSheet;
-  load();
+  search.oninput=draw;
+  draw();
+}
+
+function showCallLink(data, account, valid) {
+  const {matrix,link,token} = data;
+  const url = h('input',{type:'text',readonly:true,value:link,'aria-label':t('Call link'),onclick:e=>e.target.select()});
+  const qr = h('div',{class:'call-qr',hidden:true});
+  const qrButton = button(t('Get QR code'),()=>{
+    if (!qr.firstChild) {
+      const n = matrix.length, code = h('canvas',{class:'invite-code',width:(n+8)*5,height:(n+8)*5,'aria-label':'QR'});
+      const ctx = code.getContext('2d');
+      ctx.fillStyle='white'; ctx.fillRect(0,0,code.width,code.height);
+      ctx.fillStyle='black';
+      matrix.forEach((line,y)=>line.forEach((dark,x)=>{if(dark)ctx.fillRect((x+4)*5,(y+4)*5,5,5);}));
+      qr.append(code);
+    }
+    qr.hidden=!qr.hidden;
+    qrButton.setAttribute('aria-expanded',String(!qr.hidden));
+  },'item');
+  const join = button(t('Open call'),async ()=>{
+    if (!valid() || join.disabled) return;
+    join.disabled=true;
+    const result = await attempt(()=>api('call_link',{account,action:'join',token}));
+    join.disabled=false;
+    if (result && valid()) {
+      if (panel.isConnected) closeSheet();
+      receiveGroupCall(result);
+    }
+  },'item');
+  const revoke = button(t('Revoke call link'),()=>{
+    if (!valid()) return;
+    // Keep the link visible if the confirmation is cancelled or the request fails.
+    revoke.hidden=true;
+    const controls=h('div',{},h('p',{},t('Revoke the link and end the call for everyone?')),
+      button(t('Confirm'),async e=>{
+        if (!valid() || e.currentTarget.disabled) return;
+        const confirm=e.currentTarget;
+        confirm.disabled=true;
+        const ok=await attempt(()=>api('call_link',{account,action:'revoke',token}));
+        if (ok && valid() && panel.isConnected) closeSheet();
+        else confirm.disabled=false;
+      },'danger'),button(t('Cancelar'),()=>{controls.remove();revoke.hidden=false;}));
+    revoke.after(controls);
+  },'item danger');
+  const panel = showCallPanel(t('Call link'),h('div',{class:'scroll'},url,
+    h('p',{class:'muted small'},t('Anyone with this link can join the call.')),join,
+    button(t('Copy link'),()=>copy(link),'item'),
+    navigator.share && button(t('Share'),()=>navigator.share({url:link}).catch(error=>{
+      if (error.name!=='AbortError') toast(error.message,'error');
+    }),'item'),qrButton,qr,revoke));
+}
+
+function callHistoryView() {
+  const account = state.account, revision = state.accountRevision;
+  const missed = !!state.callsMissed;
+  const canCall = feature('calls') && (state.callsAvailable || state.groupCallsAvailable);
+  const list = h('div',{class:'scroll calls'},h('div',{class:'empty spinner'},t('Cargando...')));
+  const current = () => list.isConnected && account===state.account && revision===state.accountRevision && !state.locked;
+  const status = h('div',{class:'muted small',role:'status'});
+  const more = button(t('More'),()=>load(true));
+  more.hidden=true;
+  const selected = new Set();
+  let next=null, items=[], editing=false, loading=false;
+  const when = seconds => seconds ? new Date(seconds*1000).toLocaleString(state.language || undefined,{dateStyle:'short',timeStyle:state.settings?.show_seconds?'medium':'short'}) : '';
+  const info = group => {
+    const first = group[0];
+    const details = group.map(row=>h('p',{},[when(row.date), t(row.outgoing?'Outgoing call':'Incoming call'),
+      t(row.conference?'Conference call':row.video?'Video call':'Call'), row.outcome_label,
+      row.duration ? clockTime(row.duration) : ''].filter(Boolean).join(' · ')));
+    showCallPanel(t('Call details'),h('div',{class:'scroll'},h('bdi',{},first.name),...details),
+      button(t('Open chat'),()=>{closeSheet();openChat(first.peer);},'item'),
+      button(t('Profile'),()=>{closeSheet();openProfile({id:first.peer,name:first.name,kind:'user'});},'item'),
+      button(t('Delete for me'),()=>remove(group,false),'item danger'),
+      button(t('Delete for everyone'),()=>remove(group,true),'item danger'));
+  };
+  const remove = (rows,everyone) => {
+    if (!current() || !rows.length) return;
+    const clear = rows === items;
+    const batches = new Map();
+    if (!clear) for (const row of rows) {
+      if (!batches.has(row.peer)) batches.set(row.peer,[]);
+      batches.get(row.peer).push(row.id);
+    }
+    const label = t(everyone?'Delete for everyone':'Delete for me');
+    confirmThen(label + ' · ' + t(clear?'Delete the entire call history and its service messages?':'Delete these call entries and their service messages?'), async ()=>{
+      if (!current() || loading) return;
+      loading = true;
+      try {
+        if (clear) await api('call_history_delete',{account,clear:true,everyone});
+        else for (const [peer,ids] of batches) for (let i=0;i<ids.length;i+=100) {
+          if (!current()) return;
+          await api('call_history_delete',{account,peer,ids:ids.slice(i,i+100),everyone});
+        }
+      } catch(error) { if (current()) toast(error.message,'error'); }
+      finally { loading=false; if (current()) {editing=false;selected.clear();load();} }
+    });
+  };
+  const edit = button(t('Editar'),()=>{editing=!editing;selected.clear();draw();});
+  const erase = button(t('Clear call history'),()=>{
+    const rows = selected.size ? items.filter(row=>selected.has(row)) : items;
+    if (rows.length) sheet(erase.textContent,[[t('Delete for me'),()=>remove(rows,false),'danger'],
+      [t('Delete for everyone'),()=>remove(rows,true),'danger']]);
+  },'danger');
+  const draw = () => {
+    erase.hidden=!editing || !items.length;
+    erase.textContent=selected.size ? t('Eliminar')+' ('+selected.size+')' : t('Clear call history');
+    edit.textContent=editing ? t('Cancelar') : t('Editar');
+    const groups=[];
+    for (const item of items) {
+      const previous = groups[groups.length-1], last=previous?.[0];
+      if (last && last.peer===item.peer && last.missed===item.missed && !last.conference && !item.conference &&
+          new Date(last.date*1000).toDateString()===new Date(item.date*1000).toDateString()) previous.push(item);
+      else groups.push([item]);
+    }
+    list.replaceChildren(canCall ? button(t('New call'),newCallPanel,'item') : h('div',{class:'muted small'},t('Calls are unavailable on this device.')),
+      h('h3',{},t('Recent calls')));
+    if (!items.length) list.append(h('div',{class:'empty'},t('Sin resultados.')));
+    for (const group of groups) {
+      const call=group[0];
+      const label=group.map(r=>t(r.outgoing?'Outgoing':'Incoming'));
+      const row=h('button',{class:'row', 'aria-pressed':editing?String(selected.has(call)):null, onclick:()=>{
+        if (editing) {
+          const top = list.scrollTop, add = !selected.has(call);
+          for (const item of group) if (add) selected.add(item); else selected.delete(item);
+          draw();list.scrollTop=top;
+        } else if (call.conference && canCall && state.groupCallsAvailable) conferenceInvitation(call,call.peer);
+        else if (canCall && state.callsAvailable && !call.conference) nativeCallAction('start',{peer:call.peer,video:!!call.video});
+        else info(group);
+      }}, avatar(call.peer,call.name),h('div',{class:'body'},
+        h('div',{class:'top'},h('span',{class:'name'+(call.missed?' missed':'')},call.name),h('span',{class:'when'},when(call.date))),
+        h('div',{class:'bottom'},h('span',{class:'preview'}, call.missed ? t('Missed') : [...new Set(label)].join(', ')))));
+      list.append(h('div',{class:'call-group'},row,editing ? null : symbolButton('ⓘ',t('Call details'),()=>info(group))));
+    }
+    list.append(status,more);
+  };
+  async function load(page=false) {
+    if (loading || (page && more.hidden)) return;
+    loading=more.disabled=true;
+    status.textContent='';
+    try {
+      const data=await api('calls',{account,offset:page?next:null,missed});
+      if (!current()) return;
+      const unique=new Map((page?items:[]).map(row=>[row.peer+':'+row.id,row]));
+      for (const row of data.items) {
+        const key=row.peer+':'+row.id;
+        if (!unique.has(key)) unique.set(key,row);
+      }
+      items=[...unique.values()];
+      next=data.next;
+      more.hidden=!data.more;
+      draw();
+    } catch(error) {
+      if (!current()) return;
+      if (!page) list.replaceChildren(status,button(t('Retry'),()=>load()));
+      status.textContent=error.message;
+    } finally {loading=more.disabled=false;}
+  }
+  const header = h('div',{class:'bar'},backButton(),h('div',{class:'title'},t('Calls')),edit,
+    canCall && symbolButton('+',t('New call'),newCallPanel));
+  const tabs=h('div',{class:'tabs'},...[false,true].map(value=>h('button',{class:'tab'+(value===missed?' on':''),
+    onclick:()=>{if (value!==missed) {state.callsMissed=value;render();}}},t(value?'Missed calls':'All calls'))));
+  edit.disabled=true;
+  erase.hidden=true;
+  queueMicrotask(()=>{if(current()) load().finally(()=>{edit.disabled=false;});});
+  return [header,tabs,erase,list];
 }
 
 // articles (Telegram rich messages: Markdown or HTML) and checklists ---------------------
@@ -4383,7 +5088,7 @@ async function articleView(message) {
       h('img', { src: photoUrl(index), alt: t('Foto'), role: 'button', onclick: () => imageViewer(photoUrl(index), t('Article')),
         ontouchstart: (event) => { startX = event.touches[0].clientX; },
         ontouchend: (event) => { if (startX === null) return; const dx = event.changedTouches[0].clientX - startX; startX = null;
-          if (Math.abs(dx) > 40) { index = Math.max(0, Math.min(data.photos - 1, index + galleryStep(dx < 0))); drawCarousel(); } } }),
+          if (Math.abs(dx) > swipeDistance(40)) { index = Math.max(0, Math.min(data.photos - 1, index + galleryStep(dx < 0))); drawCarousel(); } } }),
       h('div', { class: 'carousel-nav' }, symbolButton('‹', t('Previous page'), () => { index--; drawCarousel(); }, index === 0),
         h('bdi', { class: 'muted', dir: 'ltr' }, (index + 1) + '/' + data.photos),
         symbolButton('›', t('Next page'), () => { index++; drawCarousel(); }, index === data.photos - 1)));
@@ -5690,7 +6395,7 @@ function emptyHistory(view) {
 function messageContext(open) {
   const settings = state.settings || {};
   return [state.language, state.rtl, !!state.selection, !!state.groupCallsAvailable, settings.inline_media, settings.photo_previews,
-    settings.ascii_text, settings.show_seconds, state.appearance?.presentation?.large_emoji, animationEnabled(), open.translate || ''].join('|');
+    settings.ascii_text, settings.show_seconds, state.appearance?.presentation?.large_emoji, animationEnabled(), open.translate || '', open.translate ? translationScope() : ''].join('|');
 }
 // A message's JSON, once per object: messages are replaced, never changed in place, so a redraw of a
 // long history (a new message in a group) does not serialize all of them again.
@@ -5785,7 +6490,10 @@ function drawMessages(toBottom) {
       nodes.push(open.unreadNode);
     }
     const node = cachedMessageNode(message, open, message.reply_to ? byId.get(message.reply_to) : null, kept);
-    groupSender(node, message, open.messages[index-1], open.messages[index+1], open.chat?.kind === 'group');
+    const above = open.messages[index-1], below = open.messages[index+1];
+    const split = bubbleTailsEnabled() && open.firstUnread != null;
+    groupSender(node, message, split && message.id===open.firstUnread ? null : above,
+      split && below?.id===open.firstUnread ? null : below, open.chat?.kind === 'group', isSavedChat(open.chat));
     if (message.album && message.visual && ['image','video','gif'].includes(message.kind)) {
       let album = albums.get(message.album);
       if (!album) {
@@ -5826,7 +6534,18 @@ function appendMessage(message) {
   if (message.album || open.chat?.kind === 'group') { drawMessages(stick); return; }
   container.querySelector('.empty')?.remove();
   const replied = message.reply_to ? open.messages.find((item) => item.id === message.reply_to) : null;
-  container.append(cachedMessageNode(message, open, replied));
+  const current = cachedMessageNode(message, open, replied);
+  if (bubbleTailsEnabled()) {
+    const i = open.messages.length - 1, previous = open.messages[i-1];
+    if (open.messages[i]?.id !== message.id || previous?.album ||
+        (previous && new Date(previous.date*1000).toDateString() !== new Date(message.date*1000).toDateString())) {
+      drawMessages(stick); return;
+    }
+    const last = previous && messageCache(open).nodes.get(previous.id)?.node;
+    if (last) shapeBubble(last,previous,previous.id===open.firstUnread?null:open.messages[i-2],message,isSavedChat(open.chat));
+    shapeBubble(current,message,previous,null,isSavedChat(open.chat));
+  }
+  container.append(current);
   if (open.translate) translatePending();
   if (stick) { scroll.scrollTop = scroll.scrollHeight; open.stickUntil = Date.now() + 5000; }
 }
@@ -5840,6 +6559,14 @@ function replaceMessage(message) {
   const restore = keepMessagePosition(document.getElementById('scroll'), document.getElementById('messages'));
   messageCache(open).nodes.delete(message.id);
   node.replaceWith(cachedMessageNode(message, open, replied));
+  if (bubbleTailsEnabled()) {
+    const i = open.messages.findIndex(row => row.id === message.id);
+    for (let j = Math.max(0,i-1); j < Math.min(open.messages.length,i+2); ++j) {
+      const row = open.messages[j], view = messageCache(open).nodes.get(row.id)?.node;
+      if (view) shapeBubble(view,row,row.id === open.firstUnread ? null : open.messages[j-1],
+        open.messages[j+1]?.id === open.firstUnread ? null : open.messages[j+1], isSavedChat(open.chat));
+    }
+  }
   restore();
 }
 
@@ -5856,6 +6583,10 @@ function drawOutbox() {
       item.state === 'failed' ? button(t('Reintentar'), () => api('outbox.retry', { peer: state.open.peer, key: item.key })) : null,
       item.files ? null : button(t('Editar'), () => editPending(item)),
       button(t('Eliminar'), () => api('outbox.remove', { peer: state.open.peer, key: item.key }), 'danger')))));
+  if (bubbleTailsEnabled()) {
+    const pending = (state.open.outbox || []).map(item => ({out:true,date:item.created}));
+    Array.from(container.children).forEach((view,i) => shapeBubble(view,pending[i],pending[i-1],pending[i+1]));
+  }
   if (stick) scroll.scrollTop = scroll.scrollHeight;
 }
 
@@ -5949,7 +6680,7 @@ function composer() {
   return h('div', { class: 'composer' }, context, h('div', { class: 'attachments', id: 'attachments' }),
     formatBar(field),
     h('div', { class: 'format-preview', id: 'format-preview', hidden: true }),
-    h('div', { class: 'line', id: 'composer-line' }, authorControl(state.open), attach,
+    h('div', { class: 'line', id: 'composer-line' }, attach,
       iconButton('emoji', t('Custom emoji') + ' / ' + t('Stickers'), () => stickerPicker(true), 'sticker-button'),
       h('div', { class: 'composer-field' }, field, h('span', { class: 'composer-prompt', 'aria-hidden': 'true' }, prompt),
         selectionFormat(field)),
@@ -6156,8 +6887,17 @@ function fitPrompt() {
   if (!prompt) return;
   // Some translations end in "…", which reads as cut-off text in a prompt.
   const plain = (text) => text.replace(/\s*(…|\.\.\.)\s*$/, '');
-  prompt.textContent = plain(t('Escribe un mensaje'));
-  if (prompt.offsetParent && prompt.scrollWidth > prompt.clientWidth + 1) prompt.textContent = plain(t('Message'));
+  const anonymous = !state.editing && state.open?.chat?.kind === 'group' &&
+    document.getElementById('author-choice')?.dataset.sender === String(state.open.peer);
+  prompt.classList.toggle('anonymous', anonymous);
+  const text = t(anonymous ? 'Send anonymously' : 'Escribe un mensaje');
+  const field = document.getElementById('field');
+  if (field && field.placeholder !== text) {
+    field.placeholder = text;
+    field.setAttribute('aria-label', text);
+  }
+  prompt.textContent = plain(text);
+  if (!anonymous && prompt.offsetParent && prompt.scrollWidth > prompt.clientWidth + 1) prompt.textContent = plain(t('Message'));
 }
 window.addEventListener('resize', () => fitPrompt());
 
@@ -6374,39 +7114,97 @@ function attachMenu() {
 
 // panes and chat windows (desktop: resizable panes, chats in their own windows) -------
 let appearanceWrites = Promise.resolve();
-const saveLook = (values) => {
+const saveLook = (values, refresh = render) => {
   const account = state.account, revision = state.accountRevision;
   appearanceWrites = appearanceWrites.catch(() => {}).then(() => {
     if (state.account !== account || state.accountRevision !== revision || state.locked) return;
     const patch = typeof values === 'function' ? values(state.appearance || {}) : values;
     return attempt(() => api('appearance', { values: patch, account }), (result) => {
       if (state.account !== account || state.accountRevision !== revision) return;
-      state.appearance = result; applySettings(); render();
+      state.appearance = result; applySettings(); refresh();
     });
   });
   return appearanceWrites;
 };
 
-function resizePanes(event, side) {
-  event.preventDefault();
-  const divider = event.currentTarget;
-  divider.setPointerCapture(event.pointerId);
-  divider.classList.add('active');
-  let width = side.getBoundingClientRect().width;
-  const move = (moved) => {
-    width = Math.max(0, Math.min(innerWidth - 7, moved.clientX));
-    side.classList.toggle('collapsed', width < 80);
-    side.style.width = (width < 80 ? 0 : width) + 'px';
+function panelDivider(side) {
+  const title = t('Double view');
+  const divider = h('div', {class:'divider', role:'separator', tabindex:0, 'aria-orientation':'vertical',
+    'aria-controls':side.id, 'aria-label':title, 'aria-haspopup':'dialog', 'aria-valuemin':0,
+    'aria-valuemax':100, title:title + ' · ' + t('Menú')});
+  const direction = () => (document.documentElement.dir === 'rtl') !== root.classList.contains('swapped') ? -1 : 1;
+  function setWidth(width) {
+    side.classList.toggle('collapsed', width === 1);
+    side.style.width = width >= 2 ? Math.min(width, innerWidth - 7) + 'px' : '';
+    divider.setAttribute('aria-valuenow', width === 1 ? 0 : width >= 2 ? Math.min(100, Math.round(width * 100 / innerWidth)) : 34);
+  }
+  setWidth(Number(state.appearance?.side_width) || 0);
+  // Only change layout. Do not detach the composer, reset scroll or reopen the chat.
+  function refresh() {
+    if (!divider.isConnected || listCoversAll()) return render();
+    root.classList.toggle('swapped', !!state.appearance?.presentation?.swap_panels);
+    setWidth(Number(state.appearance?.side_width) || 0);
+  }
+  const reset = () => saveLook({side_width:0}, refresh);
+  const swap = () => saveLook(look => ({presentation_changes:{swap_panels:!look.presentation?.swap_panels}}), refresh);
+  const menu = () => {
+    if (divider.isConnected && !state.locked && !root.inert)
+      sheet(title, [[t('Reset panel sizes'), reset], [t('Swap panels'), swap]]);
   };
-  const done = () => {
-    divider.removeEventListener('pointermove', move);
+  const clamp = width => Math.max(0, Math.min(4000, innerWidth - 7, Math.round(width)));
+  const commit = width => saveLook({side_width:width < 80 ? 1 : width}, refresh);
+  let press, held = false;
+  // Touch release after a hold must not synthesize a click on the newly opened sheet.
+  divider.addEventListener('touchend', event => { if (held) event.preventDefault(); }, {passive:false});
+  divider.ondblclick = reset;
+  divider.oncontextmenu = event => {
+    event.preventDefault();
+    if (!press) menu();
+  };
+  divider.onkeydown = event => {
+    if (['Enter',' ','ContextMenu'].includes(event.key) || (event.shiftKey && event.key === 'F10')) menu();
+    else if (event.key === 'Home') reset();
+    else if (['ArrowLeft','ArrowRight'].includes(event.key)) {
+      const delta = direction() * (event.key === 'ArrowLeft' ? -1 : 1);
+      commit(clamp(side.offsetWidth + (side.offsetWidth ? 24 : 100) * delta));
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  divider.onpointerdown = event => {
+    if (event.button !== 0 || !event.isPrimary || press) return;
+    event.preventDefault();
+    held = false;
+    divider.setPointerCapture(event.pointerId);
+    divider.classList.add('active');
+    const start = side.getBoundingClientRect().width;
+    press = {id:event.pointerId, x:event.clientX, y:event.clientY, start, sign:direction(),
+      timer:setTimeout(() => {
+        held = press.menu = true;
+        divider.classList.remove('active');
+        menu();
+      }, gestureValue('long_press_ms', 500))};
+  };
+  divider.onpointermove = event => {
+    if (event.pointerId !== press?.id || press.menu) return;
+    const dx = event.clientX - press.x;
+    if (press.width === undefined && Math.hypot(dx, event.clientY - press.y) < dragDistance(5)) return;
+    clearTimeout(press.timer);
+    if (!dx && press.width === undefined) return;
+    press.width = clamp(press.start + dx * press.sign);
+    setWidth(press.width < 80 ? 1 : press.width);
+  };
+  divider.onpointerup = divider.onpointercancel = divider.onlostpointercapture = event => {
+    if (event.pointerId !== press?.id) return;
+    const {timer,width} = press;
+    press = null;
+    clearTimeout(timer);
     divider.classList.remove('active');
-    // 1 = the list is hidden; a width close to the screen hides the chat instead.
-    saveLook({ side_width: width < 80 ? 1 : Math.round(width) });
+    if (width === undefined || !divider.isConnected) return;
+    if (event.type === 'pointerup') commit(width);
+    else setWidth(Number(state.appearance?.side_width) || 0);
   };
-  divider.addEventListener('pointermove', move);
-  divider.addEventListener('pointerup', done, { once: true });
-  divider.addEventListener('pointercancel', done, { once: true });
+  return divider;
 }
 
 const windowLayer = document.body.appendChild(h('div', { id: 'windows' }));
@@ -6580,7 +7378,7 @@ function drawWindowMessages(win, toBottom) {
   if (!body || !win.opened || win.forumChat) return;
   const stick = toBottom || body.scrollHeight - body.scrollTop - body.clientHeight < 80;
   // Same reuse as the main chat: unchanged messages keep their node and picture.
-  const context = [state.language, state.settings?.ascii_text, state.settings?.show_seconds, state.settings?.photo_previews, win.translate || ''].join('|');
+  const context = [state.language, state.settings?.ascii_text, state.settings?.show_seconds, state.settings?.photo_previews, win.translate || '', win.translate ? translationScope() : ''].join('|');
   body.classList.toggle('bubbles', !!state.settings?.bubbles);
   if (!win.nodeCache || win.nodeCache.context !== context) win.nodeCache = { context, nodes: new Map() };
   const kept = new Map();
@@ -6588,7 +7386,7 @@ function drawWindowMessages(win, toBottom) {
     const key = JSON.stringify(message) + '\u0001' + JSON.stringify(win.translated?.[message.id] ?? null) + (win.originals?.has(message.id) ? 1 : 0);
     const known = win.nodeCache.nodes.get(message.id);
     const node = known && known.key === key && !kept.has(message.id) ? known.node : windowMessage(win, message);
-    groupSender(node, message, visible[index-1], visible[index+1], win.kind === 'group');
+    groupSender(node, message, visible[index-1], visible[index+1], win.kind === 'group', isSavedChat(win.chat || win));
     kept.set(message.id, { key, node });
     return node;
   });
@@ -6631,12 +7429,12 @@ function windowMessage(win, message) {
   return node;
 }
 function windowMessageMenu(win, message) {
-  sheet(t('Mensaje'), [
-    [t('Responder'), () => {
+  actionSheet('message', t('Mensaje'), [
+    ['reply', t('Responder'), () => {
       if (!win.opened || !win.draftReady || draftSends.has(draftKey(win.peer))) return;
       win.reply = message; drawWindowContext(win); saveWindowDraft(win); win.node?.querySelector('textarea')?.focus();
     }],
-    [t('Copiar'), () => copy(message.visual ? message.caption || '' : message.text || '')],
+    !message.protected && !win.chat?.protected && !win.protected && ['copy', t('Copiar'), () => copy(message.visual ? message.caption || '' : message.text || '')],
     ...deletionItems(win, state.chats.find(chat => chat.id === win.peer) || win.chat || win, [message]),
   ], [...new Set([state.settings?.quick_reaction || '👍', ...QUICK])]
     .map(value => [reactionEmoji(value), () => react(message, value, win.peer)]));
@@ -6807,6 +7605,64 @@ function chatBackgroundMenu(chat) {
   openWallpaperMenu(chat);
 }
 
+// The whole ramp is one edit. Cancel, switching account and locking never
+// leave an intermediate colour in storage. Contact cards own their outer draft.
+function rampEditor(label, initial, changed, moving) {
+  const values = initial.slice();
+  const box = h('div',{class:'ramp-editor'});
+  const [toggle, motion] = check(t('Animate gradient'), moving);
+  toggle.classList.add('ramp-toggle');
+  motion.onchange = () => update();
+  const preview = h('div',{class:'ramp-preview','aria-hidden':'true'});
+  const update = () => {
+    preview.style.background = rampPaint(values, '', motion.checked) || values[0] || '';
+    preview.classList.toggle('moving', validRamp(values) && motion.checked);
+    changed(values.slice(), motion.checked);
+  };
+  function draw() {
+    preview.style.background = rampPaint(values, '', motion.checked) || values[0] || '';
+    box.replaceChildren(preview,...values.map((color,i) => h('div',{class:'ramp-stop'},
+      h('input',{type:'color',value:color,'aria-label':label + ' ' + (i+1),
+        oninput:e => { values[i] = e.target.value; update(); }}),
+      values.length > 1 && symbolButton('−',t('Remove')+' '+(i+1),() => {values.splice(i,1);update();draw();}))),
+      values.length < 4 && symbolButton('+', t('Add'), () => {
+        values.push(values[values.length - 1] === '#ffffff' ? '#000000' : '#ffffff'); update(); draw();
+      }));
+    toggle.hidden = !validRamp(values);
+    preview.classList.toggle('moving', !toggle.hidden && motion.checked);
+    box.append(toggle);
+  }
+  draw();
+  return box;
+}
+function rampButton(key,label,first,last) {
+  const current = state.appearance?.color_stops?.[key];
+  const initial = validRamp(current) ? current : [first,last].filter(c => /^#[0-9a-f]{6}$/i.test(c));
+  if (!initial.length) initial.push('#808080');
+  const title = t('Color / gradient') + ' · ' + label;
+  const control = symbolButton('＋',title,() => {
+    const owner = state.account, revision = state.accountRevision;
+    let values = initial.slice();
+    let moving = rampMoves(key);
+    const editor = rampEditor(label,values,(v,on) => {values = v; moving = on;},moving);
+    formSheet(title,[editor,button(t('Restablecer'),() => {
+      values = []; editor.replaceChildren(t('Default'));
+    })],t('Guardar'),async () => {
+      if (!editor.isConnected || state.locked || state.account !== owner || state.accountRevision !== revision) return false;
+      return Boolean(await saveLook(current => {
+        const patch = {color_stops:{[key]:values}};
+        if (validRamp(values) && rampMoves(key,current.presentation) !== moving) {
+          patch.presentation_changes = {color_motion_exceptions:rampMotionEdit(current.presentation, {[key]:moving})};
+        }
+        return patch;
+      }));
+    });
+  });
+  control.dataset.ramp = key;
+  if (validRamp(initial)) control.style.backgroundImage = rampPaint(initial);
+  return control;
+}
+
 function appearanceSection(save) {
   const settings = state.settings, look = state.appearance || {};
   const theme = document.documentElement.dataset.theme || 'dark';
@@ -6814,6 +7670,8 @@ function appearanceSection(save) {
     h('input', { type: 'color', 'aria-label':label, 'data-color': key,
       value: settings[key] || getComputedStyle(document.documentElement).getPropertyValue('--' + fallback).trim() || PALETTES[theme][fallback],
       onchange: (event) => save({ [key]: event.target.value }) }),
+    !key.endsWith('_end_color') && rampButton('s:'+key,label,settings[key] || PALETTES[theme][fallback],
+      settings[key.replace('_color','_end_color')]),
     settings[key] ? button('x', () => save({ [key]: '' })) : null);
   const slider = (key, label) => h('div', {class: 'setting effect-setting'}, h('span', {}, label),
     numericSlider(label, settings[key] || 0, 0, settings.radius_max || 48, value => save({[key]: value}), 48));
@@ -6855,6 +7713,7 @@ function appearanceSection(save) {
     view: h('div', { class: 'setting' }, h('span', {}, t('View')), h('select', { onchange: (event) => saveLook({ layout: event.target.value }) },
       [['auto', t('Automatic')], ['single', t('Single view')], ['double', t('Double view')]].map(([value, label]) =>
         h('option', { value, selected: (look.layout || 'auto') === value }, label)))),
+    sections: splitSectionSettings(look),
     reset: button(t('Reset panel sizes'), () => {
       state.windows.forEach((win, index) => Object.assign(win, defaultGeometry(index)));
       saveLook({ side_width: 0, windows: state.windows.map((win) => ({ peer: win.peer, name: win.name, docked: win.docked, x: win.x, y: win.y, w: win.w, h: win.h })) });
@@ -7243,10 +8102,11 @@ function stickerCover(pack) {
     onerror: event => event.target.replaceWith(fallback())}), stickerUrl(pack.cover)) : fallback();
 }
 
-function stickerConfirm(panel, label, action) {
+function stickerConfirm(panel, label, action, declined = null) {
   const previous = document.activeElement;
-  const cancel = () => { overlay.remove(); previous?.focus({preventScroll: true}); };
-  const yes = button(t('Confirm'), () => { cancel(); action(); }, 'danger');
+  const restore = () => { overlay.remove(); previous?.focus({preventScroll: true}); };
+  const cancel = () => { restore(); declined?.(); };
+  const yes = button(t('Confirm'), () => { restore(); action(); }, 'danger');
   const no = button(t('Cancelar'), cancel);
   const overlay = h('div', {class: 'sticker-preview', role: 'alertdialog', 'aria-label': label,
     onclick: event => { if (event.target === overlay) cancel(); },
@@ -7993,28 +8853,28 @@ function messageMenu(message) {
   // A photo's or video's words are its caption.
   const words = (message.visual ? message.caption : message.text) || '';
   const items = [
-    [t('Responder'), () => startReply(message)],
-    ...(!message.protected && !state.open.chat.protected ? [[t('Copy text'), () => copy(words)],
-      [t('Select text'), () => selectTextSheet(message)]] : []),
+    ['reply', t('Responder'), () => startReply(message)],
+    ...(!message.protected && !state.open.chat.protected ? [['copy', t('Copy text'), () => copy(words)],
+      ['select_text', t('Select text'), () => selectTextSheet(message)]] : []),
     ...(!isSecret && !message.service && words && !state.editing && !state.attachments.length &&
       (!state.open.thread || state.open.topic) && !message.protected && !state.open.chat.protected ?
-        [[t('Quote selection'),()=>selectTextSheet(message,true)]] : []),
+        [['quote', t('Quote selection'),()=>selectTextSheet(message,true)]] : []),
   ];
   const open = state.open, chat = open.chat, revision = state.accountRevision;
   if (!isSecret && message.gif && !chat.protected && !message.protected)
-    items.push([t('Saved GIFs'),()=>telegramTools('gif',open.peer,open.topic?.id,{message_id:message.id})]);
+    items.push(['gif', t('Saved GIFs'),()=>telegramTools('gif',open.peer,open.topic?.id,{message_id:message.id})]);
   if (!isSecret && message.effect_id)
-    items.push([t('Replay effect'),()=>telegramTools('effects',open.peer,open.topic?.id,{message_id:message.id})]);
+    items.push(['effect', t('Replay effect'),()=>telegramTools('effects',open.peer,open.topic?.id,{message_id:message.id})]);
   if (chat.kind==='group' && message.sender_id>0 && chat.can_admin)
-    items.push([t('Member tags'),()=>telegramTools('tags',open.peer,null,{user_id:message.sender_id})]);
+    items.push(['tags', t('Member tags'),()=>telegramTools('tags',open.peer,null,{user_id:message.sender_id})]);
   if (isSavedChat(chat) && !open.thread && !message.service && message.id > 0) {
-    items.unshift([t('Edit tags'), ()=>savedTagEditor(message,open.peer,
+    items.unshift(['saved_tags', t('Edit tags'), ()=>savedTagEditor(message,open.peer,
       ()=>state.accountRevision === revision && state.open === open && !state.locked && state.view === 'chat')]);
   }
   if (message.out && !message.service && !isSavedChat(chat) && !open.isSelf && message.date &&
       Date.now()/1000 - message.date <= 7*86400 && (chat.kind === 'group' || (chat.kind === 'user' && message.read))) {
     const current = () => state.open === open && state.accountRevision === revision && !state.locked;
-    items.push([t('Read time'), async () => {
+    items.push(['read_time', t('Read time'), async () => {
       if (!current()) return;
       const data = await attempt(() => api('message_read_details', {account:state.account,
         peer:open.peer, id:message.id, group:chat.kind === 'group'}));
@@ -8029,25 +8889,25 @@ function messageMenu(message) {
   const ids = message.kind === 'sticker' && message.sticker_id ? [message.sticker_id] :
     Array.from(new Set((message.custom_emojis || []).map(([id]) => id)));
   const packs = ids.length ? api('message_packs', {ids}).catch(() => []) : null;
-  if (packs) items.push([t('View pack'), () => packView({id: ids[0]}, message.kind !== 'sticker', packs), 'message-packs']);
+  if (packs) items.push(['pack', t('View pack'), () => packView({id: ids[0]}, message.kind !== 'sticker', packs), 'message-packs']);
   if (!isSecret && !message.service && (message.visual ? message.caption : message.text) && message.kind !== 'poll') items.push(
-    [t('Translation'), () => translateMessage(message)], [t('Summarize with Telegram AI'), () => summarizeMessage(message)]);
-  if (!isSecret && (message.voice || message.round)) items.push([t('Transcribe audio'), () => transcribeMessage(message)]);
+    ['translate', t('Translation'), () => translateMessage(message)], ['summarize', t('Summarize with Telegram AI'), () => summarizeMessage(message)]);
+  if (!isSecret && (message.voice || message.round)) items.push(['transcribe', t('Transcribe audio'), () => transcribeMessage(message)]);
   if (!message.protected && !chat.protected && message.kind && !message.service && message.kind !== 'poll') items.push(
-    [t('Open'), () => openFile(message)], [t('Save'), () => openFile(message, state.open.peer, 'save')],
-    [t('Share'), () => openFile(message, state.open.peer, 'share')]);
+    ['open', t('Open'), () => openFile(message)], ['save', t('Save'), () => openFile(message, state.open.peer, 'save')],
+    ['share', t('Share'), () => openFile(message, state.open.peer, 'share')]);
   if (!isSecret && message.edit_text != null && (!message.edit_until || message.edit_until > Date.now() / 1000))
-    items.push([t('Editar'), () => beginMessageEdit(message)]);
+    items.push(['edit', t('Editar'), () => beginMessageEdit(message)]);
   if (!isSecret && !message.protected && !state.open.chat.protected && message.kind === 'audio' && message.id>0) {
-    items.push(soundAction(message,open.peer));
+    items.push(['tone', ...soundAction(message,open.peer)]);
   }
   if (!isSecret && !message.protected && !state.open.chat.protected && message.kind === 'audio' && !message.voice) {
-    items.push([t('Add to profile'), addSongFromChat(message, state.open.peer)]);
+    items.push(['profile_music', t('Add to profile'), addSongFromChat(message, state.open.peer)]);
   }
   const links = words.match(WEB_LINK) || [];
   if (links.length) {
     const url = /^https?:/i.test(links[0]) ? links[0] : 'https://' + links[0];
-    items.push([t('Open link'), () => openUrl(url)], [t('Copy link'), () => copy(url)]);
+    items.push(['open_link', t('Open link'), () => openUrl(url)], ['copy_link', t('Copy link'), () => copy(url)]);
   }
   const thread = state.open.thread;
   if (thread) {
@@ -8055,20 +8915,20 @@ function messageMenu(message) {
     const location = thread.channel.username || (source.startsWith('-100') ? 'c/' + source.slice(4) : '');
     if (location) {
       const url = 'https://t.me/' + location + '/' + thread.post + (message.id === thread.root ? '' : '?comment=' + message.id);
-      items.push([t('Copy link'), () => copy(url)]);
+      items.push(['copy_comment', t('Copy link') + ' · ' + t('Comments'), () => copy(url)]);
     }
   }
-  if (!isSecret && !message.protected && !chat.protected) items.push([t('Reenviar'), () => chooseForwardTarget({peer: state.open.peer, id: message.id})],
-    [t('Save to Saved Messages'), () => attempt(() => api('save_to_saved', { peer: state.open.peer, id: message.id }), (result) => {
+  if (!isSecret && !message.protected && !chat.protected) items.push(['forward', t('Reenviar'), () => chooseForwardTarget({peer: state.open.peer, id: message.id})],
+    ['save_messages', t('Save to Saved Messages'), () => attempt(() => api('save_to_saved', { peer: state.open.peer, id: message.id }), (result) => {
       if (result && result.queued) queuedNote(result); else toast(t('Saved.'));
     })]);
-  if (!isSecret) items.push([t('Fijar'), () => attempt(() => api('pin_message', { peer: state.open.peer, id: message.id }), queuedNote)]);
+  if (!isSecret) items.push(['pin', t('Fijar'), () => attempt(() => api('pin_message', { peer: state.open.peer, id: message.id }), queuedNote)]);
   if (!isSecret && !message.out && !message.service)
-    items.push([t('Denunciar mensaje'), () => reportMessage(state.account, state.open.peer, message.id)]);
-  items.push([t('Select'), () => toggleSelected(message)]);
-  if (!isSecret) items.push([t('Reactions'), () => reactionPicker(message)]);
+    items.push(['report', t('Denunciar mensaje'), () => reportMessage(state.account, state.open.peer, message.id)]);
+  items.push(['select', t('Select'), () => toggleSelected(message)]);
+  if (!isSecret) items.push(['react', t('Reactions'), () => reactionPicker(message)]);
   items.push(...deletionItems(state.open, state.open.chat, [message]));
-  sheet(t('Mensaje'), items, isSecret ? [] : QUICK.map((emoji) => [emoji, () => react(message, emoji)]));
+  actionSheet('message', t('Mensaje'), items, isSecret ? [] : QUICK.map((emoji) => [emoji, () => react(message, emoji)]));
   if (packs) {
     const item = document.querySelector('#sheet-layer .message-packs');
     if (item) packs.then(groups => {
@@ -8112,7 +8972,7 @@ async function reactionPicker(message) {
   const row = h('div', { class: 'quick custom-reactions' }, (data.custom || []).map((id) =>
     h('button', { onclick: () => { closeSheet(); reactHere(id); } }, customEmoji(id, '◆', false))),
     h('button', { title: t('Custom emoji'), onclick: () => stickerPicker(true, (doc) => reactHere(doc.id)) }, '+'));
-  panel.insertBefore(row, panel.querySelector('.item'));
+  panel.insertBefore(row, panel.querySelector(':scope > .menu-featured, :scope > .item'));
 }
 
 function deletionItems(view, chat, messages, clearSelection = null) {
@@ -8125,7 +8985,7 @@ function deletionItems(view, chat, messages, clearSelection = null) {
   const current = () => !state.locked && account === state.account && revision === state.accountRevision &&
     (floating ? state.windows.includes(view) && view.account === account : state.open === view);
   const selected = !!clearSelection;
-  const choice = (everyone, label) => [t(label), () => {
+  const choice = (everyone, label) => [everyone ? 'delete_everyone' : 'delete', t(label), () => {
     if (!current()) return;
     let used = false;
     const question = t(everyone ? 'Delete this message for everyone?' : 'Delete this message for you?');
@@ -8236,9 +9096,339 @@ function activateSheet(layer) {
   };
 }
 
-function sheet(title, items, quick = null, native = true) {
+function actionLabels(kind) {
+  switch (kind) {
+    case 'chat': return [
+      ['preview',t('Preview')],
+      ['select',t('Select')],
+      ['read',t('Marcar como leido')],
+      ['pin',t('Fijar')],
+      ['mute',t('Silenciar')],
+      ['notifications',t('Notifications')],
+      ['archive',t('Archivar')],
+      ['folder',t('Add to folder')],
+      ['move_up',t('Move pin up')],
+      ['move_down',t('Move pin down')],
+      ['call',t('Call')],
+      ['video',t('Video call')],
+      ['conference',t('Conference call')],
+      ['group_call',t('Group call')],
+      ['start_secret',t('Iniciar chat secreto')],
+      ['secret_key',t('Clave de cifrado y autodestrucción')],
+      ['export',t('Exportar chat')],
+      ['profile',t('Profile')],
+      ['search',t('Buscar en el chat')],
+      ['tv',t('Mostrar en Apple TV')],
+      ['tv_disconnect',t('Desconectar Apple TV')],
+      ['media',t('Shared media')],
+      ['forum_view',t('Forum view')],
+      ['tools',t('Telegram tools')],
+      ['calendar',t('Media calendar')],
+      ['admin',t('Requests and recent actions')],
+      ['stats',t('Statistics')],
+      ['shortcuts',t('Quick replies')],
+      ['pinned',t('Pinned messages')],
+      ['scheduled',t('Scheduled messages')],
+      ['wallpaper',t('Chat background')],
+      ['new_window',t('Open chat in new window')],
+      ['clear',t('Clear history')],
+      ['close_secret',t('Cerrar chat secreto')],
+      ['leave',t('Leave')],
+      ['delete',t('Delete chat')],
+    ];
+    case 'chats': return [
+      ['folders',t('Edit folders')],
+      ['downloads',t('Descargas')],
+      ['contacts',t('Contactos')],
+      ['news',t('Noticias')],
+      ['stories',t('Stories')],
+      ['calls',t('Calls')],
+      ['saved',t('Saved Messages')],
+      ['new_chat',t('Nuevo chat')],
+      ['new_group',t('Nuevo grupo')],
+      ['new_channel',t('New channel')],
+      ['archive',t('Archivados')],
+      ['show_archive',t('Show archived chats')],
+      ['designs',t('Diseños')],
+      ['settings',t('Ajustes')],
+      ['accounts',t('Cuentas')],
+      ['add_account',t('Añadir cuenta')],
+      ['reconnect',t('Reconnect')],
+      ['restart',t('Restart the app')],
+      ['quit',t('Quit Tg-As')],
+    ];
+    case 'conversation': return [
+      ['as_messages',t('View as Messages')],
+      ['as_chats',t('View as Chats')],
+      ['search_tags',t('Search Saved Messages')],
+      ['call',t('Call')],
+      ['video',t('Video call')],
+      ['conference',t('Conference call')],
+      ['group_call',t('Group call')],
+      ['start_secret',t('Iniciar chat secreto')],
+      ['secret_key',t('Clave de cifrado y autodestrucción')],
+      ['export',t('Exportar chat')],
+      ['profile',t('Profile')],
+      ['search',t('Buscar en el chat')],
+      ['tv',t('Mostrar en Apple TV')],
+      ['tv_disconnect',t('Desconectar Apple TV')],
+      ['media',t('Shared media')],
+      ['forum_view',t('Forum view')],
+      ['tools',t('Telegram tools')],
+      ['calendar',t('Media calendar')],
+      ['admin',t('Requests and recent actions')],
+      ['stats',t('Statistics')],
+      ['shortcuts',t('Quick replies')],
+      ['pin',t('Pinned messages')],
+      ['scheduled',t('Scheduled messages')],
+      ['wallpaper',t('Chat background')],
+      ['translate',t('Automatic translation (Premium)')],
+      ['new_window',t('Open chat in new window')],
+      ['discussion',t('Debate vinculado')],
+      ['topics',t('Todos los temas')],
+      ['display_name',t('Nombre visible de la app')],
+      ['share',t('Share contact')],
+      ['mute',t('Silenciar')],
+      ['notifications',t('Notifications')],
+      ['pin_chat',t('Fijar')],
+      ['archive',t('Archivar')],
+      ['folder',t('Add to folder')],
+      ['clear',t('Clear history')],
+      ['close_secret',t('Cerrar chat secreto')],
+      ['leave',t('Leave')],
+      ['delete',t('Delete chat')],
+    ];
+    case 'chat_selection': return [
+      ['select_all',t('Select all')],
+      ['archive',t('Archivar')],
+      ['unarchive',t('Desarchivar')],
+      ['mute',t('Silenciar')],
+      ['unmute',t('Activar sonido')],
+      ['read',t('Marcar como leido')],
+      ['unread',t('Marcar como no leido')],
+      ['pin',t('Fijar')],
+      ['unpin',t('Desfijar')],
+      ['folder',t('Add to folder')],
+      ['delete',t('Delete chat')],
+    ];
+    case 'message_selection': return [
+      ['select_all',t('Select all')],
+      ['copy',t('Copy text')],
+      ['forward',t('Forward message')],
+      ['save_messages',t('Save to Saved Messages')],
+      ['delete',t('Delete for me')],
+      ['delete_everyone',t('Delete for everyone')],
+    ];
+    case 'contact_selection': return [
+      ['select_all',t('Select all')],
+      ['share',t('Share contact')],
+      ['new_group',t('Nuevo grupo con seleccionados')],
+      ['profile',t('Contact card')],
+    ];
+    case 'message': return [
+      ['saved_tags',t('Edit tags')],
+      ['reply',t('Responder')],
+      ['copy',t('Copy text')],
+      ['select_text',t('Select text')],
+      ['quote',t('Quote selection')],
+      ['gif',t('Saved GIFs')],
+      ['effect',t('Replay effect')],
+      ['tags',t('Member tags')],
+      ['read_time',t('Read time')],
+      ['pack',t('View pack')],
+      ['translate',t('Translation')],
+      ['summarize',t('Summarize with Telegram AI')],
+      ['transcribe',t('Transcribe audio')],
+      ['open',t('Open')],
+      ['save',t('Save')],
+      ['share',t('Share')],
+      ['edit',t('Editar')],
+      ['tone',t('Save for notifications')],
+      ['profile_music',t('Add to profile')],
+      ['open_link',t('Open link')],
+      ['copy_link',t('Copy link')],
+      ['copy_comment',t('Copy link') + ' · ' + t('Comments')],
+      ['forward',t('Reenviar')],
+      ['save_messages',t('Save to Saved Messages')],
+      ['pin',t('Fijar')],
+      ['report',t('Denunciar mensaje')],
+      ['select',t('Select')],
+      ['react',t('Reactions')],
+      ['delete',t('Delete for me')],
+      ['delete_everyone',t('Delete for everyone')],
+    ];
+    case 'news': return [
+      ['more',t('More like this')],
+      ['less',t('Less like this')],
+      ['share',t('Share')],
+    ];
+    default: return [];
+  }
+}
+// Only operate on the actions offered by the current chat, account and message.
+// Saved identifiers never provide a callback or bypass a permission check.
+function menuLayout(kind, items, p = state.appearance?.presentation || {}) {
+  const tokens = (p['menu_' + kind] || '').split(',').filter(Boolean);
+  const position = new Map(), hidden = new Set();
+  for (const token of tokens) {
+    const id = token.replace(/^-/, '');
+    if (position.has(id)) continue;
+    position.set(id, position.size);
+    if (token.startsWith('-') && id !== 'settings') hidden.add(id);
+  }
+  const rank = id => position.get(id) ?? position.size;
+  const rows = items.filter(Boolean).sort(([a],[b]) => rank(a) - rank(b));
+  const top = p['menu_top_' + kind] || '';
+  const defaults = kind === 'news' ? ['more','less'] : [];
+  const known = defaults.length || kind === 'message' ? new Set(actionLabels(kind).map(([id]) => id)) : new Set();
+  const savedPins = top.replace(/^!/, '').split(',').filter(Boolean);
+  const pins = top ? savedPins.filter(id => known.has(id) && !hidden.has(id)).slice(0,4) : defaults.filter(id => !hidden.has(id));
+  return {rows, hidden, pins, savedPins, enabled: top ? !top.startsWith('!') : !!defaults.length, tokens};
+}
+function orderedActions(kind, items) {
+  const {rows, hidden, pins, enabled} = menuLayout(kind, items);
+  const shown = rows.filter(([id]) => !hidden.has(id));
+  const featured = enabled ? pins.map(key => shown.find(([id]) => id === key)).filter(Boolean) : [];
+  return [featured, shown.filter(row => !featured.includes(row))];
+}
+function actionSheet(kind, title, items, quick = null) {
+  const [top, regular] = orderedActions(kind, items);
+  const actions = rows => rows.map(([, ...action]) => action);
+  sheet(title, actions(regular), quick, true, actions(top));
+}
+function actionMenuSettings() {
+  const titles = {chat:'Chats', message:'Mensaje', chats:'Chat list header', conversation:'Chat header',
+    chat_selection:'Selected chats', message_selection:'Selected messages', contact_selection:'Selected contacts', news:'Noticias'};
+  return h('div', {class:'section'}, h('h4', {}, t('Action menus')),
+    Object.entries(titles).map(([kind,key]) => h('button', {class:'btn', 'data-edit-menu':kind,
+      onclick:() => editActionMenu(kind,t(key))}, t(key))));
+}
+function editActionMenu(kind, title) {
+  const features = kind === 'message' || kind === 'news';
+  const lines = actionLabels(kind);
+  const available = lines.filter(([id]) => {
+    if (id === 'designs') return WINDOW_CHAT === null && !state.designVisit && state.designChoices?.length > 1;
+    if (id === 'quit') return PLATFORM === 'Android';
+    if (id === 'tv' || id === 'tv_disconnect') return PLATFORM === 'iOS';
+    return true;
+  });
+  const labels = new Map(available);
+  const original = menuLayout(kind, available);
+  let draft = original, touched = false, featuredChanged = false;
+  const list = h('div', {class:'edit-actions'}), featured = h('div', {class:'edit-featured'});
+  function move(rows, from, to) {
+    if (to < 0 || from === to || to >= rows.length) return;
+    rows.splice(to, 0, rows.splice(from,1)[0]);
+    if (rows === draft.pins) featuredChanged = true;
+    else touched = true;
+  }
+  function handle(rows, index) {
+    const grip = h('span', {class:'menu-grip', 'aria-hidden':'true'}, '☰');
+    let active;
+    const finish = event => {
+      if (event.pointerId !== active) return;
+      active = null;
+      draw();
+    };
+    grip.onpointerdown = event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      event.preventDefault();
+      active = event.pointerId;
+      grip.setPointerCapture(active);
+      grip.parentElement.classList.add('moving');
+    };
+    grip.onpointermove = event => {
+      if (event.pointerId !== active) return;
+      const row = grip.parentElement, parent = row.parentElement;
+      const panel = parent.closest('.sheet'), box = panel.getBoundingClientRect();
+      if (event.clientY < box.top + 44) panel.scrollTop -= 12;
+      if (event.clientY > box.bottom - 44) panel.scrollTop += 12;
+      const nodes = [...parent.children].sort((a,b) => +a.style.order - +b.style.order);
+      const target = nodes.reduce((n, other) => {
+        if (row === other) return n;
+        const bounds = other.getBoundingClientRect();
+        return n + (event.clientY > bounds.top + bounds.height / 2 ? 1 : 0);
+      }, 0);
+      if (target === index) return;
+      move(rows,index,target);
+      nodes.splice(target,0,nodes.splice(index,1)[0]);
+      // Keep pointer capture on touch screens by leaving the handle attached.
+      nodes.forEach((element,i) => { element.style.order = i; });
+      index = target;
+    };
+    grip.onlostpointercapture = grip.onpointerup = grip.onpointercancel = finish;
+    return grip;
+  }
+  function row(rows, i, id, pinned) {
+    const shown = !draft.hidden.has(id), label = labels.get(id) || id;
+    const picked = draft.pins.includes(id);
+    const change = () => {
+      if (shown) draft.hidden.add(id); else draft.hidden.delete(id);
+      if (shown && picked) { draft.pins.splice(draft.pins.indexOf(id),1); featuredChanged = true; }
+      touched = true; draw();
+    };
+    const pin = () => {
+      if (picked) draft.pins.splice(draft.pins.indexOf(id),1);
+      else if (shown && draft.pins.length < 4) draft.pins.push(id);
+      featuredChanged = true; draw();
+    };
+    const arrow = by => {
+      move(rows,i,i+by); draw();
+      (pinned ? featured : list).children[i+by]?.querySelector('button')?.focus();
+    };
+    return h('div', {class:'edit-action', 'data-action':id},
+      handle(rows,i),
+      pinned ? h('span',{class:'action-name'},label) : h('button', {class:'action-name', 'aria-pressed':String(shown),
+        disabled:id === 'settings',onclick:change}, (shown ? '✓ ' : '○ ') + label),
+      features && draft.enabled ?
+        symbolButton(picked?'★':'☆',t(picked?'Remove highlight':'Highlight action')+' · '+label,pin,
+          !shown || (!picked && draft.pins.length >= 4)) : null,
+      symbolButton('↑',t('Subir')+' · '+label,()=>arrow(-1),i===0),
+      symbolButton('↓',t('Bajar')+' · '+label,()=>arrow(1),i===rows.length-1));
+  }
+  const toggle = h('button',{class:'btn',onclick:()=>{
+    draft.enabled = !draft.enabled; featuredChanged = true;
+    if (draft.enabled && !draft.pins.length) {
+      draft.pins = (kind === 'message' ? ['reply','copy','forward'] : ['more','less']).filter(id=>!draft.hidden.has(id));
+    }
+    draw();
+  }});
+  function draw() {
+    toggle.setAttribute('aria-pressed',String(draft.enabled));
+    toggle.textContent = (draft.enabled ? '✓ ' : '○ ') + t('Featured actions') + (draft.enabled ? ' · '+draft.pins.length+'/4' : '');
+    featured.replaceChildren(...(draft.enabled ? draft.pins.map((id,i)=>row(draft.pins,i,id,true)) : []));
+    list.replaceChildren(...draft.rows.map(([id],i)=>row(draft.rows,i,id,false)));
+  }
+  const restore = button(t('Restablecer'), () => {
+    draft = menuLayout(kind, available, {}); touched = featuredChanged = false; reset = true; draw();
+  });
+  let reset = false;
+  const account = state.account, revision = state.accountRevision;
+  draw();
+  formSheet(title,[h('p',{class:'muted small'},t('Tap to show or hide an action. Drag to reorder.')),
+    restore, features ? toggle : null, features ? featured : null, list],t('Guardar'), async () => {
+    if (account !== state.account || revision !== state.accountRevision || state.locked) return;
+    const patch = {};
+    if (touched || reset) {
+      const arranged = draft.rows.map(([id]) => (draft.hidden.has(id)?'-':'') + id);
+      // Keep the relative positions of actions available only in another design.
+      const saved = original.tokens.map(token => labels.has(token.replace(/^-/,'')) ? arranged.shift() : token);
+      patch['menu_'+kind] = touched ? saved.concat(arranged).join(',') :
+        original.tokens.filter(token => !labels.has(token.replace(/^-/,''))).join(',');
+    }
+    if (features && (featuredChanged || reset)) {
+      const current = featuredChanged ? draft.pins.slice() : [];
+      const pins = original.savedPins.map(id => labels.has(id) ? current.shift() : id).filter(Boolean).concat(current);
+      const disabled = featuredChanged && (!draft.enabled || !pins.length);
+      patch['menu_top_'+kind] = (disabled ? '!' : '') + pins.join(',');
+    }
+    if (Object.keys(patch).length) return Boolean(await saveLook({presentation_changes:patch}));
+  });
+}
+
+function sheet(title, items, quick = null, native = true, featured = []) {
   if (window.tgNativeDialogs?.sync()) return;
-  if (native && window.tgNativeDialogs?.menu(title, items, quick, () => sheet(title, items, quick, false))) {
+  if (native && !featured.length && window.tgNativeDialogs?.menu(title, items, quick, () => sheet(title, items, quick, false))) {
     ++sheetGeneration;
     return;
   }
@@ -8246,8 +9436,10 @@ function sheet(title, items, quick = null, native = true) {
   const panel = h('div', { class: 'sheet', onclick: (event) => event.stopPropagation() }, h('h3', {}, title));
   if (quick) panel.append(h('div', { class: 'quick' }, quick.map(([label, action]) =>
     h('button', { onclick: () => { closeSheet(); action(); } }, label))));
-  for (const [label, action, kind] of items) panel.append(h('button', { class: 'item' + (kind ? ' ' + kind : ''),
-    onclick: () => { closeSheet(); action(); } }, label));
+  const item = ([label, action, kind]) => h('button', { class: 'item' + (kind ? ' ' + kind : ''),
+    onclick: () => { closeSheet(); action(); } }, label);
+  if (featured.length) panel.append(h('div',{class:'menu-featured'},featured.map(item)));
+  for (const row of items) panel.append(item(row));
   panel.append(h('button', { class: 'item', onclick: closeSheet }, t('Cancelar')));
   layer.replaceChildren(panel);
   activateSheet(layer);
@@ -8359,11 +9551,11 @@ function drawContactSelection() {
   const clear = () => { state.contactSelection = null; drawContacts(); };
   bar.replaceChildren(h('span', { class: 'count' }, t('Selected') + ': ' + ids.length),
     bulkButtons(() => { state.contactSelection = new Set(state.visibleContacts || []); drawContacts(); }, clear),
-    button(t('Actions'), () => sheet(t('Selected') + ': ' + ids.length, [
-      [t('Select all'), () => { state.contactSelection = new Set(state.visibleContacts || ids); drawContacts(); }],
-      [t('Share contact'), () => { clear(); shareContacts(ids); }],
-      [t('Nuevo grupo con seleccionados'), () => newGroup(ids, clear)],
-      ids.length === 1 ? [t('Contact card'), () => openProfile(state.contacts.find((item) => item.id === ids[0]) || { id: ids[0], name: '' })] : null,
+    button(t('Actions'), () => actionSheet('contact_selection', t('Selected') + ': ' + ids.length, [
+      ['select_all', t('Select all'), () => { state.contactSelection = new Set(state.visibleContacts || ids); drawContacts(); }],
+      ['share', t('Share contact'), () => { clear(); shareContacts(ids); }],
+      ['new_group', t('Nuevo grupo con seleccionados'), () => newGroup(ids, clear)],
+      ids.length === 1 ? ['profile', t('Contact card'), () => openProfile(state.contacts.find((item) => item.id === ids[0]) || { id: ids[0], name: '' })] : null,
     ].filter(Boolean)), 'primary'), symbolButton('x', t('Cancelar'), clear));
   bar.hidden = false;
 }
@@ -8530,7 +9722,7 @@ async function contactCardAppearance(data) {
   if (!config || !active()) return;
   const editable = values => Object.fromEntries(Object.entries(values).map(([key, value]) =>
     [key, Array.isArray(value) ? value.slice() : value]));
-  let draft = editable(config.values);
+  let draft = editable(config.values), ramps = {}, motion = {};
   const draw = () => {
     const select = (key, label, choices) => labelled(label, h('select', {onchange: e => { draft[key] = e.target.value; }},
       choices.map(([value, name]) => h('option', {value, selected: draft[key] === value}, name))));
@@ -8538,11 +9730,30 @@ async function contactCardAppearance(data) {
       oninput: e => { draft[key] = e.target.valueAsNumber; }}));
     const color = (key, label) => {
       const input = h('input', {type: 'color', value: draft[key] || '#808080',
-        'aria-label': label, oninput: e => { draft[key] = e.target.value; inherit.disabled = false; }});
+        'aria-label': label, oninput: e => {
+          draft[key] = e.target.value; inherit.disabled = false;
+          const previous = ramps[id] ?? config.color_stops?.[id];
+          if (previous) ramps[id] = [draft[key], ...previous.slice(1)];
+          editor.replaceChildren(); expand.setAttribute('aria-expanded','false');
+        }});
+      const id = 'c:' + key, editor = h('div',{class:'card-ramp'});
+      const expand = symbolButton('＋',t('Color / gradient')+' · '+label,() => {
+        if (editor.childElementCount) editor.replaceChildren();
+        else {
+          const saved = ramps[id] ?? config.color_stops?.[id];
+          editor.append(rampEditor(label,saved?.length ? saved : [input.value],(values,on) => {
+            motion[id] = on;
+            ramps[id] = values; input.value = draft[key] = values[0]; inherit.disabled = false;
+          }, motion[id] ?? rampMoves(id,config)));
+        }
+        expand.setAttribute('aria-expanded',String(!!editor.childElementCount));
+      });
+      expand.dataset.ramp = id;
       const inherit = h('button', {type: 'button', class: 'btn', disabled: !draft[key], onclick: () => {
         draft[key] = ''; inherit.disabled = true; input.value = '#808080';
+        ramps[id] = []; editor.replaceChildren(); expand.setAttribute('aria-expanded','false');
       }}, t('Default'));
-      return h('div', {class: 'setting'}, h('span', {}, label), input, inherit);
+      return h('div',{},h('div', {class: 'setting'}, h('span', {}, label), input, expand, inherit), editor);
     };
     function orderControls(group, names, protectedKey) {
       const order = draft['contact_' + group + '_order'], hidden = draft['contact_hidden_' + group + 's'];
@@ -8583,16 +9794,25 @@ async function contactCardAppearance(data) {
       color('contact_accent', t('Acento del avatar')), color('contact_border_color', t('Borde de cabecera')),
       orderControls('section', Object.fromEntries(PROFILE_SECTIONS), 'settings'),
       orderControls('action', PROFILE_ACTIONS, 'manage'),
-      button(t('Restaurar ficha predeterminada'), () => { draft = editable(config.defaults); draw(); }),
+      button(t('Restaurar ficha predeterminada'), () => { draft = editable(config.defaults); motion = {}; ramps = Object.fromEntries(Object.keys(config.color_stops || {}).map(k => [k,[]])); draw(); }),
     ], t('Guardar'), async () => {
       if (!active()) return false;
       const invalid = document.querySelector('#sheet-layer input[type=number]:invalid');
       if (invalid) { invalid.reportValidity(); return false; }
       const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) =>
         JSON.stringify(value) !== JSON.stringify(config.values[key])));
+      if (Object.keys(ramps).length) changes.color_stops = ramps;
+      if (Object.keys(motion).length) changes.color_motion_exceptions = rampMotionEdit(config, motion);
       const saved = await attempt(() => api('contact_card_appearance', {account, changes}));
       if (!saved || !active()) return false;
-      state.profile.card = saved.values;
+      state.profile.card = {...saved.values,color_stops:saved.color_stops};
+      if (state.appearance?.presentation && saved.color_motion_exceptions != null) {
+        state.appearance.presentation.color_motion_exceptions = saved.color_motion_exceptions;
+        const current = state.appearance.color_stops ||= {};
+        for (const k of Object.keys(current)) if (k.startsWith('c:')) delete current[k];
+        Object.assign(current, saved.color_stops);
+        syncRampMotion();
+      }
       render();
       return true;
     });
@@ -8645,7 +9865,9 @@ function profileView() {
   // Header band: the profile colour (gradient) and its emoji pattern, as on desktop.
   const banner = state.appearance?.presentation?.peer_colors === false ? {} : data.banner || {};
   const card = data.card || {};
-  const headerColors = banner.colors?.length ? banner.colors : card.contact_background ? [card.contact_background] : [];
+  const ramps = card.color_stops || {};
+  const headerColors = banner.colors?.length ? banner.colors : validRamp(ramps['c:contact_background']) ?
+    ramps['c:contact_background'] : card.contact_background ? [card.contact_background] : [];
   const head = h('div', { class: 'profile-head' + (banner.colors && banner.colors.length ? ' coloured' : '') },
     h('div', { role: data.loading ? null : 'button', 'aria-label': t('Profile photo'), onclick: data.loading ? null : () => avatarViewer(data) }, avatar(data.id, data.name || '', 'big')),
     h('div', { class: 'profile-names' }, h('div', { class: 'name with-status' },
@@ -8663,7 +9885,7 @@ function profileView() {
   if (data.bot_has_main_app && data.bot_username) head.append(button(t('Open'), () => openBotApp(data), 'primary'));
   if (headerColors.length) {
     head.style.background = headerColors.length > 1
-      ? 'linear-gradient(135deg, ' + headerColors.join(', ') + ')' : headerColors[0];
+      ? rampPaint(headerColors, banner.colors?.length ? null : 'c:contact_background') : headerColors[0];
     if (!card.contact_text) profileHeaderContrast(head, headerColors, !!banner.pattern);
   }
   if (banner.pattern) head.append(h('div', { class: 'profile-pattern', 'aria-hidden': 'true',
@@ -8806,7 +10028,13 @@ function profileView() {
     const face = head.querySelector('.avatar');
     face.style.inlineSize = face.style.blockSize = card.contact_avatar_size + 'px';
     face.style.borderRadius = card.contact_round_avatar ? '50%' : '0';
-    if (card.contact_accent) face.style.background = card.contact_accent;
+    if (card.contact_accent) face.style.background = rampPaint(ramps['c:contact_accent'], 'c:contact_accent') || card.contact_accent;
+    if (card.contact_border_width && validRamp(ramps['c:contact_border_color']))
+      head.style.borderImage = rampPaint(ramps['c:contact_border_color'], 'c:contact_border_color') + ' 1';
+    if (validRamp(ramps['c:contact_text'])) {
+      head.classList.add('ramp-profile');
+      head.style.setProperty('--ramp-profile',rampPaint(ramps['c:contact_text'], 'c:contact_text'));
+    }
   }
   return [bar, body];
 }
@@ -9468,7 +10696,7 @@ function complexFeatures(save) {
 
 const SETTINGS_SECTIONS = [['appearance', 'Apariencia'], ['customization', 'Customization'], ['chats', 'Chats'],
   ['notifications', 'Notifications'], ['account', 'Cuenta'], ['premium', 'Telegram Premium'], ['logos', 'App logos'],
-  ['advanced', 'Funciones complejas'], ['data', 'App data']];
+  ['accessibility', 'Accessibility'], ['advanced', 'Funciones complejas'], ['data', 'App data']];
 function logoSettings() {
   const account = state.account, revision = state.accountRevision;
   const isCurrent = () => state.account === account && state.accountRevision === revision && !state.locked;
@@ -9516,7 +10744,19 @@ function logoSettings() {
       if (isCurrent()) { state.appearance = result; render(); }
     } catch (error) { if (isCurrent()) toast(error.message, 'error'); }
   };
-  return [holder, h('div', {class: 'setting'}, button(t('Image'), photo),
+  const custom = button(t('Custom app icon'), async () => {
+    if (!isCurrent() || custom.disabled) return;
+    custom.disabled = true;
+    try {
+      const shown = ['Android', 'iOS'].includes(PLATFORM) &&
+        await api('open_home_icons', {account});
+      if (shown === false && isCurrent()) openHomeIconEditor(isCurrent);
+    } catch (error) {
+      if (isCurrent()) toast(t('Unavailable on this device.'), 'error');
+    } finally { custom.disabled = false; }
+  });
+  return [holder, h('div', {class: 'setting'}, custom),
+    h('div', {class: 'setting'}, button(t('Image'), photo),
     look.brand_photo ? button(t('Remove'), () => saveLook({brand_photo: ''})) : null)];
 }
 
@@ -9981,6 +11221,7 @@ function openDownloadHistory() {
 // where the app shell can show them. Later the designs people make join this list.
 // The native design Settings were opened from (design_settings), or null.
 function designVisit(result) {
+  state.designChoices = availableDesigns(result);
   const visiting = result && result.visiting ? (result.designs || []).find(design => design.id === result.current) || null : null;
   const was = state.designVisit || null;
   state.designVisit = visiting;
@@ -10074,7 +11315,8 @@ function designsSection() {
   const title = h('h4', {}, t('Diseños'));
   const holder = h('div', {class: 'section'}, title, h('div', {class: 'muted small'}, t('Cargando...')));
   const draw = result => {
-    holder.replaceChildren(title, ...result.designs.filter(design => design.available).map(design => {
+    state.designChoices = availableDesigns(result);
+    holder.replaceChildren(title, ...state.designChoices.map(design => {
       const chosen = design.id === result.current;
       return h('div', {class: 'setting column'},
         h('button', {class: 'btn', 'aria-pressed': String(chosen),
@@ -10138,12 +11380,12 @@ function settingsView() {
         select('theme', t('Tema'), [['dark', t('Oscuro')], ['light', t('Claro')], ['system', t('Sistema')]]),
         h('div', {class: 'setting effect-setting'}, h('span', {}, t('Tamaño de letra')),
           numericSlider(t('Tamaño de letra'), settings.font_size || 10, settings.font_min || 8, settings.font_max || 40, value => save({font_size: value}))),
-        ...look.colors, look.typeface, toggle('bubbles', t('Burbujas')), look.view, look.reset), window.tgPresentation?.settings(),
+        ...look.colors, look.typeface, toggle('bubbles', t('Burbujas')), look.view, look.sections, look.reset), window.tgPresentation?.settings(),
         section(null, reset('appearance', 'Restablecer ajustes de apariencia'))];
     },
     customization: () => {
       const look = appearanceSection(save);
-      return [designsSection(), ['Android', 'iOS'].includes(PLATFORM) ? nativeOptionsSection() : null,
+      return [designsSection(), actionMenuSettings(), ['Android', 'iOS'].includes(PLATFORM) ? nativeOptionsSection() : null,
         section(null, button(t('App logos'), () => { state.settingsTab = 'logos'; render(); }),
           ['Android', 'iOS'].includes(PLATFORM) ? lookToggle('native_dialogs', t('Usar más diálogos del sistema')) : null,
           toggle('reduce_animations', t('Disable all animations')),
@@ -10151,16 +11393,39 @@ function settingsView() {
         section(t('Corners'), ...look.corners), section(t('Backgrounds'), ...look.backgrounds), effectsSection(),
         section(null, reset('customization', 'Restablecer ajustes de personalización'))];
     },
-    chats: () => [section(null, button(t('Folders'), () => folderManager()), button(t('News settings'), tgNews.openNewsSettings), defaultReactionSetting(),
+    chats: () => [section(null, translationSetting(), translationScopeSetting(), button(t('Folders'), () => folderManager()), button(t('News settings'), tgNews.openNewsSettings), defaultReactionSetting(),
       toggle('bubbles', t('Burbujas')), toggle('ascii_text', t('Mostrar el texto solo en ASCII')),
       toggle('local_pins', t('Unlimited local pins (device only)')),
       toggle('show_seconds', t('Mostrar segundos en la hora')), toggle('animated_emoji', t('Animated emoji')),
       toggle('inline_media', t('Show media previews inside chats')), toggle('photo_previews', t('Previsualizar las fotos')),
+      ...(TOUCH ? [h('label',{class:'setting'}, h('span',{},t('Swipe on the chat list')),
+        h('select',{'data-chat-swipe':'',onchange:e => saveLook({presentation_changes:{chat_swipe_mode:e.target.value}})},
+          [['actions', t('Chat actions')], ['folders', t('Switch folders')],
+           ['mixed', t('Mixed') + (PLATFORM === 'Android' ? ' (iOS)' : '')],
+           ...(PLATFORM === 'Android' ? [['telegram_android', 'Telegram (Android)']] : [])].map(([value,label]) =>
+              h('option',{value,selected: (state.appearance?.presentation?.chat_swipe_mode || 'actions') === value},label))))] : []),
       ...[['swipe_right', 'Al deslizar un chat hacia la derecha'], ['swipe_left', 'Al deslizar un chat hacia la izquierda']]
         .map(([key, title]) => h('label', {class: 'setting'}, h('span', {}, t(title)),
           h('select', {onchange: e => saveLook({[key]: e.target.value})}, swipeOptions.map(([value, label]) =>
             h('option', {value, selected: state.appearance[key] === value}, t(label)))))),
       toggle('offline_copy', t('Guardar una copia para usar sin conexion')))],
+    accessibility: () => {
+      const p = state.appearance?.presentation || {};
+      const change = patch => saveLook({presentation_changes:patch});
+      const fields = [
+        ['double_tap_ms', t('Double tap interval'), 150, 700, 350, 'ms'],
+        ['long_press_ms', t('Long press duration'), 200, 1500, 500, 'ms'],
+        ['drag_threshold', t('Drag detection distance'), 2, 48, 12, 'px'],
+        ['swipe_threshold', t('Swipe action distance'), 30, 180, 100, '%'],
+        ...(TOUCH ? [['edge_width', t('Edge gesture area'), 8, 96, 28, 'px']] : []),
+      ];
+      return [section(t('Gesture sensitivity'), note(t('Applies to gestures handled by TeleGraph. System controls keep their own settings.')),
+        ...fields.map(([key,label,min,max,base,unit]) => h('div',{class:'setting column gesture-setting', 'data-gesture':key},
+          h('span',{},label + ' (' + unit + ')'),
+          numericSlider(label, p[key] > 0 ? p[key] : base, min, max, value => change({[key]:value})),
+          h('button',{class:'btn', 'aria-pressed':String(!(p[key] > 0)), onclick:() => change({[key]:0})},t('App default')))),
+        button(t('Reset gestures'), () => change(Object.fromEntries(fields.map(([key]) => [key,0])))))];
+    },
     notifications: () => [section(null, toggle('notifications', t('Notificaciones')),
       toggle('notify_preview', t('Preview')),
       toggle('notify_sound', t('Play a sound')),
@@ -10292,6 +11557,7 @@ function effectsSection() {
     return h('div', {class: 'setting effect-setting'}, h('span', {}, label),
       numericSlider(label, effects[key] || 0, 0, max * 4, value => saveEffects({[key]: value}), max * 2),
       h('input', { type: 'color', 'aria-label': label + ' · ' + t('Color'), value: effects[key + '_color'] || '#000000', onchange: (event) => saveEffects({ [key + '_color']: event.target.value }) }),
+      ['button_border','menu_border'].includes(key) && rampButton('e:'+key+'_color',label,effects[key+'_color'] || '#000000'),
       effects[key + '_color'] ? button('↺', () => saveEffects({ [key + '_color']: '' })) : null);
   };
   const flag = (key, label) => switchSetting(label, effects[key], () => saveEffects({ [key]: !effects[key] }));
@@ -10449,10 +11715,10 @@ document.addEventListener('visibilitychange', () => {
 function lockView() {
   const input = h('input', { type: 'password', id: 'pin', autocomplete: 'off',
     onkeydown: (event) => { if (event.key === 'Enter') unlock(); } });
-  const unlock = () => attempt(() => api('unlock', { pin: input.value }), () => { state.locked = false; resync(); });
+  const unlock = () => attempt(() => api('unlock', { pin: input.value }), () => { state.locked = false; resync().then(openAndroidNotification).catch(() => {}); });
   const lock = state.lock || {};
   const device = lock.biometric && lock.biometric_available;
-  const useDevice = () => attempt(() => api('unlock_biometric'), () => { state.locked = false; resync(); });
+  const useDevice = () => attempt(() => api('unlock_biometric'), () => { state.locked = false; resync().then(openAndroidNotification).catch(() => {}); });
   if (device && !state.bioTried) { state.bioTried = true; setTimeout(useDevice, 350); }
   else setTimeout(() => input.focus(), 50);
   return [h('div', { class: 'center' }, logo(), h('div', { class: 'muted' }, t('Unlock your messages')),

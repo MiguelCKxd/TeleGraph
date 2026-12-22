@@ -171,7 +171,7 @@ private fun TGModernNoticeBanner(store: TGStore, notice: TGNotice, state: TGNoti
                 .shadow(10.dp, shape)
                 .clip(shape)
                 // The panel colour may be see-through in «Moderno»: the screen under it stays hidden.
-                .background(theme.background)
+                .tgBackground(theme)
                 .background(theme.panel)
                 .padding(14.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite },

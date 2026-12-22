@@ -13,6 +13,67 @@ public struct TGReportReason: Hashable, Sendable {
     public var option: String
 }
 
+/// An explicit destination only selects a language when translation is
+/// requested. It must not enable chat, AI or news translation by itself.
+struct TGTranslationTarget: Equatable, Sendable {
+    enum Mode: String, Sendable { case ask, auto, fixed }
+    enum Scope: String, Sendable {
+        case all, sent, received
+
+        func includes(outgoing: Bool) -> Bool {
+            switch self {
+            case .all: true
+            case .sent: outgoing
+            case .received: !outgoing
+            }
+        }
+    }
+    let mode: Mode
+    let language: String
+    let scope: Scope
+
+    init(_ presentation: JSONValue? = nil) {
+        scope = Scope(rawValue: presentation?["translation_scope"]?.string ?? "") ?? .all
+        language = Self.code(presentation?["translation_language"]?.string ?? "") ?? ""
+        let chosen = Mode(rawValue: presentation?["translation_mode"]?.string ?? "") ?? .ask
+        mode = chosen == .fixed && language.isEmpty ? .ask : chosen
+    }
+
+    static func code(_ name: String) -> String? {
+        let base = String(name.lowercased().prefix { $0 != "-" && $0 != "_" })
+        guard (2...3).contains(base.count), base != "de", base.allSatisfy({ $0.isASCII && $0.isLetter }) else { return nil }
+        switch base {
+        case "oc": return "ca"
+        case "an": return "es"
+        default: return base
+        }
+    }
+
+    func resolve(appLanguage: String) -> String? {
+        switch mode {
+        case .ask: nil
+        case .auto: Self.code(appLanguage) ?? "en"
+        case .fixed: language
+        }
+    }
+
+    static func options(_ defaults: [(code: String, name: String)], appLanguages: [TGSettingOption]) -> [TGSettingOption] {
+        var seen = Set<String>()
+        var result = [TGSettingOption]()
+        for item in defaults.map({ TGSettingOption(value: $0.code, label: $0.name) }) + appLanguages {
+            guard let code = code(item.value), seen.insert(code).inserted else { continue }
+            result.append(TGSettingOption(value: code, label: item.label))
+        }
+        return result
+    }
+
+    static func fixed(_ language: String) -> JSONValue? {
+        guard let code = code(language) else { return nil }
+        return .object(["presentation_changes": .object(["translation_mode": .string("fixed"),
+                                                        "translation_language": .string(code)])])
+    }
+}
+
 /// A sheet raised over the chat by a message's menu or by the outbox.
 public enum TGMessageTool: Identifiable, Hashable, Sendable {
     case selectText(String)
@@ -212,7 +273,7 @@ struct TGMessageToolSheet: View {
             TGSelectableText(text: message.body, font: theme.uiFont(1), color: UIColor(theme.text),
                              maxHeight: tgWindowHeight() * 0.62, selection: $selection, protected: protected)
                 .padding(16).frame(maxHeight: .infinity, alignment: .top)
-                .background(theme.background).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+                .background(theme.backgroundStyle).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button(store.t("Cerrar"), action: close) }
                     ToolbarItem(placement: .confirmationAction) {
@@ -249,10 +310,10 @@ struct TGMessageToolSheet: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button(store.t("Cerrar"), action: close).foregroundStyle(theme.controlStrong)
+                            Button(store.t("Cerrar"), action: close).foregroundStyle(theme.controlStrongStyle)
                         }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button(copyLabel) { copy(text) }.bold().foregroundStyle(theme.controlStrong)
+                            Button(copyLabel) { copy(text) }.bold().foregroundStyle(theme.controlStrongStyle)
                         }
                     }
             }
@@ -281,7 +342,7 @@ struct TGMessageToolSheet: View {
             NavigationStack {
                 List {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        Button(item.0, action: item.1).foregroundStyle(theme.text)
+                        Button(item.0, action: item.1).foregroundStyle(theme.textStyle)
                     }
                     .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
                 }
@@ -291,7 +352,7 @@ struct TGMessageToolSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                        Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrongStyle)
                     }
                 }
             }

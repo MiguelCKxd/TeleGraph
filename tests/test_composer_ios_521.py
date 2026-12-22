@@ -46,9 +46,12 @@ class Composer(unittest.TestCase):
         client = (IOS / 'TGClient.swift').read_text(encoding='utf-8')
         program = '''
 import Foundation
+import struct SwiftUI.LongPressGesture
 public struct Color: Sendable, Equatable { let hex: String }
 ''' + section(client, 'public enum JSONValue:', 'public enum TGClientError') + section(
-            read('TGTheme'), 'public struct TGPresentation:', '@available(iOS') + section(
+            read('TGSettings'), 'public struct TGSettingOption:', '/// This choice belongs') + section(
+            read('TGMessageTools'), 'struct TGTranslationTarget:', '/// A sheet raised') + section(
+            read('TGTheme'), 'enum TGGestureSetting:', '@available(iOS') + section(
             rich, 'public struct TGFormat:', '// MARK: the views') + section(
             rich, 'extension TGPresentation {', '/// The system') + '''
 struct TGMessage: Equatable {
@@ -75,6 +78,10 @@ struct TGMenuContent {
 let baseline = TGPresentation()
 precondition(baseline.largeEmoji && baseline.suggestAnimatedEmoji && baseline.stickerSuggestions == "all")
 precondition(baseline.formatPosition == "below" && baseline.formatVisibility == "selection")
+precondition(baseline.translation.mode == .ask && baseline.gestures.doubleTapMS == 0)
+let configured = TGPresentation(["translation_mode": "fixed", "translation_language": "es", "double_tap_ms": 450])
+precondition(configured.translation.resolve(appLanguage: "ca") == "es" && configured.gestures.doubleTapMS == 450)
+precondition(configured.formatPosition == baseline.formatPosition && configured.formatVisibility == baseline.formatVisibility)
 for place in ["above", "below", "menu"] {
     for mode in ["always", "keyboard", "typing", "selection"] {
         let options = TGPresentation(["format_position": .string(place), "format_visibility": .string(mode),

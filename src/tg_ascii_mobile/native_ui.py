@@ -19,7 +19,7 @@ PALETTES = {
 }
 SWIPES = ('none', 'menu', 'read', 'archive', 'pin', 'mute', 'profile', 'folders')
 # The sections of Settings (web/app.js SETTINGS_SECTIONS) design_settings can open in the web interface.
-SETTINGS_TABS = ('appearance', 'customization', 'chats', 'notifications', 'account', 'premium', 'logos', 'advanced', 'data')
+SETTINGS_TABS = ('appearance', 'customization', 'chats', 'notifications', 'account', 'premium', 'logos', 'accessibility', 'advanced', 'data')
 # 4.0: Personalization options only the native designs («Clásico», «Moderno») can offer, with their
 # defaults first: the system's translucent material, vibration, the speed of movements and the
 # floating button.
@@ -114,7 +114,7 @@ def interface_look(values, appearance, theme):
         'effects': effects,
         'background': appearance.get('background') or '', 'dim': appearance.get('dim', 55),
         'swipe_right': swipe('swipe_right', 'read'), 'swipe_left': swipe('swipe_left', 'menu'),
-        'presentation': presentation,
+        'presentation': presentation, 'color_stops': appearance.get('color_stops', {}),
         'list_activity': mobile_features(values)['chat_list_activity'],
         'native_dialogs': appearance.get('native_dialogs') is True,
         # The bottom tabs follow Appearance's «Navegación» (one setting for every design).

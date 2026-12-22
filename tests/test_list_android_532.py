@@ -31,6 +31,23 @@ class NativeList(TestCase):
         for action in ('openChat(', '.markRead(', '.readHistory(', 'store.conversation', '.play('):
             self.assertNotIn(action, preview)
 
+    def test_story_faces_only_draw_the_placeholder_until_the_photo_loads(self):
+        faces = view('ListStories')
+        self.assertIn('TGAccountPortrait(store, me, 0, side)', faces)
+        self.assertIn('TGStoryRing(group.unread, feed.modern)', faces)
+        self.assertIn('TGModernChatAvatar(store, chat', faces)
+        self.assertIn('TGChatAvatar(store, chat', faces)
+        avatar = view('Stories').split('fun avatar(group:', 1)[1].split('fun seer(', 1)[0]
+        self.assertIn('photo = it.photo.orEmpty(), isSelf = false', avatar)
+        for file, function, bitmap in (('AccountEdit', 'TGAccountPortrait', 'image'),
+                                       ('ChatList', 'TGChatAvatar', 'image'),
+                                       ('ModernChatList', 'TGModernChatAvatar', 'photo')):
+            body = view(file).split(f'fun {function}(', 1)[1].split('\n}', 1)[0]
+            self.assertIn(f'.then(if ({bitmap} == null) Modifier.background(Brush.verticalGradient', body)
+            self.assertEqual(body.count('Brush.verticalGradient('), 1)
+            self.assertIn('ContentScale.Crop', body)
+            self.assertIn('.clip(', body)
+
     def test_story_avatars_and_account_emoji_are_opt_in_separately(self):
         theme = view('Theme')
         self.assertIn('headerStories = flag("header_stories", false)', theme)

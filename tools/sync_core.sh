@@ -6,7 +6,7 @@ set -euo pipefail
 here=${0:A:h:h}
 desktop=${TG_ASCII_DESKTOP:-$here/../desktop}
 [[ -d "$desktop" ]] || desktop=${TG_ASCII_DESKTOP:-$here/../escritorio}
-ref=${TG_ASCII_CORE_REF:-aedf198e099bc4ee19568fcc9dc775fe3d33db4e}
+ref=${TG_ASCII_CORE_REF:-91c1334bdba377b5a67258e304ef66e0112d636f}
 # Stage both packages first. Even a bad revision must leave the working pair intact.
 mkdir -p "$here/build"
 stage=$(mktemp -d "$here/build/.sync-core.XXXXXXXX")
