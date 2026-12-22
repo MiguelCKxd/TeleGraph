@@ -261,24 +261,36 @@ class Outbox:
 
     # -- queue -------------------------------------------------------------
     def add(self, item, *, require_persistence=True):
-        item.reserve_ids()
-        service = getattr(getattr(self.app, 'service', None), 'services', {}).get(item.account)
+        self.add_batch([item], require_persistence=require_persistence)
+        return item
+
+    def add_batch(self, items, *, require_persistence=True):
+        """Publish one logical submission only after every album is durable."""
+        items = list(items)
+        if not items:
+            return
+        account, peer = items[0].account, items[0].peer
+        if any((item.account, item.peer) != (account, peer) for item in items):
+            raise ValueError('Mixed outbox destinations')
+        service = getattr(getattr(self.app, 'service', None), 'services', {}).get(account)
         backend = getattr(service, 'backend', None)
-        if item.sender_id is None:
-            item.sender_id, item.sender_name = send_as.selection(backend, item.peer)
-        self.items.append(item)
+        for item in items:
+            item.reserve_ids()
+            if item.sender_id is None:
+                item.sender_id, item.sender_name = send_as.selection(backend, peer)
+        start = len(self.items)
+        self.items.extend(items)
         try:
             if require_persistence:
                 self.save(require_persistence=True)
             else:
                 self.save()
         except Exception:
-            self.items.pop()
+            del self.items[start:]
             raise
-        send_as.consume(backend, item.peer, item.sender_id)
-        self.changed(item.account, item.peer)
+        send_as.consume(backend, peer, items[0].sender_id)
+        self.changed(account, peer)
         self.kick()
-        return item
 
     def pending(self, account, peer):
         return [item for item in self.items if item.account == account and item.peer == peer]

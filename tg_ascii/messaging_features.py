@@ -201,7 +201,7 @@ class MessagingFeatures:
         result = await read_with_flood_wait(self, 'history',
                                             lambda: self.client.get_messages(peer, limit=60, offset_id=before))
         await self.resolve_missing_senders(result)
-        return sorted([self.message(m) for m in result if isinstance(m,t.Message)], key=lambda m:m.id)
+        return sorted([self.message(m) for m in result if isinstance(m, (t.Message, t.MessageService))], key=lambda m:m.id)
 
     async def global_messages(self, query, offset=None, kind='all', scope='all', min_date=0, max_date=0, archived=False):
         from .account_tools import search_request
