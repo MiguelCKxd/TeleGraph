@@ -13,6 +13,8 @@ def _emoji(reaction):
 
 def _kind(media):
     from telethon import types
+    if isinstance(media, types.MessageMediaVideoStream) and isinstance(media.call, types.InputGroupCall):
+        return 'live'
     if isinstance(media, types.MessageMediaPhoto):
         return 'photo'
     if isinstance(media, types.MessageMediaDocument):
@@ -42,18 +44,21 @@ def story_row(item, own):
             'reactions': reactions}
 
 
-async def list_stories(client, hidden=False, pages=10):
+async def list_stories(client, hidden=False, pages=10, *, live=False):
     """Active stories grouped by the account or channel that posted them, newest group first.
     Each group says whether it has stories not yet seen and whether its stories are hidden."""
     from telethon import functions, types, utils
     me = await client.get_peer_id('me')
-    groups, state = [], None
+    groups, state, seen = [], None, set()
     for page in range(pages):
         response = await client(functions.stories.GetAllStoriesRequest(
             next=True if page else None, hidden=True if hidden else None, state=state))
         entities = {utils.get_peer_id(e): e for e in response.users + response.chats}
         for peer_stories in response.peer_stories:
             peer = utils.get_peer_id(peer_stories.peer)
+            # 5.0.1: a peer posting while the pages load comes back on a later page; the lists key rows by peer.
+            if peer in seen:
+                continue
             entity = entities.get(peer)
             stories = list(peer_stories.stories)
             skipped = [s.id for s in stories if isinstance(s, types.StoryItemSkipped)]
@@ -62,7 +67,8 @@ async def list_stories(client, hidden=False, pages=10):
                 found = {s.id: s for s in full.stories if isinstance(s, types.StoryItem)}
                 stories = [found.get(s.id, s) for s in stories]
             items = [story_row(s, peer == me) for s in stories
-                     if isinstance(s, types.StoryItem) and _kind(s.media)]
+                     if isinstance(s, types.StoryItem) and _kind(s.media)
+                     and (live or not isinstance(s.media, types.MessageMediaVideoStream))]
             if not items:
                 continue
             read = peer_stories.max_read_id or 0
@@ -71,6 +77,7 @@ async def list_stories(client, hidden=False, pages=10):
                            'username': getattr(entity, 'username', None) or '',
                            'unread': any(item['id'] > read for item in items), 'read_max': read,
                            'hidden': bool(hidden), 'stories': items})
+            seen.add(peer)
         if not response.has_more:
             break
         state = response.state

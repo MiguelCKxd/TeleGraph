@@ -1,7 +1,9 @@
 """Explicit context gestures and account-scoped multiple selection."""
+from .action_menus import action_text, arrange
 import tkinter as tk
 from tkinter import ttk
 from .i18n import tr
+from .desktop_gestures import TapSequence, option, swipe
 from .app_dialogs import popup_menu,messagebox
 
 
@@ -16,6 +18,9 @@ class ContextGesture:
         self.click=click;self.click_callback=None;self.click_timer=None
         self.consume=consume;self.timer=None;self.press_state=None;self.held=False;self.animation=None
         self.motion_options=motion_options
+        self.taps = TapSequence() if double else None
+        self.drag_distance = self.interval = 0
+        self.dragged = False
         self.gesture_options={'enabled':True,'gesture_enabled':True,'distance':80,'threshold':65}
         widget.bind('<ButtonPress-1>',self.press)
         widget.bind('<B1-Motion>',self.motion)
@@ -40,20 +45,35 @@ class ContextGesture:
         self.click_timer=None
     def press(self,event):
         self.cancel();self.cancel_click();self.held=False
+        self.dragged = False
+        self.drag_distance = option(self.widget, 'drag_threshold')
+        self.interval = option(self.widget, 'double_tap_ms') if self.taps else 0
         if self.motion_options:self.gesture_options=self.motion_options()
         self.click_callback=self.click(event) if self.click else None
         value=self.target(event);self.press_state=(event.x,event.y,value,self.scope())
-        if value is not None:self.timer=self.widget.after(550,self.hold)
+        if self.taps:
+            if value is None or not self.interval:
+                self.taps.last = None
+            elif self.taps.accept(event, (self.press_state[3], getattr(value, 'id', value)), self.interval):
+                self.press_state = None
+                self.held = True
+                self.double_action(value)
+                return 'break'
+        if value is not None:self.timer=self.widget.after(option(self.widget, 'long_press_ms', 550),self.hold)
         return 'break' if self.consume else None
     def hold(self):
         self.timer=None
+        if self.taps:self.taps.last=None
         if self.press_state and self.press_state[3]==self.scope() and self.widget.winfo_exists():
             self.held=True;self.context(self.press_state[2])
     def motion(self,event):
         if not self.press_state:return
         x,y,value,scope=self.press_state;dx,dy=event.x-x,event.y-y
-        if abs(dx)+abs(dy)>8:self.cancel()
-        if scope==self.scope() and value is not None and self.reply and self.gesture_options['gesture_enabled'] and not self.held and dx<-12 and abs(dy)<55:
+        if abs(dx)+abs(dy) >= (self.drag_distance or 9):
+            self.cancel()
+            if self.taps:self.taps.last=None
+            self.dragged = bool(self.drag_distance)
+        if scope==self.scope() and value is not None and self.reply and self.gesture_options['gesture_enabled'] and not self.held and dx <= -(self.drag_distance or 13) and abs(dy)<55:
             if self.animate and self.gesture_options['enabled']:self.animate(value,max(-self.gesture_options['distance'],dx),False)
             return 'break'
         return 'break' if self.consume else None
@@ -65,21 +85,30 @@ class ContextGesture:
         dx,dy=event.x-x,event.y-y
         if self.animate:self.animate(value,0,True)
         if self.held:return 'break'
-        if self.reply and self.gesture_options['gesture_enabled'] and is_reply_swipe(dx,dy,self.gesture_options['threshold']):self.reply(value);return 'break'
-        if abs(dx)+abs(dy)<8 and self.click_callback:
+        click = not self.dragged and abs(dx)+abs(dy) < (self.drag_distance or 8)
+        if not click and self.taps:self.taps.last=None
+        if self.reply and self.gesture_options['gesture_enabled']:
+            threshold = max(self.drag_distance, swipe(self.widget, self.gesture_options['threshold']))
+            if is_reply_swipe(dx, dy, threshold):
+                self.reply(value)
+                return 'break'
+        if click and self.click_callback:
             callback=self.click_callback
             def activate():
                 self.click_timer=None
                 if scope==self.scope() and self.widget.winfo_exists():callback()
-            self.click_timer=self.widget.after(350,activate)
+            self.click_timer=self.widget.after(self.interval or 350,activate)
             return 'break'
-        if abs(dx)+abs(dy)<8 and self.single:self.single(value);return 'break'
+        if click and self.single:self.single(value);return 'break'
         return 'break' if self.consume else None
     def double(self,event):
+        if self.taps and option(self.widget, 'double_tap_ms'):
+            return self.press(event)
         self.cancel();self.cancel_click();self.held=True;value=self.target(event)
         if value is not None:self.double_action(value)
         return 'break'
     def right(self,event):
+        if self.taps:self.taps.last=None
         self.cancel();self.cancel_click();self.held=True;self.press_state=None;value=self.target(event)
         if value is not None:self.context(value)
         return 'break'
@@ -221,7 +250,7 @@ class DesktopInteractions:
         def finished(_):
             if account!=self.ui_account:return
             self.clear_selection();self.refresh()
-        entries=[(tr('Select all'),self.select_all_visible)]
+        entries=[(action_text('select_all'),self.select_all_visible)]
         if kind=='chats':
             ids=sorted(self.selected_chats)
             def batch(kind,value):
@@ -232,8 +261,8 @@ class DesktopInteractions:
                         elif kind=='read':await backend.set_chat_unread(ident,value)
                         else:await backend.mute_chat(ident,value)
                 self.call(work(),finished,tr('Guardando...'))
-            for label,action,value in [('Archive','archive',True),('Unarchive','archive',False),('Mute','mute',True),('Unmute','mute',False),('Mark as read','read',False),('Mark as unread','read',True)]:
-                entries.append((tr(label),lambda k=action,v=value:batch(k,v),bool(ids) and not self.demo))
+            for key,action,value in [('archive','archive',True),('unarchive','archive',False),('mute','mute',True),('unmute','mute',False),('read','read',False),('unread','read',True)]:
+                entries.append((action_text(key),lambda k=action,v=value:batch(k,v),bool(ids) and not self.demo))
             def folders():
                 if not valid():return
                 def loaded(records):
@@ -246,8 +275,8 @@ class DesktopInteractions:
                         self.call(work(),finished,tr('Guardando...'))
                     popup_menu(self.root,[(FolderLabel(self,folder),lambda f=folder:apply(f)) for folder in records])
                 self.call(backend.folders(),loaded,tr('Loading...'))
-            entries.extend([(tr('Add to folder'),folders,bool(ids) and not self.demo),
-                (tr('Delete chat'),lambda:self.delete_selected_chats(account,ids),bool(ids) and not self.demo)])
+            entries.extend([(action_text('folder'),folders,bool(ids) and not self.demo),
+                (action_text('delete_chat'),lambda:self.delete_selected_chats(account,ids),bool(ids) and not self.demo)])
         else:
             ids=sorted(self.selected_messages)
             if not self.demo and policy is None and ids:
@@ -262,7 +291,7 @@ class DesktopInteractions:
                 if not valid() or not permitted():return
                 from .message_window import open_message_windows
                 open_message_windows(self,[m for m in self.messages if m.id in ids],peer)
-            if permitted():entries.append((tr('Open in new window'),windows,bool(ids)))
+            if permitted():entries.append((action_text('window'),windows,bool(ids)))
             def copy():
                 if not valid() or not permitted():return
                 text='\n\n'.join(m.sender+': '+(m.raw_text if m.raw_text is not None else m.text) for m in self.messages if m.id in ids)
@@ -279,12 +308,13 @@ class DesktopInteractions:
                 if valid() and permitted() and messagebox.askyesno(tr('Saved Messages'),tr('Save to Saved Messages')+f' ({len(ids)})?',parent=self.root):
                     if not valid() or not permitted(): return
                     self.call(backend.forward_selected_messages(peer,ids,'me'),lambda _:self.clear_selection() if (account,peer)==(self.ui_account,self.active) else None,tr('Enviando...'))
-            if policy['copy'] and permitted():entries.append((tr('Copy text'),copy,bool(ids)))
+            if policy['copy'] and permitted():entries.append((action_text('copy'),copy,bool(ids)))
             if policy['forward'] and permitted():
-                entries.extend([(tr('Forward message'),lambda:self.forward_selection(account,peer,ids),bool(ids)),(tr('Save to Saved Messages'),save,bool(ids))])
-            if policy['delete_self']:entries.append((tr('Delete for me'),lambda:delete(False),bool(ids)))
-            if policy['delete_all']:entries.append((tr('Delete for everyone'),lambda:delete(True),bool(ids)))
-        popup_menu(self.root,entries,anchor=self.selection_bar)
+                entries.extend([(action_text('forward'),lambda:self.forward_selection(account,peer,ids),bool(ids)),(action_text('save'),save,bool(ids))])
+            if policy['delete_self']:entries.append((action_text('delete_self'),lambda:delete(False),bool(ids)))
+            if policy['delete_all']:entries.append((action_text('delete'),lambda:delete(True),bool(ids)))
+        menu = 'menu_chat_selection' if kind == 'chats' else 'menu_message_selection'
+        popup_menu(self.root, arrange(self.preferences.values, menu, entries), anchor=self.selection_bar)
 
     def delete_selected_chats(self,account,ids):
         if self.busy or self.demo or not ids or account!=self.ui_account:return

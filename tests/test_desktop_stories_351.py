@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from tg_ascii import desktop_stories
 from tg_ascii.desktop_stories import StoriesTab
+from tg_ascii.i18n import get_language, set_language
 
 
 def story(ident, **extra):
@@ -33,6 +34,8 @@ def groups():
 
 class DesktopStoriesTabTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(set_language, get_language())
+        set_language('en')
         try:
             self.root = tk.Tk()
         except tk.TclError as exc:

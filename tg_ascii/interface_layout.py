@@ -1,5 +1,6 @@
 """Opt-in layout editing over existing widgets, with no idle polling."""
 from copy import deepcopy
+from .desktop_gestures import option
 import tkinter as tk
 from tkinter import ttk
 import uuid
@@ -373,6 +374,7 @@ class LayoutRuntime:
         self.selected = key
         widget = event.widget
         rect = self.current_rect(widget)
+        self._preview = None
         self._drag = (key, event.x_root, event.y_root, rect, bool(event.state & 1))
         if self.editor:
             self.editor.select(key)
@@ -388,6 +390,8 @@ class LayoutRuntime:
             return 'break'
         key, x, y, rect, resize = self._drag
         widget = self.widgets[key]
+        if self._preview is None and abs(event.x_root-x)+abs(event.y_root-y) < option(widget, 'drag_threshold'):
+            return 'break'
         dx = (event.x_root-x)/max(1, widget.master.winfo_width())
         dy = (event.y_root-y)/max(1, widget.master.winfo_height())
         changed = [rect[0], rect[1], max(.01, rect[2]+dx), max(.01, rect[3]+dy)] if resize else [max(0, rect[0]+dx), max(0, rect[1]+dy), rect[2], rect[3]]

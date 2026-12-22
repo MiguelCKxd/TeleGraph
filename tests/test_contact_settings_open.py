@@ -1,4 +1,5 @@
 """Every supported contact action can be opened in the appearance editor."""
+import gc
 import tkinter as tk
 from types import SimpleNamespace as NS
 import unittest
@@ -6,6 +7,12 @@ from unittest.mock import Mock
 
 from tg_ascii.contact_settings import open_contact_settings
 from tg_ascii.contact_appearance import ACTIONS
+
+
+def tearDownModule():
+    # Destroy the test interpreter on its owning thread before a following
+    # image-worker suite can collect the form's reference cycles.
+    gc.collect()
 
 
 class ContactSettingsOpenTests(unittest.TestCase):

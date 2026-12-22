@@ -189,6 +189,10 @@ def main():
 
         def background_loaded():
             nonlocal custom_key
+            menu, choices = app._settings_option_values['account_menu_status']
+            check(choices[menu.current()] == app.preferences.values['account_menu_status'],
+                  'Account menu choices available when opening settings')
+            outcome['account_menu_loaded'] = True
             verify_pixels()
             outcome['general_background_pixels'] = True
             app.open_customization()

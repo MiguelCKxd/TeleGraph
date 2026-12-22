@@ -361,6 +361,9 @@ def lock_app(app,show=True):
         try:getattr(menu,'_dismiss',menu.destroy)()
         except tk.TclError:pass
     owner._app_locked=True;owner._locked_windows=[];owner._after_unlock=None
+    owner._split_return = None
+    from .desktop_story_session import suspend_live
+    suspend_live(owner, all_accounts=True)
     from .desktop_downloads import stop
     stop(owner, recursive=True)
     from .desktop_media_lifetime import revoke

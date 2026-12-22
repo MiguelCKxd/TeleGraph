@@ -1,9 +1,9 @@
 """Local appearance choices, independent of Telegram peer colours and app logos."""
 import math
 from functools import lru_cache
-from PIL import Image,ImageDraw,ImageTk,ImageOps
+from PIL import Image,ImageDraw,ImageTk
 
-from .color_gradients import gradients
+from .color_gradients import SURFACE_KEYS, gradient_line, gradients, moving, moving_line, paint_colors, stops
 
 
 def blend(a,b,weight):
@@ -28,19 +28,84 @@ def app_palette(values):
     return result
 
 
+def status_accent(values):
+    """Status masks use the control accent independently from title overrides."""
+    return values.get('accent_color') or app_palette({**values, 'title_color': ''})['strong']
+
+
 def local_gradients(values):
     from .themes import resolve_theme
     return gradients(values, resolve_theme(values.get('theme', 'dark')) == 'light')
 
 
 @lru_cache(maxsize=48)
-def _bands(start, end):
-    difference = max(abs(int(start[i:i+2],16) - int(end[i:i+2],16)) for i in (1,3,5))
-    count = max(2, min(32, math.ceil(difference / 4)))
-    return tuple(blend(start, end, i / (count - 1)) for i in range(count))
+def _bands(*colors):
+    pairs = tuple(zip(colors, colors[1:]))
+    difference = max(abs(int(a[i:i+2],16) - int(b[i:i+2],16)) for a,b in pairs for i in (1,3,5))
+    # Include every stop exactly and cap the number of canvas items per bubble.
+    steps = max(1, min(31 // len(pairs), math.ceil(difference / 4)))
+    return tuple(blend(a, b, i / steps) for a,b in pairs for i in range(steps)) + (colors[-1],)
 
 
-def gradient_surface(canvas, x, y, width, height, paint, radius=0, tag=None):
+TAIL_INSET = 6
+
+
+def tail_outline(x, y, width, height, radius, side, start=0, end=None):
+    """One contour for solid, banded and wallpaper-sampled message bubbles.
+
+    The 33-point Telegram mask adds a quadratic bottom lobe, then cuts out a
+    23×21 ellipse. Sample the resulting edge directly. Only the corner on
+    the tail side changes. Its tip occupies the existing six-point gutter.
+    Side -1 mirrors the outgoing geometry into an incoming bubble. start/end
+    restrict the path to one vertical band without allocating a bitmap.
+    """
+    left, right = start, width if end is None else end
+    if side < 0:
+        left, right = width - right, width - left
+    radius = max(0, min(radius, width / 2, height / 2))
+    offsets = {left, right}
+    if radius:
+        for i in range(9):
+            step = radius * (1 - math.cos(math.pi * i / 16))
+            if left < step < right:
+                offsets.add(step)
+            if left < width - step < right:
+                offsets.add(width - step)
+    if right > width - 9:
+        offsets.update(width - i for i in range(10) if left < width - i < right)
+
+    def point(dx, dy):
+        return x + (width - dx if side < 0 else dx), y + dy
+
+    upper, lower = [], []
+    for dx in sorted(offsets):
+        inset = width - dx
+        dist = max(0, radius - min(dx, inset))
+        arc = radius - math.sqrt(max(0, radius * radius - dist * dist))
+        upper.append(point(dx, arc))
+        bottom = arc
+        if inset < radius and radius < 14:
+            bottom = 0  # Telegram uses a flat corner for small radii.
+        elif inset < 9 and radius >= 14:
+            bottom = min(arc, 8.5 * (1 - math.sqrt((9 - inset) / 13.5)) ** 2)
+        elif inset < radius:
+            bottom = min(arc, 8)
+        lower.append(point(dx, height - bottom))
+    if right == width:
+        # The outer arc starts 8.5 points above the baseline. Mirror it
+        # only after sampling so the two sides have identical curvature.
+        for i in range(9):
+            dy = 8.5 * i / 8
+            dx = 11.5 * (1 - math.sqrt(max(0, 1 - (dy / 10.5) ** 2)))
+            upper.append(point(width + dx, height - 8.5 + dy))
+        if radius >= 14:
+            for i in range(9):
+                t = 1 - (1 - math.sqrt(9 / 13.5)) * i / 8
+                upper.append(point(width - 9 + 13.5 * t * t, height - 8.5 * (1 - t) ** 2))
+    return upper + lower[::-1]
+
+
+def gradient_surface(canvas, x, y, width, height, paint, radius=0, tag=None, tail=0, *, animate=False):
     """Bound the drawing cost even for a whole book pasted into one message.
 
     Use canvas items in the message's own group, not a full-resolution bitmap
@@ -52,7 +117,7 @@ def gradient_surface(canvas, x, y, width, height, paint, radius=0, tag=None):
     def margin(offset):
         delta = max(0, radius - min(offset, width - offset))
         return radius - math.sqrt(max(0, radius**2 - delta**2))
-    colors = _bands(paint['start'], paint['end'])
+    colors = _bands(*paint_colors(paint))
     left = 0
     for i, color in enumerate(colors):
         right = round(width * (i+1) / len(colors)) if i+1 < len(colors) else width
@@ -61,7 +126,11 @@ def gradient_surface(canvas, x, y, width, height, paint, radius=0, tag=None):
         options = dict(fill=color, outline='')
         if tag is not None:
             options['tags'] = tag
-        if radius and (left < radius or right > width-radius):
+        if tail and (left < radius or right > width-radius or (tail < 0 and left == 0) or
+                     (tail > 0 and right == width)):
+            points = tail_outline(x, y, width, height, radius, tail, left, right)
+            item = canvas.create_polygon(points, **options)
+        elif radius and (left < radius or right > width-radius):
             # A few extra samples near the two arcs keep small corners round.
             edges = [(x+dx, margin(dx)) for dx in (left, (left+right)/2, right)]
             points = [(a, y+b) for a,b in edges] + [(a, y+height-b) for a,b in reversed(edges)]
@@ -70,6 +139,9 @@ def gradient_surface(canvas, x, y, width, height, paint, radius=0, tag=None):
             item = canvas.create_rectangle(x+left, y, x+right, y+height, **options)
         if tag is not None:
             canvas.tag_lower(item)
+        if animate:
+            from .gradient_motion import band
+            band(canvas, item, colors, i)
         left = right
 
 
@@ -84,7 +156,8 @@ def rounded_points(x,y,width,height,radius):
 
 
 def _surface_image(radius, fill, border, background, border_width=0,
-                   shadow_size=0, shadow_color='#000000', narrow=False, gradient=None):
+                   shadow_size=0, shadow_color='#000000', narrow=False, gradient=None,
+                   border_stops=(), shadow_stops=(), *, layers=None):
     """Stable nine-patch dimensions allow updating photos instead of elements.
 
     ttk has no element-delete API. A new element per colour/theme change leaked
@@ -98,21 +171,38 @@ def _surface_image(radius, fill, border, background, border_width=0,
     border_width=min(border_width,3) if narrow else border_width
     picture=Image.new('RGBA',(size*scale,size*scale),background)
     inset=scale;right=(size-shadow_size-1)*scale;bottom=right
-    if shadow_size:
-        layer=Image.new('RGBA',picture.size,(0,0,0,0));draw=ImageDraw.Draw(layer)
-        delta=shadow_size*scale
-        draw.rounded_rectangle((inset+delta,inset+delta,right+delta,bottom+delta),radius=radius*scale,fill=shadow_color)
-        picture.alpha_composite(layer.filter(ImageFilter.GaussianBlur(shadow_size*scale/3)))
-    draw=ImageDraw.Draw(picture)
-    if gradient:
+    def layer(color, gradient, offset=0, stroke=0, blur=0):
         mask = Image.new('L', picture.size)
-        ImageDraw.Draw(mask).rounded_rectangle((inset,inset,right,bottom), radius=radius*scale, fill=255)
-        ramp = Image.frombytes('L', (256,1), bytes(range(256)))
-        picture.paste(ImageOps.colorize(ramp,*gradient).resize(picture.size), (0,0), mask)
-        fill = None
-    draw.rounded_rectangle((inset,inset,right,bottom),radius=radius*scale,fill=fill,
-                           outline=border if border_width else None,width=max(1,border_width*scale))
+        rect = (inset+offset, inset+offset, right+offset, bottom+offset)
+        ImageDraw.Draw(mask).rounded_rectangle(rect, radius=radius*scale,
+             fill=None if stroke else 255, outline=255 if stroke else None, width=max(1, stroke))
+        if blur:
+            mask = mask.filter(ImageFilter.GaussianBlur(blur))
+        if layers is not None:
+            layers.append((color, gradient, mask.resize((size, size), Image.Resampling.LANCZOS)))
+        if gradient:
+            color = gradient_line(gradient, picture.width).resize(picture.size, Image.Resampling.NEAREST)
+        picture.paste(color, (0, 0, *picture.size), mask)
+
+    if shadow_size:
+        layer(shadow_color, shadow_stops, offset=shadow_size*scale, blur=shadow_size*scale/3)
+    layer(fill, gradient)
+    if border_width:
+        layer(border, border_stops, stroke=border_width*scale)
     return picture.convert('RGB').resize((size,size),Image.Resampling.LANCZOS)
+
+
+def _animate_surfaces(root, phase):
+    # A bounded number of shared nine-patches. All mask rasterization and
+    # shadow convolution were done once, at style installation time.
+    for key, (background, layers) in root._animated_surfaces.items():
+        picture = Image.new('RGB', layers[0][2].size, background)
+        for color, gradient, mask, animated in layers:
+            if gradient:
+                line = moving_line(gradient, picture.width, phase if animated else 0)
+                color = line.resize(picture.size, Image.Resampling.NEAREST)
+            picture.paste(color, (0, 0, *picture.size), mask)
+        root._shape_photos[key].paste(picture)
 
 
 def configure_shapes(root,style,values,colors):
@@ -120,12 +210,20 @@ def configure_shapes(root,style,values,colors):
     from .visual_effects import EFFECT_DEFAULTS
     if not hasattr(root,'_original_button_layout'):root._original_button_layout=style.layout('TButton')
     accent = local_gradients(values).get('accent')
-    signature=tuple((key,values.get(key)) for key in ('button_radius','menu_radius','accent_end_color',*EFFECT_DEFAULTS))+tuple(sorted(colors.items()))
+    surfaces = {key: stops(values, role, colors[key]) for key, role in
+                (('panel', 'panel'), ('bg', 'background'), ('line', 'divider'))}
+    signature = (accent, tuple((key, values.get(key)) for key in
+                 ('button_radius', 'menu_radius', 'reduce_animations', 'animate_color_stops',
+                  'color_motion_exceptions', *SURFACE_KEYS, *EFFECT_DEFAULTS)), tuple(sorted(colors.items())))
     root._shape_values=dict(values)
     if getattr(root,'_shape_signature',None)==signature:
         configure_effect_padding(root,style,values)
         return
     root._shape_signature=signature
+    from .gradient_motion import watch
+    if getattr(root, '_animated_surfaces', None):
+        watch(root, 'shapes', None)
+    root._animated_surfaces = {}
     if not hasattr(root,'_shape_photos'):
         root._shape_photos={};root._shape_elements=set();root._shape_art={}
     # Keep a bounded set alive while disabled: ttk retains these image names.
@@ -134,25 +232,43 @@ def configure_shapes(root,style,values,colors):
         return any(values.get(f'{group}_{suffix}',0) for suffix in ('radius','border_width','shadow_size'))
     def photo(group,fill_role='panel',state='normal',narrow=False):
         key=(group,fill_role,state,narrow)
-        gradient = None
+        gradient = paint_colors(accent) if fill_role == 'accent' and accent else surfaces.get(fill_role)
         fill=colors['panel' if fill_role == 'accent' else fill_role]
-        if fill_role == 'accent' and accent:
-            gradient = (accent['start'], accent['end'])
-            if state == 'active':
-                gradient = gradient[::-1]
+        if gradient and state == 'active':
+            gradient = gradient[::-1]
         border=values.get(f'{group}_border_color') or colors['line']
         if state in ('active','focus'):
             fill=colors['selected'] if state=='active' else fill
             border=values.get(f'{group}_border_color') or colors['text']
         elif state=='disabled':fill=colors['bg']
+        shadow = values.get(f'{group}_shadow_color') or '#000000'
+        outline_role = group + '_border'
+        outline = stops(values, outline_role, border)
+        if not outline and not values.get(group + '_border_color'):
+            outline_role = 'divider'
+            outline = surfaces['line']
         args=(values.get(f'{group}_radius',0),fill,border,colors['bg'],
               values.get(f'{group}_border_width',0),values.get(f'{group}_shadow_size',0),
-              values.get(f'{group}_shadow_color') or '#000000',narrow,gradient)
-        if root._shape_art.get(key)!=args:
-            picture=_surface_image(*args)
-            if key in root._shape_photos:root._shape_photos[key].paste(picture)
-            else:root._shape_photos[key]=ImageTk.PhotoImage(picture,master=root)
-            root._shape_art[key]=args
+              shadow,narrow,gradient,outline,stops(values, group + '_shadow', shadow))
+        role = {'bg': 'background', 'line': 'divider'}.get(fill_role, fill_role)
+        animated = []
+        if args[5]:
+            animated.append(bool(args[10]) and moving(values, group + '_shadow'))
+        animated.append(bool(gradient) and moving(values, role))
+        if args[4]:
+            animated.append(bool(outline) and moving(values, outline_role))
+        signature = args, tuple(animated)
+        if root._shape_art.get(key) != signature or any(animated) and key not in root._animated_surfaces:
+            layers = [] if any(animated) else None
+            picture = _surface_image(*args, layers=layers)
+            if key in root._shape_photos:
+                root._shape_photos[key].paste(picture)
+            else:
+                root._shape_photos[key] = ImageTk.PhotoImage(picture, master=root)
+            root._shape_art[key] = signature
+            if layers:
+                root._animated_surfaces[key] = (args[3], [(*layer, move) for layer, move in zip(layers, animated)])
+                watch(root, 'shapes', _animate_surfaces)
         return root._shape_photos[key]
     def element(name,group,fill_role='panel',narrow=False,width=0,height=0):
         normal=photo(group,fill_role,narrow=narrow);active=photo(group,fill_role,'active',narrow)
@@ -162,12 +278,13 @@ def configure_shapes(root,style,values,colors):
             root._shape_elements.add(name)
         return name
     root._shape_photo=photo;root._shape_element=element;root._shape_enabled=enabled
-    if enabled('button') or accent:
+    root._shape_surfaces = surfaces
+    if enabled('button') or accent or surfaces['panel']:
         name=element('Tgas.Accent.border','button','accent') if accent else element('Tgas.Button.border','button')
         style.layout('TButton',[(name,{'sticky':'nsew','children':[('Button.padding',{'sticky':'nsew','children':[('Button.label',{'sticky':'nsew'})]})]})])
     else:style.layout('TButton',root._original_button_layout)
     if not hasattr(root,'_original_frame_layout'):root._original_frame_layout=style.layout('TFrame')
-    if enabled('menu'):
+    if enabled('menu') or surfaces['bg']:
         name=element('Tgas.Surface.border','menu','bg');layout=[(name,{'sticky':'nsew'})]
         style.layout('Surface.TFrame',layout);style.layout('TFrame',layout)
     else:
@@ -249,7 +366,9 @@ def configure_control_shapes(root,style,values,colors):
             try:root._control_layouts[name]=style.layout(name)
             except tk.TclError:continue
         original=root._control_layouts[name]
-        if not root._shape_enabled(group):style.layout(name,original);continue
+        if not root._shape_enabled(group) and not root._shape_surfaces.get(fill_role):
+            style.layout(name,original)
+            continue
         replacements={}
         for old in elements:
             narrow=any(part in old for part in ('Progressbar','Scrollbar','Scale'))

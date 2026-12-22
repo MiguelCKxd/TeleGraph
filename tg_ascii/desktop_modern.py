@@ -1,3 +1,4 @@
+from .action_menus import action_text, arrange
 from .timestamps import message_time
 """Modern interaction layer. Captures account/peer before every asynchronous action."""
 from pathlib import Path
@@ -296,8 +297,13 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         self.header_avatar=ttk.Label(self.header_details); self.header_avatar.pack(side='left',padx=(0,8))
         self.chat_title_label.pack_forget()
         names=ttk.Frame(self.header_details); names.pack(side='left',fill='x',expand=True)
-        name_row=ttk.Frame(names); name_row.pack(anchor='w')
-        self.header_name=ttk.Label(name_row,textvariable=self.title,width=22,anchor='w',cursor='hand2')
+        from .desktop_alignment import explicit, physical_anchor
+        header_alignment = explicit(self.preferences.values, 'align_chat_header')
+        name_row=ttk.Frame(names)
+        header_anchor = physical_anchor(name_row, header_alignment)
+        name_row.pack(anchor=header_anchor)
+        self.header_name=ttk.Label(name_row,textvariable=self.title,width=22,anchor=header_anchor,cursor='hand2')
+        physical_anchor(self.header_name, header_alignment)
         self.header_name.pack(side='left')
         from .desktop_saved import in_saved, title_clicked
         def header_action(event):
@@ -311,7 +317,9 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             self.header_name.bind(binding, header_action)
             self.header_avatar.bind(binding, header_action)
         self.header_status_emoji=ttk.Label(name_row); self.header_status_emoji.pack(side='left',padx=6)
-        self.activity=tk.StringVar(); ttk.Label(names,textvariable=self.activity,style='Muted.TLabel').pack(anchor='w')
+        self.activity=tk.StringVar()
+        activity_label = ttk.Label(names,textvariable=self.activity,style='Muted.TLabel')
+        activity_label.pack(anchor=physical_anchor(activity_label, header_alignment))
         self.pinned_button=ttk.Button(self.header_details,text='⋯',width=3,command=self.chat_tools_menu)
         self.pinned_button.pack(side='right',before=self.header_avatar)
         # Modern hides action_row: call controls must belong to the visible
@@ -472,7 +480,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         self.activity.set(''); widget.image=None
         widget.configure(image='', text='★' if saved else '', takefocus=saved,
                          cursor='hand2' if saved else '')
-        self.header_status_emoji.configure(image=''); self.header_status_emoji.image=None
+        self.header_status_emoji.configure(image='', text=''); self.header_status_emoji.image=None
         self.header_status_emoji._emoji_request=object()
         self.bot_row.pack_forget()
         for button in self.bot_buttons.values(): button.flow_hidden=True; button.pack_forget(); button.place_forget()
@@ -559,7 +567,12 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             from .animation import emoji_file
             if not hasattr(self,'_emoji_slots'):self._emoji_slots=asyncio.Semaphore(__import__('tg_ascii.resources',fromlist=['x']).network_slots(EMOJI_CONCURRENCY))
             async with self._emoji_slots:return await emoji_file(self,docs[0],account,backend)
-        self.fetch_art((account,'emoji',document,animated_emoji_enabled(self.preferences.values)),fetch,callback,valid=valid)
+        key = (account, 'emoji', document, animated_emoji_enabled(self.preferences.values))
+        # Image and document metadata use separate bounded caches. If only
+        # the file survived, recover its flags before painting the first frame.
+        if (account, document) not in getattr(self, '_emoji_text_color', {}):
+            getattr(self, 'preview_cache', {}).pop(key, None)
+        self.fetch_art(key,fetch,callback,valid=valid)
     def label_emoji(self,widget,document,account,backend,*,open_pack_on_click=True):
         token=widget._emoji_request=object()
         def current():return widget.winfo_exists() and account==self.ui_account and widget._emoji_request is token and (backend is None or backend is self.service.backend)
@@ -567,20 +580,28 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             if current() and not getattr(self,'busy',False):self.show_document_pack(document)
             return 'break'
         widget.configure(cursor='hand2',takefocus=True)
+        status = vars(widget).get('_status_badge')
+        if status:
+            from .appearance import status_accent
+            widget.configure(image='', text='★', foreground=status_accent(self.preferences.values))
         if open_pack_on_click:
             for event in ('<ButtonRelease-1>','<Return>','<space>'):widget.bind(event,open_pack)
         def done(path):
             if path and current():
-                def painted(photo):widget.image=photo;widget.configure(image=photo or '')
-                tint = self.status_tint(document, account) if vars(widget).get('_status_badge') else self.emoji_tint(document,account)
+                def painted(photo):
+                    if not current():
+                        return
+                    widget.image = photo
+                    widget.configure(image=photo or '')
+                tint = self.status_tint(document, account) if status else self.emoji_tint(document,account)
                 self.request_photo(path,(20,20),painted,owner=widget,tint=tint,valid=current)
         self.emoji_art(document,account,backend,done,valid=current)
 
     def status_tint(self, document, account):
-        from .appearance import app_palette
+        from .appearance import status_accent
         flags = getattr(self, '_emoji_text_color', {}).get((account, document))
         if (any(flags) if isinstance(flags, tuple) else flags):
-            return app_palette(self.preferences.values)['strong']
+            return status_accent(self.preferences.values)
 
     def emoji_tint(self,document,account,color=None):
         flags = getattr(self, '_emoji_text_color', {}).get((account, document))
@@ -799,21 +820,25 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
     def chat_tools_menu(self):
         from .app_dialogs import popup_menu
         from .chat_menus import in_chat_entries, list_entries, select_messages
-        entries=[(tr('Close'), self.close)] if getattr(self, '_chat_only', False) else [
-                 (tr('Open chat in new window'), self.open_chat_in_new_window),
+        child = getattr(self, '_chat_only', False)
+        entries=[] if child else [
+                 (action_text('new_window'), self.open_chat_in_new_window),
                  # 1.5.2, in-chat exclusive: back to "choose a chat".
-                 (tr('Close chat'), lambda: self.close_active_chat())]
+                 (action_text('close_chat'), lambda: self.close_active_chat())]
         from .desktop_saved import menu_entries
         entries+=menu_entries(self)
         from .desktop_cloud import entries as telegram_tools
         entries+=telegram_tools(self)
         entries+=in_chat_entries(self,self.active)
         # In-chat exclusive (1.4): start message selection directly.
-        entries.append((tr('Select messages'),lambda:select_messages(self)))
+        entries.append((action_text('select_messages'),lambda:select_messages(self)))
         chat=next((c for c in self.chats if c.id==self.active),None)
         if chat is not None and not self.demo and not getattr(self,'_chat_only',False):
             # 1.4: the chat-list tools are available here too.
             entries+=[None,*list_entries(self,self.active,chat,include_pin=False)]
+        entries = arrange(self.preferences.values, 'menu_conversation', entries)
+        if child:
+            entries.insert(0, (tr('Close'), self.close))
         popup_menu(self.root,entries,anchor=self.pinned_button)
 
     def go_back(self):
@@ -834,13 +859,19 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             self.close_active_chat(); return True
         return False
 
-    def close_active_chat(self):
+    def close_active_chat(self, *, _suspend=False):
         """Close the open chat in this window (1.5.2): its draft is kept and
         the conversation goes back to "choose a chat"."""
         if getattr(self, '_chat_only', False):
             self.close(); return
         peer=self.active
-        if peer is None or self.busy: return
+        if not _suspend:
+            self._split_return = None
+        if peer is None or (self.busy and not _suspend): return
+        if hasattr(self, '_typing_stop'):
+            self.stop_typing()
+        self._history_request_token = self._history_loading = None
+        self._read_hold_until = 0
         self.save_custom_draft()
         if hasattr(self,'draft_manager'):
             self.draft_manager.snapshot(); self.draft_manager.persist_async()
@@ -851,6 +882,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         from .desktop_chat_search import close_search
         close_search(self)
         self.active=None;self.messages=[];self._history_key,self._history_changes=None,[]
+        if getattr(self, 'selection_kind', None) == 'messages':
+            self.clear_selection()
         self.title.set(tr('Elige un chat'))
         self.editor.delete('1.0','end');self.attachment=None;self.update_attachment()
         self.cancel_reply()
@@ -859,7 +892,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         if widget is not None and widget.winfo_exists() and widget.exists(str(peer)):
             widget.selection_remove(str(peer))
         self.compact_conversation=False
-        self.adapt_chat_layout()
+        if not _suspend:
+            self.adapt_chat_layout()
 
     def chat_history_action(self,peer,clear=False):
         if self.busy or self.demo: return
@@ -1379,12 +1413,17 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         self.root.after(5000,self.presence_tick)
     def typing_changed(self,event=None):
         if self.demo or self.active is None or self.stage!='ready': return
+        if getattr(self, '_split', None) and not self._split.visible(): return
         if not self.editor.get('1.0','end-1c').strip(): self.stop_typing(); return
         account,peer,backend=self.ui_account,self.active,self.service.backend
         key=(account,peer); now=time.monotonic()
         if now-self.typing_last.get(key,0)>4:
             self.typing_last[key]=now; self._typing_context=(account,peer,backend)
-            self.worker.submit(backend.typing(peer),lambda _:None,lambda _:None)
+            async def begin():
+                if (self._typing_context == (account, peer, backend) and self.active == peer
+                        and self.ui_account == account and not getattr(self, '_app_locked', False)):
+                    await backend.typing(peer)
+            self.worker.submit(begin(),lambda _:None,lambda _:None)
         if self._typing_stop: self.root.after_cancel(self._typing_stop)
         self._typing_stop=self.root.after(5000,self.stop_typing)
     def stop_typing(self):

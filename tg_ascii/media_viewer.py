@@ -1,4 +1,5 @@
 """Image viewer; keeps downloaded content private and never executes attachments."""
+from .desktop_gestures import bind_picture, swipe
 import sys
 import tkinter as tk
 from tkinter import ttk
@@ -262,13 +263,11 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
         if drag[0]:
             pan[:]=[drag[0][2]+e.x-drag[0][0],drag[0][3]+e.y-drag[0][1]]
             interactive()
-    label.bind('<ButtonPress-1>',press); label.bind('<B1-Motion>',move)
-    def release(event):
+    def release(event, gate):
         if navigate and drag[0] and scale[0]<=1.05:
             dx,dy=event.x-drag[0][0],event.y-drag[0][1]
-            if abs(dx)>=70 and abs(dx)>abs(dy)*1.5:navigate(1 if dx<0 else -1)
+            if abs(dx)>=max(gate.distance, swipe(label, 70)) and abs(dx)>abs(dy)*1.5:navigate(1 if dx<0 else -1)
         drag[0]=None
-    label.bind('<ButtonRelease-1>',release)
     from .scrolling import FlowFrame
     # Wraps onto a second row instead of cutting off "Full screen" and
     # "Open with system viewer" in longer languages or narrow windows.
@@ -358,7 +357,7 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
         _cancel_fs_timer()
         fs_hide_timer[0]=window.after(2200,fs_exit.place_forget)
     label.bind('<Motion>',_show_fs_overlay,add='+')
-    label.bind('<Double-Button-1>',toggle_fullscreen)
+    bind_picture(label, press, move, release, toggle_fullscreen)
     for fs_key in ('<F11>','<Key-f>','<Key-F>'):
         window.bind(fs_key,toggle_fullscreen)
     if sys.platform=='darwin':

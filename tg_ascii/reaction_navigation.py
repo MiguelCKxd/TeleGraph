@@ -1,4 +1,5 @@
 """Reaction navigation for the desktop chat and its separately owned windows."""
+from .desktop_gestures import option
 import time
 import tkinter as tk
 
@@ -109,7 +110,7 @@ class ReactionNavigator:
 
     def press(self, event):
         self.cancel('hold')
-        self.hold = self.parent.after(510, self.menu)
+        self.hold = self.parent.after(option(self.parent, 'long_press_ms', 510), self.menu)
 
     def release(self, event):
         if self.hold is not None:

@@ -65,7 +65,9 @@ with tempfile.TemporaryDirectory() as directory,patch.object(edit,'load_editor_i
  button(window,'Undo crop').invoke();idle(window)
  assert 'disabled' in button(window,'Undo crop').state()
  button(window,'Continue').invoke();pump(lambda:bool(accepted))
- with Image.open(out) as image:assert image.size==(3000,2000)
+ # Undoing the last edit takes the unchanged-original path, without any re-encoding.
+ assert accepted==[path] and not out.exists()
+ with Image.open(accepted[0]) as image:assert image.size==(3000,2000)
  assert hashlib.sha256(path.read_bytes()).hexdigest()==original_hash
 
  accepted=[];out=Path(directory)/'cropped.jpg'
@@ -75,6 +77,7 @@ with tempfile.TemporaryDirectory() as directory,patch.object(edit,'load_editor_i
 
  accepted=[];out=Path(directory)/'cancelled.jpg'
  window=edit.image_editor(root,path,out,accepted.append);window.deiconify();idle(window)
+ button(window,'Rotate').invoke()  # An actual change forces asynchronous encoding.
  entered=threading.Event();release=threading.Event();finished=threading.Event()
  def blocked(*args,**kwargs):
   entered.set();release.wait(5)
@@ -101,7 +104,7 @@ with tempfile.TemporaryDirectory() as directory,patch.object(edit,'load_editor_i
 
  top=tk.Toplevel(root);top.geometry('700x500');app=NS(root=root,preferences=NS(values={}),ui_account='a')
  grid=SharedPhotoGrid(top,app,'a',object(),42,Mock());grid.pack(fill='both',expand=True);grid.load=Mock()
- grid.set_messages([NS(id=i) for i in range(5000)])
+ grid.set_messages([NS(id=i,media_kind='photo') for i in range(5000)])
  pump(lambda:bool(grid._cells));visible=len(grid._cells)
  assert visible<=30
  grid.canvas.yview_moveto(.9);pump(lambda:min(grid._cells)>4000)
@@ -119,6 +122,58 @@ with tempfile.TemporaryDirectory() as directory,patch.object(edit,'load_editor_i
   pump(lambda:'disabled' not in button(icon_window,'Apply').state())
   button(icon_window,'Apply').invoke();pump(lambda:bool(prefs))
  with Image.open(prefs['custom_icon']) as image:assert image.size==(1024,1024)
+ # Never consult the real clipboard or any account. Exercise the same Tk controls as the user.
+ from tg_ascii.number_input import NumberField
+ from tg_ascii.app_dialogs import Choice
+ export=Path(directory)/'my-icon.png';saved=dict(prefs)
+ copied=Image.new('RGBA',(200,200),'red')
+ with patch('PIL.ImageGrab.grabclipboard',workers('icon-clipboard',lambda:copied)):
+  custom_icon.choose_icon(app,clipboard=True)
+  editor=next(w for w in root.winfo_children() if isinstance(w,tk.Toplevel))
+  pump(lambda:'disabled' not in button(editor,'Apply').state())
+ canvas=next(w for w in children(editor) if isinstance(w,tk.Canvas))
+ tabs=next(w for w in children(editor) if isinstance(w,edit.ttk.Notebook))
+ zoom,x,y,radius,angle=[w for w in children(editor) if isinstance(w,NumberField)]
+ shape,fill=[w for w in children(editor) if isinstance(w,Choice)]
+ zoom.text.set('0.5');zoom.apply()
+ canvas.event_generate('<ButtonPress-1>',x=92,y=92)
+ canvas.event_generate('<B1-Motion>',x=112,y=92,state=256)
+ assert x.variable.get()>.5
+ button(editor,'Rotate 90°').invoke()
+ assert y.variable.get()>.5
+ tabs.select(1);shape.current(3);shape.event_generate('<<ComboboxSelected>>')
+ pump(radius.winfo_ismapped)
+ radius.text.set('0.3');radius.apply()
+ tabs.select(2);fill.current(2);fill.event_generate('<<ComboboxSelected>>')
+ pump(angle.winfo_ismapped)
+ angle.text.set('90');angle.apply()
+ with patch('tg_ascii.app_dialogs.colorchooser.askcolor',return_value=((0,255,0),'#00ff00')):
+  button(editor,'  #357CED').invoke()
+ with patch('tg_ascii.app_dialogs.colorchooser.askcolor',return_value=((0,0,255),'#0000ff')):
+  button(editor,'+').invoke()
+  button(editor,'+').invoke()
+  root.update()
+  assert not button(editor,'+').winfo_ismapped()
+  button(editor,'−').invoke()
+  button(editor,'−').invoke()
+  root.update()
+  assert button(editor,'+').winfo_ismapped()
+ name=next(w for w in children(editor) if w.winfo_class()=='TEntry')
+ name.delete(0,'end');name.insert(0,'my-icon')
+ with patch('tg_ascii.app_dialogs.filedialog.asksaveasfilename',return_value=str(export)) as picker:
+  button(editor,'Export icon').invoke()
+  assert picker.call_args.kwargs['initialfile']==export.name
+  pump(lambda:export.exists() and 'disabled' not in button(editor,'Apply').state())
+ assert prefs==saved
+ with Image.open(export) as image:
+  assert image.size==(1024,1024) and image.mode=='RGBA' and not image.info
+  assert image.getpixel((0,0))[3]==0
+  assert image.getpixel((512,0))==(0,255,0,255)
+  assert image.getpixel((512,512))==(255,0,0,255)
+  assert image.getpixel((512,1023))==(159,64,247,255)
+ button(editor,'Reset').invoke()
+ assert shape.current()==fill.current()==0 and zoom.variable.get()==1 and y.variable.get()==.5
+ editor.destroy();root.update()
  assert all(outside for _,outside in worker_calls)
  assert hashlib.sha256(path.read_bytes()).hexdigest()==original_hash
  root.destroy()

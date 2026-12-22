@@ -632,3 +632,18 @@ install_telegram_tools(CATALOGUES)
 
 from .translations_incoming import install as install_incoming_controls
 install_incoming_controls(CATALOGUES)
+
+from .translations_home_icons import install as install_home_icons
+install_home_icons(CATALOGUES)
+
+from .translations_story_author import install as install_story_author
+install_story_author(CATALOGUES)
+
+from .translations_target import install as install_translation_target
+install_translation_target(CATALOGUES)
+
+from .translations_gestures import install as install_gesture_labels
+install_gesture_labels(CATALOGUES)
+
+from .translations_menus import install as install_menu_labels
+install_menu_labels(CATALOGUES)

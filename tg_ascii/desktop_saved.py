@@ -5,6 +5,7 @@ selection and scroll position. A profile only constructs a history when its
 Saved tab is selected. Neither of these views ever writes to the original chat.
 """
 from datetime import datetime
+from .action_menus import action_text
 import tkinter as tk
 from tkinter import font, ttk
 
@@ -192,7 +193,7 @@ def menu_entries(app):
         return []
     scope = app.ui_account, app.active, app.service.backend
     default = view_preference(app)
-    return [(('✓ ' if chats == default else '') + tr(label),
+    return [(action_text('as_chats' if chats else 'as_messages', ('✓ ' if chats == default else '') + tr(label)),
              lambda to_chats=chats: set_default(app, to_chats, scope))
             for label, chats in [('View as messages', False), ('View as chats', True)]]
 

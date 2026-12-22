@@ -384,7 +384,7 @@ class Desktop(DesktopFeatures):
         style.configure('TProgressbar', background=GREEN, troughcolor=PANEL)
         configure_shapes(style_root,style,self.preferences.values,colors)
         from .chat_separators import configure_chat_separators
-        configure_chat_separators(style_root, style, self.preferences.values, PANEL)
+        configure_chat_separators(style_root, style, self.preferences.values, PANEL, getattr(self, 'chat_list', None))
 
     def pump(self):
         if self.closed:
@@ -723,18 +723,19 @@ class Desktop(DesktopFeatures):
             self.chat_page.bind('<Configure>', self.adapt_chat_layout)
         else:
             self.build_account_bar(self.container)
-            self.notebook = ttk.Notebook(self.container)
+            from .desktop_split import SplitSections
+            self._split = SplitSections(self)
+            self.notebook = self._split.book
             # Back on the Chats tab: messages that arrived meanwhile are now on screen.
             from .read_visibility import schedule as schedule_read
             self.notebook.bind('<<NotebookTabChanged>>', lambda _: schedule_read(self, 120), add='+')
-            self.notebook.pack(fill='both', expand=True)
             self.chat_page = ttk.Frame(self.notebook, padding=(0, 4))
             self.story_page = ttk.Frame(self.notebook, padding=16)
             self.settings_page = ttk.Frame(self.notebook, padding=16)
             for page, label in [(self.chat_page, 'Chats'), (self.story_page, 'Historias'), (self.settings_page, 'Ajustes')]:
                 self.notebook.add(page, text=tr(label))
             from .desktop_news import NewsTab
-            NewsTab(self)
+            self.news_page = NewsTab(self).page
             panes = ttk.Panedwindow(self.chat_page, orient='horizontal')
             panes.pack(fill='both', expand=True)
             self.chat_panes = panes
@@ -756,6 +757,9 @@ class Desktop(DesktopFeatures):
             self.search.entry.bind('<Return>', lambda _: remember_search(self, 'chats', self.search.get()), add='+')
             self.chat_list = ttk.Treeview(list_frame, height=6, show='tree', selectmode='browse')
             self.chat_list.column('#0', width=245, minwidth=160, stretch=True)
+            from .desktop_alignment import explicit
+            if any(explicit(self.preferences.values, key) for key in ('align_list_name', 'align_list_preview')):
+                self.chat_list._tg_fixed_anchor = True
             bar = ttk.Scrollbar(list_frame, orient='vertical', command=self.chat_list.yview)
             from .row_emoji import RowEmoji
             self.row_emoji = RowEmoji(self, self.chat_list)
@@ -779,6 +783,8 @@ class Desktop(DesktopFeatures):
                 def run():
                     self._rewrap_job = None
                     from .tree_fit import text_width
+                    from .chat_separators import fit_separator
+                    fit_separator(self._linked_owner.root if self._linked_owner is not None else self.root, self.chat_list)
                     if text_width(self.chat_list) != getattr(self, '_chat_list_wrap_width', None):
                         self.render_chats()
                 self._rewrap_job = self.root.after(120, run)
@@ -796,7 +802,7 @@ class Desktop(DesktopFeatures):
             self.chat_list.bind('<Configure>', self.row_emoji.refresh, add='+')
             refresh = ttk.Button(sidebar, text=tr('Actualizar'), command=lambda: self.refresh(reconnect=True))
             refresh.pack(fill='x', pady=(10, 0))
-            conversation = ttk.Frame(panes, padding=(8, 0, 0, 0))
+            conversation = ttk.Frame(self._split.outer, padding=(8, 0, 0, 0))
             panes.add(conversation, weight=3)
             self.chat_sidebar, self.chat_conversation = sidebar, conversation
             self.compact_conversation = self.active is not None
@@ -804,7 +810,9 @@ class Desktop(DesktopFeatures):
             self.chat_page.bind('<Configure>', self.adapt_chat_layout)
         self.title = tk.StringVar(value=tr('Elige un chat'))
         self.chat_title_label=ttk.Label(conversation, textvariable=self.title, font=(FONT[0], 15, 'bold'))
-        self.chat_title_label.pack(anchor='w', pady=(0, 12))
+        from .desktop_alignment import explicit, physical_anchor
+        header = explicit(self.preferences.values, 'align_chat_header')
+        self.chat_title_label.pack(anchor=physical_anchor(self.chat_title_label, header), pady=(0, 12))
         history_frame = tk.Canvas(conversation, bg=BG, highlightthickness=0)
         self.history_canvas = history_frame
         history_frame.pack(fill='both', expand=True)
@@ -834,6 +842,8 @@ class Desktop(DesktopFeatures):
             highlightbackground=LINE, highlightthickness=1, selectbackground=LINE)
         self.editor.pack(fill='x', pady=(4, 4))
         from .rtl_ui import align_composer
+        self.editor._tg_alignment = explicit(self.preferences.values, 'align_composer')
+        self.history._tg_message_alignment = explicit(self.preferences.values, 'align_message')
         align_composer(self.editor)
         self.draft_manager.bind()
         from .composer_keys import install as install_composer_keys
@@ -870,6 +880,8 @@ class Desktop(DesktopFeatures):
         if hasattr(self, 'layout_runtime'):
             self.root.update_idletasks()
             self.layout_runtime.attach()
+        if not self._chat_only:
+            self._split.start()
 
     def refresh_chat_window(self, reconnect=False):
         if self.closed or self.closing or getattr(self, '_refresh_pending', False):
@@ -1083,12 +1095,24 @@ class Desktop(DesktopFeatures):
         # Not laid out yet: plain rows; <Configure> draws them again at the real width.
         # Every row reserves the lines of the setting (as Telegram does), so all rows are equally tall
         # and their text starts at the same height, with or without tags or a long last message.
+        from .desktop_alignment import list_line
+        name_align = self.preferences.values.get('align_list_name')
+        preview_align = self.preferences.values.get('align_list_preview')
+        if getattr(self.chat_list, '_tg_fixed_anchor', False):
+            from .rtl_ui import rtl_language
+            if rtl_language():
+                if name_align in (None, 'auto'):
+                    name_align = 'right'
+                if preview_align in (None, 'auto'):
+                    preview_align = 'right'
         built=[]
         for ident,label in rows:
             available = max(30, width - reserved) if ident in mini_apps else width
             room = available if laid_out else None
-            lines=[one_line(label,tails.get(ident,''),available)]
-            lines.append(reserve_lines(preview_lines(self.chat_list,previews.get(ident,''),room,size['lines']),size['lines']))
+            name = one_line(label, tails.get(ident, ''), available)
+            preview = reserve_lines(preview_lines(self.chat_list, previews.get(ident, ''), room, size['lines']), size['lines'])
+            lines = [list_line(self.chat_list, name, room, name_align),
+                     list_line(self.chat_list, preview, room, preview_align)]
             if tags_on:
                 lines.append(preview_lines(self.chat_list,tag_lines.get(ident,''),room,1))
             built.append((ident,'\n'.join(lines)))
@@ -1113,13 +1137,13 @@ class Desktop(DesktopFeatures):
         if hasattr(self.folder_picker, "paint"): self.folder_picker.paint()
         if hasattr(self, "preview_cache"): self.request_avatars()
 
-    def choose_chat(self, event=None):
+    def choose_chat(self, event=None, *, _resume_peer=None):
         if getattr(self,'selection_kind',None)=='chats':return
-        selected = self.chat_list.selection()
+        selected = (str(_resume_peer),) if _resume_peer is not None else self.chat_list.selection()
         if not selected:
             return
         chat_id = int(selected[0])
-        if getattr(self, 'search', None) is not None and self.search.get().strip():
+        if _resume_peer is None and getattr(self, 'search', None) is not None and self.search.get().strip():
             from .recent_search_ui import remember as remember_search
             remember_search(self, 'chats', self.search.get())
         if chat_id == self.active:
@@ -1155,6 +1179,9 @@ class Desktop(DesktopFeatures):
             # Unread messages: wait for the fresh history and the jump to the
             # first unread before reading anything (released in loaded/failed).
             self._read_hold_until = time.monotonic() + 8.0
+        self._split_return = None
+        if _resume_peer is None:
+            self.compact_conversation = True
         self.active, self.messages = chat_id, list(cached) if cached else []
         self._jumped = False  # A jump to an old message belonged to the previous chat.
         self._history_loading = (account, chat_id)
@@ -1165,6 +1192,8 @@ class Desktop(DesktopFeatures):
         from .desktop_forums import chat_selected
         chat_selected(self, chat_id)
         request_token = self._history_request_token = object()
+        if _resume_peer is not None and self.chat_list.exists(str(chat_id)):
+            self.chat_list.selection_set(str(chat_id))
         self._history_key, self._history_changes = (self.ui_account, chat_id), []
         self.restore_draft()
         self.render_messages()
@@ -1195,8 +1224,10 @@ class Desktop(DesktopFeatures):
             if first is not None and first != (self.messages[-1].id if self.messages else None):
                 self._read_hold_until = time.monotonic() + 1.0  # Released once the view is in place.
                 def jump():
-                    if self.active == chat_id:
-                        open_at_first_unread(self, first)
+                    if (self.active != chat_id or self.ui_account != account
+                            or self._history_request_token is not request_token):
+                        return
+                    open_at_first_unread(self, first)
                     self._read_hold_until = 0
                     from .read_visibility import schedule as schedule_read
                     schedule_read(self, 120)
@@ -1210,7 +1241,7 @@ class Desktop(DesktopFeatures):
                 from .read_visibility import schedule as schedule_read
                 schedule_read(self, 300)
             from .desktop_saved import active_browser
-            if not active_browser(self):
+            if _resume_peer is None and not active_browser(self):
                 self.editor.focus_set()
         def failed(exc):
             if (self.active != chat_id or self.ui_account != account

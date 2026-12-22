@@ -34,7 +34,9 @@ class AccountItem:
 
     def build_menu(self, parent, command, enabled=True):
         from tkinter import ttk
-        item = ttk.Button(parent, text=self.label, command=command, image=self.native_menu_image or '', compound='left')
+        from .desktop_alignment import menu_style
+        item = ttk.Button(parent, text=self.label, command=command, image=self.native_menu_image or '',
+                          compound='left', style=menu_style(parent, 'TButton'))
         item.photo = self.native_menu_image
         return item
 
