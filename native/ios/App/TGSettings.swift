@@ -43,6 +43,20 @@ public struct TGSettingOption: Hashable, Sendable {
     let label: String
 }
 
+/// This choice belongs to the device. It never enters the shared appearance payload.
+enum TGChatListMenuStyle: String {
+    case telegraph, system
+    static let preference = "tg.native.chat-list-menu"
+
+    static func selected(in defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: preference).flatMap(Self.init(rawValue:)) ?? .telegraph
+    }
+
+    func save(in defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.preference)
+    }
+}
+
 /// A row of Settings. Its `key` says what it changes: `s:` a setting (api_settings), `l:` the appearance
 /// (api_appearance), `p:` «Composición de la interfaz», `f:` a complex feature, `a:` an action; phase 3o: `m:` my
 /// profile, `k:` the app lock, `g:` Telegram's privacy, `c:` an account and `alias:` its alias; phase 3p: `d:` the
@@ -508,7 +522,7 @@ public final class TGSettings: ObservableObject {
     /// The sections of `tab`; while `searching`, «Telegram Premium» lists its options without asking.
     func sections(_ tab: TGSettingsTab, searching: Bool = false) -> [TGSettingSection] {
         switch tab {
-        case .appearance: appearance()
+        case .appearance: appearance(searching: searching)
         case .customization: customizationSections()
         case .chats: [TGSettingSection(title: "", rows: chats())]
         case .notifications: [TGSettingSection(title: "", rows: notifications())] + accountNotifications()
@@ -520,7 +534,7 @@ public final class TGSettings: ObservableObject {
         }
     }
 
-    private func appearance() -> [TGSettingSection] {
+    private func appearance(searching: Bool) -> [TGSettingSection] {
         var fonts = [("", t("Default")), ("courier", "Courier"), ("sans", "Sans"), ("serif", "Serif"), ("system", t("Sistema")),
                      ("rounded", "Rounded"), ("humanist", "Trebuchet / Roboto"), ("classic", "Palatino"), ("book", "Georgia"),
                      ("mono", "Monospace")]
@@ -552,6 +566,9 @@ public final class TGSettings: ObservableObject {
             colour("accent_end_color", "Accent gradient end", "strong"),
             colour("bubble_in_color", "Color de burbujas recibidas", "panel"),
             colour("bubble_in_end_color", "Incoming bubble gradient end", "panel"),
+            .toggle(key: "l:adaptive_incoming", label: t("Adapt incoming bubbles to wallpaper"),
+                    on: lookValue("adaptive_incoming")?.bool == true,
+                    note: t("Light themes keep incoming bubbles opaque.")),
             colour("bubble_out_color", "Color de burbujas enviadas", "selected"),
             colour("bubble_out_end_color", "Outgoing bubble gradient end", "selected"),
             .choice(key: "l:font", label: t("Typeface"), value: font, options: fonts.map { TGSettingOption(value: $0.0, label: $0.1) }),
@@ -561,7 +578,17 @@ public final class TGSettings: ObservableObject {
                 TGSettingOption(value: "double", label: t("Double view"))]),
             .button(key: "a:reset_panels", label: t("Reset panel sizes")),
         ])
-        return [main] + composition() + [TGSettingSection(title: "", rows: [
+        let general: TGSettingSection
+        if searching || lookValue("adaptive_incoming")?.bool == true {
+            var rows = main.rows
+            let key = "l:adaptive_incoming"
+            let index = rows.firstIndex { $0.key == key }.map { $0 + 1 } ?? rows.count
+            let options = TGIncomingSource.allCases.map { TGSettingOption(value: $0.rawValue, label: $0.label(store)) }
+            rows.insert(.choice(key: "l:incoming_source", label: t("Incoming bubble color source"),
+                                value: lookValue("incoming_source")?.string ?? "auto", options: options), at: index)
+            general = TGSettingSection(title: main.title, rows: rows)
+        } else { general = main }
+        return [general] + composition() + [TGSettingSection(title: "", rows: [
             .button(key: "a:reset:appearance", label: t("Restablecer ajustes de apariencia"))])]
     }
 
@@ -609,6 +636,11 @@ public final class TGSettings: ObservableObject {
                 toggle("tab_search", "Search bubble"),
             ] + (TGTab.usesSystemBar(store.theme) ? [overflowChoices(warning: false)] : []) + [
                 .link(key: "a:list_header", label: t("Chat list header buttons"), value: ""),
+                .choice(key: "ios:chat_list_menu", label: t("Menú del chat") + " · " + t("Moderno"),
+                        value: TGChatListMenuStyle.selected().rawValue, options: [
+                            TGSettingOption(value: TGChatListMenuStyle.telegraph.rawValue, label: "TeleGraph"),
+                            TGSettingOption(value: TGChatListMenuStyle.system.rawValue, label: t("Sistema") + " (iOS)")
+                        ]),
                 choose("list_title_mode", "Título de la lista de chats", [("app", "App name"), ("chats", "Chats"),
                     ("account", "Account name"), ("custom", "Custom text")]),
             ] + (shown("list_title_mode").string == "custom" ? [
@@ -798,6 +830,9 @@ public final class TGSettings: ObservableObject {
 
     private func searchAliases(for key: String) -> String {
         switch key {
+        case "ios:chat_list_menu":
+            t("Lista de chats") + " " + t("Preview") + " " + t("Sistema") +
+                " menú contextual mantener pulsado miniatura vista previa nativo sistema TeleGraph iOS chat list context menu long press preview system native"
         case "p:telegram_blur":
             t("Telegram blur") + " " + t("Top gradient") +
                 " telegram chat list header blur top gradient degradado superior difuminado desenfoque de la cabecera de la lista de chats"
@@ -896,6 +931,10 @@ public final class TGSettings: ObservableObject {
         defer { if pending[key] == value { pending[key] = nil } }
         let name = parts[1]
         switch parts[0] {
+        case "ios" where name == "chat_list_menu":
+            guard let raw = value.string, let style = TGChatListMenuStyle(rawValue: raw) else { return false }
+            style.save()
+            return true
         case "s": return await save(.object([name: value]))
         case "f": return await save(.object(["advanced_features": .object([name: value])]))
         case "l": return await saveLook(.object([name: value]))
@@ -936,6 +975,21 @@ public final class TGSettings: ObservableObject {
             await refreshLanguages()
         }
         return true
+    }
+
+    /// Background and theme sheets can be dismissed onto an already-open Settings screen.
+    func followIncomingSource(_ source: TGIncomingSource) {
+        guard loaded, current(), var data = look.object,
+              data["incoming_source"]?.string != source.rawValue else { return }
+        data["incoming_source"] = .string(source.rawValue)
+        look = .object(data)
+    }
+
+    func followIncomingPreference(_ enabled: Bool) {
+        guard loaded, current(), var data = look.object,
+              data["adaptive_incoming"]?.bool != enabled else { return }
+        data["adaptive_incoming"] = .bool(enabled)
+        look = .object(data)
     }
 
     /// The appearance (api_appearance); the native look follows it.
@@ -1089,6 +1143,7 @@ public final class TGSettings: ObservableObject {
             guard let self else { return }
             let before = text("language")
             guard let result = await call({ try await self.api.resetSettings(scope: .string(scope), account: self.owner) }), result.object != nil else { return }
+            if scope == "appearance" || scope == "all" { TGChatListMenuStyle.telegraph.save() }
             if result["settings"]?.object != nil { values = result["settings"]! }
             if result["appearance"]?.object != nil { look = result["appearance"]! }
             logoDraft = nil

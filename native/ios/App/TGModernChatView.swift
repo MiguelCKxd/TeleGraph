@@ -20,7 +20,10 @@ struct TGModernChatScreen: View {
     @ObservedObject private var conversation: TGConversation
     @ObservedObject private var wallpapers: TGWallpapers
     @Environment(\.tgTheme) private var baseTheme
-    private var theme: TGTheme { themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
+    private var theme: TGTheme {
+        themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark),
+                        source: wallpapers.look.source(chat.id, dark: baseTheme.dark))
+    }
     /// 5.1: the chat's theme made once, not on each of the many times the screen reads it while drawing.
     @State private var themeMemo = TGChatThemeMemo()
     @Environment(\.tgNavigate) private var navigate
@@ -321,11 +324,11 @@ struct TGModernChatScreen: View {
             ZStack {
                 theme.background
                 TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id)
-                    .environment(\.tgShareChatArt, theme.presentation.chatTopGradient)
             }.ignoresSafeArea()
         }
-        .overlayPreferenceValue(TGChatHeaderArt.self) { art in
-            if theme.presentation.chatTopGradient { TGChatTopFade(art: art) }
+        .tgIncomingSurface(store.wallpapers, peer: chat.id)
+        .overlay {
+            if theme.presentation.chatTopGradient { TGChatTopFade() }
         }
         // Insert these controls after the backdrop so the blur continues
         // behind them and accounts for their actual heights, even with large type.

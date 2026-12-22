@@ -27,7 +27,7 @@ verify(fixture,async ({page,panel,controls,open,sheetReady,tap,section,fits,last
   assert.equal(count('chat_themes'),1);assert.equal(count('wallpaper_gallery'),0);
   await click('File');
   assert.equal(last('chat_themes').theme_id,file);
-  assert.equal(await panel.locator('select').inputValue(),'light');
+  assert.equal(await panel.getByRole('combobox',{name:'Preview'}).inputValue(),'light');
   await click('Apply');
   assert.deepEqual(last('apply_chat_theme'),{account:'a',target:'all',theme_id:file,dark:false});
   await global();await click('Mine');await click('Edit theme');await fits();

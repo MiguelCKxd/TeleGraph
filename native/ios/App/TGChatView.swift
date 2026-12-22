@@ -48,11 +48,51 @@ private struct TGScrollEdges: Equatable {
 @available(iOS 17.0, *)
 private struct TGHistoryTransition: UIViewControllerRepresentable {
     let capture: () -> Void
+    let probe: TGScrollProbeBox
+
     final class Observer: UIViewController {
         var capture: (() -> Void)?
+        weak var probe: TGScrollProbeBox?
+        private weak var history: UIScrollView?
+        private var page: UIView?
+
+        // Keep only an ephemeral system view of the existing viewport. UIKit
+        // rotates that page while SwiftUI lays out the new widths behind it.
         override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
-            if viewIfLoaded?.window != nil { capture?() }
-            super.viewWillTransition(to: size, with: coordinator)
+            defer { super.viewWillTransition(to: size, with: coordinator) }
+            guard let window = viewIfLoaded?.window else { return }
+            finish()
+            capture?()
+            guard coordinator.isAnimated, !UIAccessibility.isReduceMotionEnabled,
+                  let list = probe?.scroll, list.window === window,
+                  !list.isTracking, !list.isDecelerating, list.alpha == 1, !list.isHidden,
+                  !list.bounds.isEmpty, let page = list.snapshotView(afterScreenUpdates: false) else { return }
+            self.page = page
+            history = list
+            page.isUserInteractionEnabled = false
+            page.accessibilityElementsHidden = true
+            page.frame = list.convert(list.bounds, to: view)
+            page.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+            view.clipsToBounds = true
+            view.addSubview(page)
+            UIView.performWithoutAnimation { list.alpha = 0 }
+            let accepted = coordinator.animate(alongsideTransition: nil) { [weak self, weak page] _ in
+                guard let self, self.page === page else { return }
+                self.finish()
+            }
+            if !accepted { finish() }
+        }
+
+        func finish() {
+            if let history { UIView.performWithoutAnimation { history.alpha = 1 } }
+            page?.removeFromSuperview()
+            page = nil
+            history = nil
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            finish()
+            super.viewWillDisappear(animated)
         }
     }
     func makeUIViewController(context: Context) -> Observer {
@@ -61,8 +101,11 @@ private struct TGHistoryTransition: UIViewControllerRepresentable {
         observer.view.backgroundColor = .clear
         return observer
     }
-    func updateUIViewController(_ observer: Observer, context: Context) { observer.capture = capture }
-    static func dismantleUIViewController(_ observer: Observer, coordinator: ()) { observer.capture = nil }
+    func updateUIViewController(_ observer: Observer, context: Context) {
+        observer.capture = capture
+        observer.probe = probe
+    }
+    static func dismantleUIViewController(_ observer: Observer, coordinator: ()) { observer.finish(); observer.capture = nil }
 }
 
 /// 5.1: what decides whether the earlier page is wanted; the fetch runs again whenever any of it changes, so it
@@ -150,6 +193,7 @@ private struct TGBottomAnchor: ViewModifier {
     func attach(_ list: UIScrollView) {
         guard scroll !== list else { return }
         scroll = list
+        if #available(iOS 18.0, *) { return }
         watch = list.observe(\.contentOffset, options: []) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.check() }
         }
@@ -184,8 +228,8 @@ private struct TGScrollProbe: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             var parent = superview
-            while let view = parent, box?.scroll == nil {
-                if let list = view as? UIScrollView { box?.attach(list) }
+            while let view = parent {
+                if let list = view as? UIScrollView { box?.attach(list); break }
                 parent = view.superview
             }
         }
@@ -799,13 +843,13 @@ struct TGConversationList<Row: View>: View {
                         .onDisappear { if #unavailable(iOS 18.0) { atBottom = false; if probe.scroll == nil { far = true } else { probe.check() } } }
                 }
                 .padding(padding)
-                .background { if #unavailable(iOS 18.0) { TGScrollProbe(box: probe) } }
+                .background { if !TGMac.running { TGScrollProbe(box: probe) } else if #unavailable(iOS 18.0) { TGScrollProbe(box: probe) } }
             }
             .environment(\.tgReactionViewport, reactionViewport)
             .onGeometryChange(for: Bool.self) { $0.size.height < 274 } action: { compactNavigation = $0 }
             .id(rebuilt)
             .background {
-                if !TGMac.running { TGHistoryTransition(capture: rememberPosition).allowsHitTesting(false) }
+                if !TGMac.running { TGHistoryTransition(capture: rememberPosition, probe: probe).allowsHitTesting(false) }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
                 if !TGMac.running, width > 0 { historyWidth = width }
@@ -1326,7 +1370,10 @@ struct TGChatScreen: View {
     @ObservedObject private var conversation: TGConversation
     @ObservedObject private var wallpapers: TGWallpapers
     @Environment(\.tgTheme) private var baseTheme
-    private var theme: TGTheme { themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark)) }
+    private var theme: TGTheme {
+        themeMemo.theme(baseTheme, wallpapers.look.palette(chat.id, dark: baseTheme.dark),
+                        source: wallpapers.look.source(chat.id, dark: baseTheme.dark))
+    }
     /// 5.1: the chat's theme made once, not on each of the many times the screen reads it while drawing.
     @State private var themeMemo = TGChatThemeMemo()
     @Environment(\.dismiss) private var dismiss
@@ -1736,6 +1783,7 @@ struct TGChatScreen: View {
         .tgKeyboardHeld($keyboardHold)
         // Phase 3l: the chat's own background (or the interface's picture).
         .background { ZStack { theme.background; TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: chat.id) }.ignoresSafeArea() }
+        .tgIncomingSurface(store.wallpapers, peer: chat.id)
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: seed.id) { _, peer in watch.follow(peer) }
         .tgCloud(store, $cloud, peer: seed.id, topic: topic?.id)
@@ -3698,11 +3746,13 @@ struct TGChatAudioControls: View {
 @MainActor final class TGChatThemeMemo {
     private var base: TGTheme?
     private var palette: TGChatPalette?
+    private var source: TGIncomingSource?
     private var made: TGTheme?
 
-    func theme(_ base: TGTheme, _ palette: TGChatPalette?) -> TGTheme {
-        if let made, palette == self.palette, base == self.base { return made }
-        let next = base.conversation(palette)
+    func theme(_ base: TGTheme, _ palette: TGChatPalette?, source: TGIncomingSource?) -> TGTheme {
+        if let made, source == self.source, palette == self.palette, base == self.base { return made }
+        let next = base.conversation(palette, source: source)
+        self.source = source
         self.base = base
         self.palette = palette
         made = next

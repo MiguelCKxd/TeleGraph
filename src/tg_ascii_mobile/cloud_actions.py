@@ -173,6 +173,30 @@ def _cached_preview(local, latest, before, limit):
     return page[::-1]
 
 
+def _partial_preview(core, peer, before, limit):
+    """Re-read the live cache after a transport failure, never an old snapshot."""
+    latest = (core.previews.get(peer) or {}).get('id')
+    stop = before or (latest + 1 if type(latest) is int and latest > 0 else 2**31)
+    rows = {m.id: m for m in core.histories.get(peer) or () if 0 < m.id < stop}
+    return [rows[ident] for ident in sorted(rows)[-limit:]]
+
+
+def _retryable_preview(error):
+    import errno
+    import socket
+    from telethon import errors
+    from tg_ascii.flood_control import FLOOD_ERRORS
+
+    # In particular, PermissionError is also an OSError. A refusal, account
+    # error or missing peer must never grant access to previously cached rows.
+    if isinstance(error, (TimeoutError, ConnectionError, socket.gaierror, errors.ServerError,
+                          errors.TimedOutError, *FLOOD_ERRORS)):
+        return True
+    return isinstance(error, OSError) and error.errno in (
+        errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETRESET,
+        errno.ENOTCONN, errno.ETIMEDOUT)
+
+
 async def chat_preview(core, account, backend, peer, check, restricted, *, header=False, pin_only=False, before=0):
     """Peek at a dialog without entering a chat, changing drafts, read cursors or view counts."""
     from tg_ascii.secret_chats import is_secret_peer
@@ -202,6 +226,7 @@ async def chat_preview(core, account, backend, peer, check, restricted, *, heade
     local = core.histories.get(peer) or []
     pinned_ids = set()
     next_before = 0
+    partial_error = None
     items = []
     if paged:
         items = _cached_preview(local, latest, before, limit)
@@ -219,12 +244,23 @@ async def chat_preview(core, account, backend, peer, check, restricted, *, heade
         if task is None:
             async def fetch():
                 check()
+                # A freshly restored dialog can have a valid access hash while
+                # Telethon's separate integer-to-peer cache is still cold. Use
+                # the checked entity of this account instead of resolving twice.
+                target = peer
+                if paged or pin_only:
+                    from telethon import utils
+                    try:
+                        if utils.get_peer_id(chat.entity) == peer:
+                            target = utils.get_input_peer(chat.entity)
+                    except (TypeError, ValueError, AttributeError):
+                        pass  # min or cached entity without access hash
                 if pin_only:
                     from telethon.types import InputMessagesFilterPinned
                     return await asyncio.wait_for(backend.client.get_messages(
-                        peer, limit=1, filter=InputMessagesFilterPinned()), 6)
+                        target, limit=1, filter=InputMessagesFilterPinned()), 6)
                 options = {'offset_id': before} if before else {}
-                return await asyncio.wait_for(backend.client.get_messages(peer, limit=limit, **options), 10)
+                return await asyncio.wait_for(backend.client.get_messages(target, limit=limit, **options), 10)
             task = asyncio.create_task(fetch())
             jobs[key] = task
             def finished(done):
@@ -235,13 +271,22 @@ async def chat_preview(core, account, backend, peer, check, restricted, *, heade
             task.add_done_callback(finished)
 
         async def convert():
-            nonlocal chat, next_before
-            raw = await asyncio.shield(task)
+            nonlocal chat, next_before, partial_error
+            try:
+                raw = await asyncio.shield(task)
+            except Exception as error:
+                if not paged or not _retryable_preview(error):
+                    raise
+                partial_error = error
             check()
             # Re-evaluate the current row, including a change to protected content.
             chat = available()
             if chat is None:
                 return []
+            if partial_error is not None:
+                # history_page still folds live edits/deletions into this page.
+                # A gap is ordinary in private chats and is not a paging cursor.
+                return _partial_preview(core, peer, before, limit)
             if paged:
                 # The cursor follows the oldest *examined* message, including
                 # filtered rows. Never repeat a page or cross the exclusive offset.
@@ -286,6 +331,12 @@ async def chat_preview(core, account, backend, peer, check, restricted, *, heade
             # leave an actionable URL in its accessibility representation.
             pins = [dict(row, preview_text=core.text(preview_details(msg)['text']))]
         messages.append(row)
+    if partial_error is not None:
+        if not messages:
+            raise partial_error
+        # Retry exactly this page. In particular do not look up a pin or move
+        # to a different offset until Telegram confirms the missing range.
+        return {'messages': messages, 'partial': True, 'next_before': before}
     if pin_only:
         return {'pinned': pins}
     if before:

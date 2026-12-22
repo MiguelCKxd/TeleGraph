@@ -69,14 +69,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -211,11 +208,6 @@ internal data class TGMenuRequest(val chat: TGChat, val muting: Boolean = false)
 
 /** The web's ticks (TICKS in app.js). */
 private val TICKS = mapOf("pending" to "◷", "failed" to "⚠", "sent" to "✓", "read" to "✓✓")
-
-/** The labels of the swipe actions, as Personalization names them (mobile_controls.js swipeOptions). */
-private val SWIPE_LABELS = mapOf("menu" to "Menú del chat", "read" to "Marcar como leído o no leído",
-    "archive" to "Archivar o desarchivar", "mute" to "Silenciar", "pin" to "Fijar o desfijar",
-    "folders" to "Add to folder", "profile" to "Profile")
 
 /** The signed-in app: the list, the screens layered over it and the floating button. */
 @Composable
@@ -1106,16 +1098,9 @@ private class TGFirstRow { var id: Long? = null }
 @Composable
 private fun TGSwipeRow(store: TGStore, chat: TGChat, enabled: Boolean, menu: (TGMenuRequest) -> Unit,
                        folders: (TGChat) -> Unit, profile: (TGChat) -> Unit, content: @Composable ((String) -> Unit) -> Unit) {
-    val theme = LocalTGTheme.current
-    val haptic = LocalHapticFeedback.current
     val current by rememberUpdatedState(chat)
-    // The web reads the finger's direction on screen; in right-to-left layouts «start» is the right.
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val toEnd = if (rtl) theme.swipeLeft else theme.swipeRight
-    val toStart = if (rtl) theme.swipeRight else theme.swipeLeft
     val perform: (String) -> Unit = { action ->
         val row = current
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         // 5.1: the work ran in the row's own scope; archiving takes the row out of the list at once, which cancelled
         // the call to Telegram halfway and the chat came back. It runs in the store's, as the chat's sheet does.
         when (action) {
@@ -1129,42 +1114,7 @@ private fun TGSwipeRow(store: TGStore, chat: TGChat, enabled: Boolean, menu: (TG
             else -> menu(TGMenuRequest(row))
         }
     }
-    val swipe = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            when (value) {
-                SwipeToDismissBoxValue.StartToEnd -> perform(toEnd)
-                SwipeToDismissBoxValue.EndToStart -> perform(toStart)
-                SwipeToDismissBoxValue.Settled -> Unit
-            }
-            false
-        },
-        positionalThreshold = { it * 0.25f },
-    )
-    SwipeToDismissBox(
-        state = swipe,
-        enableDismissFromStartToEnd = enabled && toEnd != "none",
-        enableDismissFromEndToStart = enabled && toStart != "none",
-        backgroundContent = {
-            val direction = swipe.dismissDirection
-            if (direction != SwipeToDismissBoxValue.Settled) {
-                val action = if (direction == SwipeToDismissBoxValue.StartToEnd) toEnd else toStart
-                val width = with(LocalDensity.current) { abs(runCatching { swipe.requireOffset() }.getOrDefault(0f)).toDp() }
-                Box(Modifier.fillMaxSize()) {
-                    Box(
-                        Modifier
-                            .align(if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .width(width)
-                            .background(theme.selected),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(store.t(SWIPE_LABELS[action] ?: "Menú del chat"), style = theme.small(0.78f, theme.strong),
-                            textAlign = TextAlign.Center, maxLines = 3, modifier = Modifier.padding(horizontal = 6.dp))
-                    }
-                }
-            }
-        },
-    ) { content(perform) }
+    TGChatSwipe(store, chat, enabled, perform) { content(perform) }
 }
 
 /** One chat (`.row`): photo, name, typing or online, ticks and time over the last message (or the

@@ -142,6 +142,10 @@ internal val TGState.publicPostsOwner: String?
 internal fun tgPublicPostPage(page: String) = page == "posts" || page == "post_results" || page == "post_paid"
 
 private val tgToolSpanish = mapOf(
+    "Incoming bubble color source" to "Origen del color de las burbujas recibidas",
+    "Original Telegram" to "Telegram original",
+    "Adapt incoming bubbles to wallpaper" to "Adaptar las burbujas recibidas al fondo",
+    "Light themes keep incoming bubbles opaque." to "En los temas claros, las burbujas recibidas se mantienen opacas.",
     "Pattern colors" to "Colores de las siluetas", "Dimming" to "Oscurecimiento",
     "Quote selection" to "Citar selección", "Quote" to "Citar", "Link preview" to "Vista previa del enlace", "Message effects" to "Efectos de mensaje",
     "Search with bot" to "Buscar con el bot", "Caption above" to "Texto encima", "Caption below" to "Texto debajo",
@@ -980,6 +984,8 @@ class TGStore(
             "Mark all reactions as read",
             "Accent gradient end",
             "Incoming bubble gradient end",
+            "Adapt incoming bubbles to wallpaper", "Light themes keep incoming bubbles opaque.",
+            "Incoming bubble color source", "Original Telegram",
             "Outgoing bubble gradient end",
             "Chat separator intensity (%)",
             "Add music",

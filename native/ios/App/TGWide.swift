@@ -321,6 +321,86 @@ final class TGHomeRouter: ObservableObject {
     }
 }
 
+/// During a split change the navigation stacks exchange the chat. The old
+/// history, including its rotation view, disappears before the new one lays
+/// out. Keep the current home visible only for this UIKit transition.
+@available(iOS 17.0, *)
+private struct TGPaneTransfer: UIViewControllerRepresentable {
+    let owner: String?
+    let backdrop: Color
+    let route: TGRoute?
+    let changesColumns: (CGFloat) -> Bool
+
+    final class Bridge: UIViewController {
+        var config: TGPaneTransfer?
+        private var page: UIView?
+
+        override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+            defer { super.viewWillTransition(to: size, with: coordinator) }
+            finish()
+            guard let config, config.owner != nil, let route = config.route,
+                  coordinator.isAnimated, !UIAccessibility.isReduceMotionEnabled,
+                  config.changesColumns(size.width), let window = viewIfLoaded?.window,
+                  window.windowScene?.activationState == .foregroundActive,
+                  let home = parent?.viewIfLoaded, home.window === window,
+                  !view.bounds.isEmpty, !home.bounds.isEmpty else { return }
+            switch route {
+            case .chat, .topic: break
+            default: return
+            }
+            let area = view.convert(view.bounds, to: home).intersection(home.bounds)
+            guard !area.isEmpty, let page = home.resizableSnapshotView(
+                from: area, afterScreenUpdates: false, withCapInsets: .zero
+            ) else { return }
+            self.page = page
+            page.frame = home.convert(area, to: view)
+            page.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+            view.backgroundColor = UIColor(config.backdrop)
+            view.addSubview(page)
+            let accepted = coordinator.animate(alongsideTransition: nil) { [weak self, weak page] _ in
+                guard let self, self.page === page else { return }
+                self.finish()
+            }
+            if !accepted { finish() }
+        }
+
+        func finish() {
+            viewIfLoaded?.backgroundColor = .clear
+            page?.removeFromSuperview()
+            page = nil
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            finish()
+            super.viewWillDisappear(animated)
+        }
+
+        @objc func inactive() { finish() }
+    }
+
+    func makeUIViewController(context: Context) -> Bridge {
+        let bridge = Bridge()
+        bridge.view.isUserInteractionEnabled = false
+        bridge.view.accessibilityElementsHidden = true
+        bridge.view.clipsToBounds = true
+        bridge.view.backgroundColor = .clear
+        NotificationCenter.default.addObserver(bridge, selector: #selector(Bridge.inactive),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
+        return bridge
+    }
+
+    func updateUIViewController(_ bridge: Bridge, context: Context) {
+        if bridge.config?.owner != owner || bridge.config?.route != route { bridge.finish() }
+        bridge.config = self
+    }
+
+    static func dismantleUIViewController(_ bridge: Bridge, coordinator: ()) {
+        NotificationCenter.default.removeObserver(bridge)
+        bridge.finish()
+        bridge.config = nil
+    }
+}
+
 /// The home's stacks: one, or two side by side. `list` is the list's root, `destination` every screen,
 /// `floating` the floating button (over the list only).
 @available(iOS 17.0, *)
@@ -764,6 +844,17 @@ struct TGHomeStacks<List: View, Destination: View, Floating: View>: View {
                     .navigationDestination(for: TGRoute.self, destination: destination)
             }
             .tgNavigation(router, detail: true)
+        }
+        .overlay {
+            if !TGMac.running && windows.layout != "single" {
+                TGPaneTransfer(owner: store.locked ? nil : store.account, backdrop: theme.background,
+                               route: (router.wide ? router.main : router.path).last) { [wide = router.wide] width in
+                    wide != (canBeWide(width) && !coversAll(width))
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
         }
         .environment(\.tgChatProfileSpace, router.wide ? nil : chatProfileSpace)
         .environment(\.tgChatProfileIDs, Set((router.wide ? router.main : router.path).compactMap { route -> Int64? in

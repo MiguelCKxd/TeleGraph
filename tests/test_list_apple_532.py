@@ -66,8 +66,18 @@ class ChatListStories(unittest.TestCase):
         self.assertIn('.allowsHitTesting(false)', fade.split('struct TGListFade:', 1)[1].split('struct TGListBarBounds', 1)[0])
         chat = fade.split('struct TGChatTopFade:', 1)[1].split('struct TGListFade:', 1)[0]
         self.assertNotIn('telegramBlur', chat)
-        self.assertIn('TGHeaderBlur(length: 80, radius: 1)', chat)
-        self.assertIn('TGHeaderArtLayer(sample: art', chat)
+        self.assertIn('TGHeaderBlur(length: 80, radius: 12)', chat)
+        self.assertIn('if reduced {', chat)
+        self.assertIn('.frame(height: bar.height)', chat)
+        self.assertNotIn('.opacity(', chat)
+        self.assertNotIn('theme.background', chat)
+        view = source('TGModernChatView')
+        self.assertIn('if theme.presentation.chatTopGradient { TGChatTopFade() }', view)
+        self.assertLess(view.index('.tgIncomingSurface('), view.index('TGChatTopFade()'))
+        for layer in (chat, view, source('TGWallpaperViews'), source('TGTerminal')):
+            self.assertNotIn('TGChatHeaderArt', layer)
+            self.assertNotIn('tgShareChatArt', layer)
+            self.assertNotIn('TGHeaderArtLayer', layer)
         self.assertNotIn('wallpapers.refresh', chat)
         self.assertNotIn('.task(', chat)
 

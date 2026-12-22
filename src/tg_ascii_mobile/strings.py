@@ -207,7 +207,9 @@ NATIVE_CHAT_KEYS += ('Chat list header buttons',
  'Remove overlapping formatting first.',
  'None', 'Archive')
 # end 5.2.1
-NATIVE_CHAT_KEYS += ('Default video quality',
+NATIVE_CHAT_KEYS += ('Incoming bubble color source', 'Original Telegram',
+                     'Adapt incoming bubbles to wallpaper', 'Light themes keep incoming bubbles opaque.',
+                     'Default video quality',
  'Default photo quality',
  'Media quality',
  'Next reaction',
@@ -277,6 +279,10 @@ MOBILE = {
     'Compartir': 'Share',
     'Tamaño de mensajes (px)': 'Message size (px)',
     'Tamaño de cabecera (px)': 'Header size (px)',
+    'Origen del color de las burbujas recibidas': 'Incoming bubble color source',
+    'Telegram original': 'Original Telegram',
+    'Adaptar las burbujas recibidas al fondo': 'Adapt incoming bubbles to wallpaper',
+    'Los temas claros mantienen opacas las burbujas recibidas.': 'Light themes keep incoming bubbles opaque.',
     'Difuminado de la cabecera del chat': 'Chat header blur',
     'Difuminado de la cabecera de la lista de chats': 'Chat list header blur',
     'Tamaño de nombres (px)': 'Name size (px)',
@@ -754,6 +760,8 @@ def install():
     translations_mobile_521.install(CATALOGUES)
     from . import translations_mobile_53
     translations_mobile_53.install(CATALOGUES)
+    from . import translations_incoming
+    translations_incoming.install(CATALOGUES)
     from . import translations_mobile_531
     translations_mobile_531.install(CATALOGUES)
     from . import translations_cloud_531

@@ -69,3 +69,37 @@ for invisible in [rect(-400, 100), rect(620, 0), rect(1200, 100)] {
         self.assertIn(r'.environment(\.tgBubbleViewport,', workspace)
         self.assertIn('geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing', workspace)
         self.assertIn('geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom', workspace)
+
+    def test_rotation_view_is_transient_and_scoped_to_the_current_list(self):
+        chat = (APP / 'TGChatView.swift').read_text()
+        block = chat.split('private struct TGHistoryTransition:', 1)[1].split('/// 5.1:', 1)[0]
+        self.assertIn('list.window === window', block)
+        self.assertIn('!list.isTracking, !list.isDecelerating', block)
+        self.assertIn('!UIAccessibility.isReduceMotionEnabled', block)
+        self.assertLess(block.index('list.snapshotView('), block.index('list.alpha = 0'))
+        self.assertIn('self.page === page', block)
+        self.assertIn('if !accepted { finish() }', block)
+        self.assertIn('history.alpha = 1', block)
+        self.assertIn('page?.removeFromSuperview()', block)
+        self.assertIn('finish()', block.split('override func viewWillDisappear', 1)[1].split('}', 1)[0])
+        self.assertIn('observer.finish()', block.split('static func dismantleUIViewController', 1)[1])
+        for operation in ['window.snapshotView', 'UIImage', 'FileManager', 'UserDefaults', 'Task.sleep']:
+            self.assertNotIn(operation, block)
+
+    def test_pane_transfer_is_bound_to_the_visible_account_and_route(self):
+        wide = (APP / 'TGWide.swift').read_text()
+        bridge = wide.split('private struct TGPaneTransfer:', 1)[1].split('/// The home', 1)[0]
+        self.assertIn('config.changesColumns(size.width)', bridge)
+        self.assertIn('case .chat, .topic', bridge)
+        self.assertIn('!UIAccessibility.isReduceMotionEnabled', bridge)
+        self.assertIn('home.window === window', bridge)
+        self.assertIn('intersection(home.bounds)', bridge)
+        self.assertIn('owner: store.locked ? nil : store.account', wide)
+        self.assertIn('bridge.config?.owner != owner || bridge.config?.route != route', bridge)
+        self.assertIn('UIApplication.willResignActiveNotification', bridge)
+        self.assertIn('if !accepted { finish() }', bridge)
+        self.assertIn('self.page === page', bridge)
+        self.assertIn('page?.removeFromSuperview()', bridge)
+        self.assertIn('bridge.finish()', bridge.split('static func dismantleUIViewController', 1)[1])
+        for operation in ['window.snapshotView', 'UIImage', 'FileManager', 'UserDefaults', 'Task.sleep']:
+            self.assertNotIn(operation, bridge)

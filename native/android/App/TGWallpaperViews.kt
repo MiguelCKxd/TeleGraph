@@ -182,21 +182,46 @@ private fun TGTheme.withPalette(palette: TGChatPalette, height: Float): TGTheme 
             }, animated = animated, outgoingInk = ink))
 }
 
+/** Resolve the paint only for this view. Switching source must not touch the user's stored colours. */
+internal fun TGTheme.chatPalette(palette: TGChatPalette?, mode: TGIncomingMode?, height: Float): TGTheme {
+    val result = if (palette == null) this else withPalette(palette, height)
+    if (mode == null || mode == TGIncomingMode.TELEGRAPH) return result
+    val manual = incomingPaint != null || bubbleIn != null || palette?.incomingCustom == true
+    if (!mode.official(manual)) {
+        // A theme's default must not hide a solid colour manually chosen in Appearance.
+        return if (palette?.incomingCustom != true && bubbleIn != null && incomingPaint == null)
+            result.copy(bubbleIn = bubbleIn, incomingPaint = null) else result
+    }
+    val official = palette?.incomingTelegram?.let(TGTheme::hex) ?: Color(0xff1d1d1d)
+    val accent = palette?.accent?.let(TGTheme::hex) ?: result.strong
+    val ink = accent.takeIf { it.readableOver(official) } ?: TGTheme.gradientInk(listOf(official))
+    return result.copy(bubbleIn = official, incomingPaint = null, chatColors = result.chatColors?.copy(accent = ink))
+}
+
 @Composable
 internal fun TGChatThemeProvider(store: TGStore, peer: Long, content: @Composable () -> Unit) {
     val base = LocalTGTheme.current
     val wallpapers by store.wallpapers.state.collectAsState()
     val palette = wallpapers.look.palette(peer, base.dark)
     val height = with(LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.toPx().coerceAtLeast(1f) }
-    val theme = remember(base, palette, height) { if (palette == null) base else base.withPalette(palette, height) }
+    val owner by store.rememberShell { if (it.locked) null else it.account }
+    val options = wallpapers.look.incoming
+    val adapt = owner != null && base.bubbles && options.requested(peer.toString(), palette?.id)
+    val mode = if (adapt && base.dark) options.sourceFor(peer.toString(), palette?.id) else null
+    val theme = remember(base, palette, height, mode) { base.chatPalette(palette, mode, height) }
+    val layer = if (adapt && theme.dark)
+        remember(owner, peer, theme.background) { TGIncomingLayer(theme.background) } else null
     // Keep the content at the same slot while the theme loads, so the list and the draft are never recreated.
-    CompositionLocalProvider(LocalTGTheme.chat(theme), content = content)
+    CompositionLocalProvider(LocalTGTheme.chat(theme), LocalTGIncoming provides layer,
+        LocalTGOpaqueIncoming provides (adapt && !theme.dark), content = content)
 }
 
 @Composable
 internal fun Modifier.tgChatBubble(theme: TGTheme, outgoing: Boolean, color: Color): Modifier {
     if (theme.bubbles && color != Color.Transparent) {
+        if (!outgoing) LocalTGIncoming.current?.let { return tgIncomingBubble(it, theme.adaptiveFill, theme.incomingPaint?.brush) }
         theme.bubblePaint(outgoing)?.let { return background(it.brush) }
+        if (!outgoing && LocalTGOpaqueIncoming.current) return background(color.copy(alpha = 1f))
     }
     val paint = theme.chatColors
     val gradient = paint?.gradient
@@ -211,10 +236,10 @@ internal fun Modifier.tgChatBubble(theme: TGTheme, outgoing: Boolean, color: Col
     }
 }
 
-internal fun Modifier.tgPalette(colors: List<String>, fallback: Color): Modifier = when (colors.size) {
-    0 -> background(fallback)
-    1 -> background(TGTheme.hex(colors.first()))
-    else -> background(Brush.linearGradient(colors.map(TGTheme::hex)))
+internal fun Modifier.tgPalette(colors: List<String>, fallback: Color, alpha: Float = 1f): Modifier = when (colors.size) {
+    0 -> background(fallback.copy(alpha = fallback.alpha * alpha))
+    1 -> background(TGTheme.hex(colors.first()).copy(alpha = alpha))
+    else -> background(Brush.linearGradient(colors.map(TGTheme::hex)), alpha = alpha)
 }
 
 /** The picture of a chat tool in «Moderno». */
@@ -239,25 +264,34 @@ internal fun TGStore.wallpaperUrl(file: String, preview: Boolean = false): Strin
  * interface's picture. Telegram can also supply a new shared theme.
  */
 @Composable
-internal fun TGChatBackdropView(store: TGStore, peer: Long) {
+internal fun TGChatBackdropView(store: TGStore, peer: Long, preview: Boolean = false) {
     val wallpapers by store.wallpapers.state.collectAsState()
     val shell by store.state.collectAsState()
     val theme = LocalTGTheme.current
     val look = wallpapers.look
     val followed = if (store.wallpapers.follows(look, peer.toString())) look.themes[peer.toString()] else null
-    LaunchedEffect(peer, followed, look.choices, look.follow, look.legacy, shell.connection, shell.account) {
+    val layer = LocalTGIncoming.current
+    if (!preview) LaunchedEffect(peer, followed, look.choices, look.follow, look.legacy, shell.connection, shell.account) {
         store.wallpapers.refresh(peer)
     }
-    when (val backdrop = remember(look, wallpapers.remote, peer, shell.connection, theme.dark) {
+    when (val backdrop = remember(look, wallpapers.remote, peer, shell.connection, shell.account, theme.dark) {
         store.wallpapers.backdrop(peer, wallpapers, theme.dark)
     }) {
-        TGChatBackdrop.Interface -> TGBackdrop(store)
-        is TGChatBackdrop.Picture -> TGBackdrop(store, backdrop.name)
+        TGChatBackdrop.Interface, is TGChatBackdrop.Picture -> {
+            val name = (backdrop as? TGChatBackdrop.Picture)?.name ?: theme.picture
+            if (layer == null) TGBackdrop(store, name)
+            else {
+                val url = name.takeIf { it.isNotEmpty() }?.let { store.client.resource("/background", mapOf("name" to it)) }
+                Box(Modifier.fillMaxSize().tgIncomingBackdrop(layer, url, veil = theme.dim.coerceIn(0, 100) / 100f)) {
+                    TGBackdrop(store, name)
+                }
+            }
+        }
         // 5.1: keyed by the file too, a new background threw away the state that keeps the old picture until the
         // new one is ready, so the chat flashed to a flat colour on a theme switch or «Apply».
         is TGChatBackdrop.Wallpaper -> key(shell.account, peer) {
-            TGWallpaperPicture(store.wallpaperUrl(backdrop.file), backdrop.vector, backdrop.motion,
-                Modifier.fillMaxSize().tgPalette(backdrop.colors, theme.background))
+            TGWallpaperPicture(store.wallpaperUrl(backdrop.file), backdrop.vector, backdrop.motion && !preview,
+                Modifier.fillMaxSize().tgPalette(backdrop.colors, theme.background), layer)
         }
     }
 }
@@ -265,7 +299,8 @@ internal fun TGChatBackdropView(store: TGStore, peer: Long) {
 /** A chat background: a picture filling the place, or Telegram's drawing of a pattern (the SVG the core makes
  *  of it, drawn here: TGPattern). [motion] moves it a little as the phone tilts (wallpapers.js: 115 %). */
 @Composable
-internal fun TGWallpaperPicture(url: String, vector: Boolean, motion: Boolean, modifier: Modifier) {
+internal fun TGWallpaperPicture(url: String, vector: Boolean, motion: Boolean, modifier: Modifier,
+                                incoming: TGIncomingLayer? = null) {
     val theme = LocalTGTheme.current
     val tilt = if (motion && !theme.reduceMotion) rememberTilt() else null
     val moving = if (tilt == null) Modifier else Modifier.graphicsLayer {
@@ -275,7 +310,7 @@ internal fun TGWallpaperPicture(url: String, vector: Boolean, motion: Boolean, m
         translationX = position.x * size.width * 0.07f
         translationY = position.y * size.height * 0.07f
     }
-    Box(modifier.clipToBounds()) {
+    Box(modifier.clipToBounds().tgIncomingBackdrop(incoming, url, stretch = vector, tilt = tilt)) {
         if (vector) {
             // The state outlives a change of [url]: the last drawing stays until the new one is ready.
             val drawing by produceState(patternCache.get(url), url) {
@@ -627,7 +662,7 @@ internal fun TGWallpaperHost(store: TGStore, modern: Boolean) {
         key("menu", chat.id) {
             TGWallpaperChoices(store, modern, chat.name, store.wallpapers.actions(chat).map { action ->
                 store.t(action.key) to suspend { store.wallpapers.choose(chat, action) }
-            }) { store.wallpapers.dismissMenu() }
+            }, chat) { store.wallpapers.dismissMenu() }
         }
     }
     wallpapers.gallery?.let { (chat, records) ->
@@ -752,7 +787,7 @@ internal fun TGGalleryTile(store: TGStore, record: TGGalleryWallpaper, modern: B
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TGWallpaperChoices(store: TGStore, modern: Boolean, title: String, items: List<Pair<String, suspend () -> Unit>>,
-                               onGone: () -> Unit) {
+                               chat: TGChat? = null, onGone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = !modern)
     // 5.1: one choice, even with a second tap while the sheet went down (the picker or a restore ran twice).
@@ -767,7 +802,8 @@ private fun TGWallpaperChoices(store: TGStore, modern: Boolean, title: String, i
         }
     }
     TGToolChoices(store, sheet, modern, title, items.map { (text, work) -> text to { then(work) } }, onGone,
-        close = { scope.launch { sheet.hide() }.invokeOnCompletion { onGone() } })
+        close = { scope.launch { sheet.hide() }.invokeOnCompletion { onGone() } },
+        footer = { if (chat != null) TGIncomingControl(store, modern, chat, enabled = !chosen) })
 }
 
 /**
@@ -802,6 +838,14 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
         }
     }
     val title = store.t("Preview and edit")
+    val wallpapers by store.wallpapers.state.collectAsState()
+    val palette = wallpapers.look.palette(editor.chat.id, theme.dark)
+    val options = wallpapers.look.incoming
+    val mode = if (theme.bubbles && options.active(theme.dark, editor.chat.target, palette?.id))
+        options.sourceFor(editor.chat.target, palette?.id) else null
+    val sample = remember(theme, palette, mode) { theme.chatPalette(palette, mode, 1f) }
+    val layer = if (mode != null)
+        remember(editor.chat.target, theme.background) { TGIncomingLayer(theme.background) } else null
     val content: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(if (modern) 14.dp else theme.emDp(0.6f))) {
             // The preview, as tall as a quarter of the screen (wallpapers.js .wallpaper-preview).
@@ -810,8 +854,16 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
                     .border(1.dp, theme.line, RoundedCornerShape(if (modern) 12.dp else theme.buttonRadius.dp))
                     .semantics { contentDescription = store.t("Preview") }, contentAlignment = Alignment.Center) {
                     val file = editor.preview
-                    if (file != null) TGWallpaperPicture(store.wallpaperUrl(file, preview = true), file.endsWith(".svg"), motion = editor.motion,
-                        Modifier.fillMaxSize())
+                    if (file != null) {
+                        TGWallpaperPicture(store.wallpaperUrl(file, preview = true), file.endsWith(".svg"), motion = editor.motion,
+                            Modifier.fillMaxSize(), layer)
+                        if (layer != null) Text(store.t("Mensaje"),
+                            style = sample.small(0.9f, sample.bubbleInk(false) ?: sample.text),
+                            modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
+                                .clip(RoundedCornerShape(if (modern) 14.dp else sample.bubbleRadius.dp))
+                                .tgIncomingBubble(layer, sample.adaptiveFill, sample.incomingPaint?.brush)
+                                .padding(horizontal = 10.dp, vertical = 6.dp))
+                    }
                     else if (editor.previewFailed) {
                         if (modern) TextButton({ store.wallpapers.retryPreview() }) {
                             Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
@@ -821,6 +873,7 @@ private fun TGWallpaperEditorSheet(store: TGStore, editor: TGWallpaperEditor, mo
                     else TGSpinner(theme.strong)
                 }
             }
+            TGIncomingControl(store, modern, editor.chat, enabled = !editor.busy && !applying)
             if (editor.editableColors) {
                 Text(store.t("Color"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
