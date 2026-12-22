@@ -193,7 +193,8 @@ private class WriterSession(
     var titleMax by mutableIntStateOf(Int.MAX_VALUE)
     var promptMax by mutableIntStateOf(Int.MAX_VALUE)
     var examples by mutableIntStateOf(1)
-    private val defaultTarget = if (store.conversation.interfaceLanguage == "en") "es" else "en"
+    private val defaultTarget = store.conversation.translationTarget
+        ?: if (store.conversation.interfaceLanguage == "en") "es" else "en"
     var mode by mutableStateOf(WriterMode.from(initial, defaultTarget))
         private set
     val options: TGAIOptions get() = mode.options
@@ -285,6 +286,20 @@ private class WriterSession(
                 savingStyle = false
             }
         }
+    }
+
+    /** Asking is a draft navigation step. Do not generate or update an always-on style until a language is picked. */
+    fun selectTab(tab: WriterTab) {
+        if (!interactive) return
+        if (tab != WriterTab.TRANSLATE) {
+            change(mode.copy(tab = tab))
+            return
+        }
+        val target = store.conversation.translationTarget
+        if (target == null) {
+            interacted = true
+            page = WriterPage.LANGUAGE
+        } else change(mode.copy(tab = tab, language = target))
     }
 
     /** Invalidate any result before changing controls. Typing a prompt is never a request. */
@@ -469,7 +484,7 @@ internal class TGAIWriterAccess {
             if (!modern) TGSymbolButton("✦", label, open)
             else IconButton(open, Modifier.size(46.dp)) {
                 val theme = LocalTGTheme.current
-                Text("Ai", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.controlStrong),
+                Text("Ai", style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush),
                     modifier = Modifier.clearAndSetSemantics { contentDescription = label })
             }
         }
@@ -593,7 +608,7 @@ private fun WriterField(
 private fun WriterSession.TextPreview(label: String, value: WriterDraft, copy: Boolean = false) {
     val theme = LocalTGTheme.current
     if (label.isNotBlank()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.controlStrong), modifier = Modifier.weight(1f))
+        Text(label, style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush), modifier = Modifier.weight(1f))
         if (copy) {
             val clipboard = LocalClipboardManager.current
             TextButton(onClick = {
@@ -701,7 +716,7 @@ private fun WriterSession.Example() {
 private fun WriterSession.Tabs() {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         WriterTab.entries.forEachIndexed { index, tab ->
-            SegmentedButton(mode.tab == tab, { change(mode.copy(tab = tab)) },
+            SegmentedButton(mode.tab == tab, { selectTab(tab) },
                 SegmentedButtonDefaults.itemShape(index, WriterTab.entries.size), enabled = interactive, icon = {}) {
                 Text(store.t(tab.title), style = MaterialTheme.typography.labelLarge)
             }
@@ -825,7 +840,7 @@ private fun WriterSession.Languages(languages: Map<String, WriterLanguage>, modi
                     trailingContent = { RadioButton(selected, null) },
                     modifier = Modifier.selectable(selected, role = Role.RadioButton, enabled = interactive) {
                         page = WriterPage.STYLES
-                        change(mode.copy(language = language.code))
+                        change(mode.copy(tab = WriterTab.TRANSLATE, language = language.code))
                     })
             }
         }

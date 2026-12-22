@@ -270,31 +270,109 @@ async function telegramTools(page='home',peer=0,topic_id=null,args={},resume=nul
   }
 }
 
-function authorControl(open) {
-  if(!open?.chat?.can_send_as || open.preview || (open.thread && !open.topic)) return null;
-  const node=button('',()=>telegramTools('identity',open.peer,open.topic?.id),'bare');
-  node.hidden=!!state.editing;
-  node.id='author-choice';
-  syncAuthor(open.chat,node);
-  return node;
+function canChooseAuthor(open) {
+  return open === state.open && !state.locked && open?.chat?.can_send_as && !open.preview && !open.forumList &&
+    !open.canJoin && open.canSend !== false && (open.topic ? open.topic.can_send : !open.thread && open.canSend === true);
 }
-function syncAuthor(chat,node) {
-  const open=state.open;
-  if(!open?.chat || open.peer!==chat.id || (open.thread && !open.topic)) return;
-  if(!node) {
-    // Sender selection is scoped to the chat, including all its forum topics.
-    for(const key of ['can_send_as','sender_id','sender_name']) if(key in chat) open.chat[key]=chat[key];
-    node=document.getElementById('author-choice');
-    if(!open.chat.can_send_as || open.preview) {node?.remove();return;}
-    if(!node) {document.getElementById('composer-line')?.prepend(authorControl(open));return;}
-    chat=open.chat;
+
+function authorRows(data) {
+  return (Array.isArray(data?.rows) ? data.rows : []).filter(row =>
+    Number.isSafeInteger(row?.avatar) && row.avatar && row.title && row.action?.page === 'identity' &&
+    row.action.args?.picker === true && typeof row.action.args.token === 'string' && row.action.args.token);
+}
+
+function authorSheet(open, picker) {
+  if (!canChooseAuthor(open) || !picker.current() || picker.busy || state.editing) return;
+  const active=()=>open.chat.sender_id || picker.rows.find(row=>row.selected)?.avatar;
+  const body=h('div',{class:'tool-body author-rows'});
+  const panel=cloudPanel(t('Send as'),body);
+  panel.classList.add('telegram-tools');
+  picker.panel=panel;
+  panel.onDismiss=()=>{picker.panel=null;};
+  async function choose(row) {
+    if (picker.busy || !picker.current() || !canChooseAuthor(open) || currentSheetPanel!==panel ||
+        !picker.rows.includes(row) || state.editing) return;
+    if (active()===row.avatar) return closeSheet();
+    picker.busy=true;
+    body.inert=true;
+    panel.setAttribute('aria-busy','true');
+    try {
+      // Only a tap submits the specific server-issued picker action. It also renews the single-use tokens.
+      const data=await api('telegram_panel',{account:picker.account,peer:open.peer,topic_id:open.topic?.id,
+        page:'identity',args:row.action.args});
+      if (!picker.current() || state.open!==open) return;
+      picker.rows=authorRows(data);
+      if (data?.done && data.sender_id) syncAuthor({id:open.peer,sender_id:data.sender_id,sender_name:data.sender_name});
+      else { picker.rows=[]; syncAuthor(open.chat); }
+    } catch (error) {
+      if (!picker.current() || state.open!==open) return;
+      picker.rows=[];
+      syncAuthor(open.chat);
+      toast(error.message,'error');
+    } finally {
+      picker.busy=false;
+      if (currentSheetPanel===panel) closeSheet();
+    }
   }
-  const label=t('Send as')+(chat.sender_name?' · '+chat.sender_name:'');
-  const id=String(chat.sender_id||'');
-  if(node.dataset.sender===id && node.title===label) return;
-  node.dataset.sender=id;
+  for (const row of picker.rows) {
+    const selected=row.avatar===active();
+    body.append(h('button',{class:'tool-item','aria-pressed':String(selected),onclick:()=>choose(row)},
+      avatar(row.avatar,row.title), h('span',{},h('bdi',{},row.title),row.detail?h('small',{dir:'auto'},row.detail):null),
+      h('span',{class:'author-tick','aria-hidden':'true'},'✓')));
+  }
+  (body.querySelector('[aria-pressed=true]') || body.firstChild)?.focus({preventScroll:true});
+}
+
+function syncAuthor(chat) {
+  const open=state.open;
+  if (!open?.chat || !chat || open.peer!==chat.id || (open.thread && !open.topic)) return;
+  // Sender selection is scoped to the chat, including all its forum topics.
+  for (const key of ['can_send_as','sender_id','sender_name']) if (key in chat) open.chat[key]=chat[key];
+  const line=document.getElementById('composer-line');
+  let node=document.getElementById('author-choice');
+  const picker=open.authorPicker;
+  if (!canChooseAuthor(open) || !line || (picker && !picker.current())) {
+    if (picker?.panel && picker.panel===currentSheetPanel) closeSheet();
+    if (node) {node.remove();fitPrompt();}
+    return;
+  }
+  if (!picker) {
+    // At most one asynchronous read per visit, including redraws and chat patches during the request.
+    const request=open.authorPicker={...cloudContext(),rows:[]};
+    api('telegram_panel',{account:request.account,peer:open.peer,topic_id:open.topic?.id,page:'identity',args:{picker:true}})
+      .then(data=>{
+        if (!request.current() || state.open!==open || open.authorPicker!==request) return;
+        request.rows=authorRows(data);
+        const chosen=request.rows.find(row=>row.selected);
+        if (chosen) syncAuthor({id:open.peer,sender_id:chosen.avatar,sender_name:chosen.title});
+        else syncAuthor(open.chat);
+      }).catch(()=>{}); // No available identity or offline. The normal composer is still usable.
+    return;
+  }
+  // Ordinary list patches can omit the implicit server default (no explicit send_as override).
+  const sender=picker.rows.find(row=>open.chat.sender_id ? row.avatar===open.chat.sender_id : row.selected);
+  if (!sender || picker.rows.length<2) {
+    if (picker.panel && picker.panel===currentSheetPanel) closeSheet();
+    if (node) {node.remove();fitPrompt();}
+    return;
+  }
+  if (!node) {
+    node=button('',()=>authorSheet(open,picker),'bare');
+    node.id='author-choice';
+    node.setAttribute('aria-haspopup','dialog');
+    line.prepend(node);
+  }
+  if (picker.panel) picker.panel.querySelectorAll('.author-rows button').forEach((item,index)=>{
+    item.setAttribute('aria-pressed',String(picker.rows[index]?.avatar===sender.avatar));
+  });
+  node.hidden=!!state.editing;
+  const name=(open.chat.sender_id && open.chat.sender_name)||sender.title;
+  const label=t('Send as')+' · '+name;
+  if (node.dataset.sender===String(sender.avatar) && node.title===label) return;
+  node.dataset.sender=String(sender.avatar);
   node.title=label; node.setAttribute('aria-label',label);
-  node.replaceChildren(chat.sender_id?avatar(chat.sender_id,chat.sender_name):'◎');
+  node.replaceChildren(avatar(sender.avatar,name));
+  fitPrompt();
 }
 function quickReplyShortcut(event) {
   const open=state.open;
@@ -369,7 +447,15 @@ const tintVisible = typeof IntersectionObserver==='undefined' ? null : new Inter
 });
 function observeStatusTint(badge,id) {
   badge.dataset.emojiId=id;
-  if(tintVisible) tintVisible.observe(badge);
+  if(tintVisible) {
+    tintVisible.observe(badge);
+    // Header badges should not wait for a scroll observer to deliver the first frame.
+    queueMicrotask(() => {
+      if (!badge.isConnected || !badge.closest('#chat-list-title, .conversation-header')) return;
+      tintVisible.unobserve(badge);
+      applyStatusTint(badge);
+    });
+  }
   else queueMicrotask(()=>applyStatusTint(badge));
 }
 async function applyStatusTint(badge) {

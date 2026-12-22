@@ -197,7 +197,7 @@ internal fun TGToneLibrary(
         }
         if (rows != null) {
             Text(t("Notification sound limits") + " · $maxSeconds s · ${maxBytes / 1024} KiB · ${rows.size}/$maxCount",
-                style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+                style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted))
             if (rows.size >= maxCount) Text(t("Sound limit reached."), color = theme.danger)
             else TGComposeButton(t("Upload sound"), modern, { playing = null; picker.launch(arrayOf("audio/*")) }, enabled = !busy)
             if (rows.isEmpty()) Text(t("No notification sounds yet."), color = theme.muted)
@@ -213,7 +213,7 @@ internal fun TGToneLibrary(
                         Text(row.title, modifier = Modifier.weight(1f).clickable(enabled = !busy) {
                             if (choose == null) play() else { choose(row.id); gone() }
                         }.padding(vertical = 14.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(0.95f, theme.text))
+                            style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(0.95f, theme.text, brush = theme.textBrush))
                         if (selected == row.id) Icon(Icons.Filled.Check, t("Use this sound"), tint = theme.controlStrong)
                         IconButton({ playing = null; removing = row }, enabled = !busy) {
                             Icon(Icons.Filled.Delete, t("Remove sound") + " " + row.title, tint = theme.danger)
@@ -223,7 +223,7 @@ internal fun TGToneLibrary(
             }
         }
         Text(t("Your system may use its own sound for some notifications."),
-            style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+            style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted))
         TGComposeButton(t("System notification settings"), modern, {
             playing = null
             if (!context.openMessageSoundSettings()) error = t("No disponible")

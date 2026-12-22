@@ -96,11 +96,11 @@ struct TGGlobalFilters: View {
             }
             .font(theme.modern ? theme.font(.subheadline, bold: true) : theme.ems(0.95, bold: true))
             .buttonStyle(.plain)
-            .foregroundStyle(theme.controlStrong)
+            .foregroundStyle(theme.controlStrongStyle)
             if filter.active && !filter.accepts(chats.query) {
                 Text(store.t("Type at least two characters or choose a media type."))
                     .font(theme.modern ? theme.font(.caption) : theme.ems(0.86))
-                    .foregroundStyle(theme.secondary)
+                    .foregroundStyle(theme.secondaryStyle)
                     .padding(.bottom, 6)
             }
         }
@@ -175,7 +175,7 @@ struct TGGlobalNext: View {
             }
         }
         .buttonStyle(.plain)
-        .foregroundStyle(theme.controlStrong)
+        .foregroundStyle(theme.controlStrongStyle)
         .disabled(chats.searching || chats.loadingGlobalPage)
         .overlay { if chats.loadingGlobalPage { ProgressView().frame(maxWidth: .infinity, alignment: .trailing) } }
     }
@@ -242,7 +242,7 @@ struct TGBirthdays: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label(store.t("Birthdays"), systemImage: "birthday.cake")
                     .font(theme.modern ? theme.font(.subheadline, bold: true) : theme.ems(1, bold: true))
-                    .foregroundStyle(theme.title)
+                    .foregroundStyle(theme.titleStyle)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(birthdays) { birthday in
@@ -252,7 +252,7 @@ struct TGBirthdays: View {
                                     if theme.modern { TGModernChatAvatar(store: store, chat: chat, size: 38) }
                                     else { TGChatAvatar(store: store, chat: chat, size: theme.emLength(2.4)) }
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(birthday.name).lineLimit(1).foregroundStyle(theme.title)
+                                        Text(birthday.name).lineLimit(1).foregroundStyle(theme.titleStyle)
                                             .font(theme.modern ? theme.font(.body, bold: true) : theme.ems(1, bold: true))
                                         Text(birthday.caption(store)).lineLimit(1)
                                             .font(theme.modern ? theme.font(.caption) : theme.ems(0.85))

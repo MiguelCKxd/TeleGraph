@@ -202,6 +202,7 @@ fun TGRoot(store: TGStore) {
         LocalTGResourceKey provides state.resourceKey,
         LocalTGMiniApps provides miniApps,
         LocalTGTheme provides theme,
+        androidx.compose.ui.platform.LocalViewConfiguration provides theme.presentation.gestureConfiguration(),
         LocalTGSeconds provides state.showSeconds,
         // «Vibración» off: the screens' haptic taps go nowhere.
         LocalHapticFeedback provides if (theme.haptics) systemHaptics else TGQuietHaptics,
@@ -210,7 +211,7 @@ fun TGRoot(store: TGStore) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(theme.background)
+                .tgBackground(theme)
                 // The web view stays underneath: no touch reaches it while this interface is shown.
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                 // Only the part of the system bars and keyboard the host has not already left out: in
@@ -259,7 +260,7 @@ fun TGRoot(store: TGStore) {
             // 5.1: a reconnection whose server has not confirmed the owner yet covers the screens, which stay
             // composed underneath (before, they were thrown away with their navigation after one second).
             AnimatedVisibility(state.verifying, enter = fadeIn(theme.spring()), exit = fadeOut(theme.spring())) {
-                Box(Modifier.fillMaxSize().background(theme.background)
+                Box(Modifier.fillMaxSize().tgBackground(theme)
                     .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }) {
                     if (theme.modern) TGModernStartingView(store) else TGStartingView(store)
                 }
@@ -287,9 +288,9 @@ fun TGRoot(store: TGStore) {
 private fun TGStartupList(store: TGStore, state: TGState) {
     val theme = LocalTGTheme.current
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().background(theme.bar).padding(16.dp),
+        Row(Modifier.fillMaxWidth().tgPanel(theme).padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(store.t("Conectando..."), style = theme.style(TGTextStyle.BODY, color = theme.title))
+            Text(store.t("Conectando..."), style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush))
             TGSpinner(theme.muted)
         }
         LazyColumn(Modifier.fillMaxSize()) {
@@ -324,7 +325,7 @@ fun TGStartingView(store: TGStore) {
 @Composable
 fun TGWordmark(modifier: Modifier = Modifier) {
     val theme = LocalTGTheme.current
-    Text(theme.name, style = theme.style(TGTextStyle.LARGE_TITLE, bold = true, color = theme.strong),
+    Text(theme.name, style = theme.style(TGTextStyle.LARGE_TITLE, bold = true, color = theme.title, brush = theme.titleBrush),
         modifier = modifier.semantics { heading() })
 }
 

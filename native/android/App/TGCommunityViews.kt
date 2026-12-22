@@ -194,7 +194,7 @@ private fun TGCommunityQuestion(store: TGStore, modern: Boolean, question: TGCom
             AlertDialog(
                 onDismissRequest = onGone,
                 containerColor = theme.panel,
-                title = { Text(question.text, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong)) },
+                title = { Text(question.text, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush)) },
                 confirmButton = {
                     TextButton({
                         onGone()
@@ -205,7 +205,7 @@ private fun TGCommunityQuestion(store: TGStore, modern: Boolean, question: TGCom
                     }
                 },
                 dismissButton = {
-                    TextButton(onGone) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                    TextButton(onGone) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                 },
             )
         }
@@ -252,7 +252,7 @@ private fun TGCommunityRightsForm(
             TGComposeField(store.t("Administrator title"), title2, { title2 = it.take(16) }, modern, capitalize = false)
         }
         if (durations.isNotEmpty()) {
-            Text(store.t("Duration"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.9f, theme.muted))
+            Text(store.t("Duration"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.9f, theme.muted))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(if (modern) 8.dp else theme.emDp(0.3f)),
                 verticalArrangement = Arrangement.spacedBy(if (modern) 8.dp else theme.emDp(0.3f))) {
                 durations.forEach { choice -> TGCommunityChip(choice.label, duration == choice.value, modern) { duration = choice.value } }
@@ -362,7 +362,7 @@ internal fun TGMembersScreen(store: TGStore, chats: TGChatsState, chat: TGChat, 
             }
             TGTabs(store, info.memberTabs, on = { it == state.mode }, select = { focus.clearFocus(); members.select(it) })
             if (state.searches) {
-                Box(Modifier.fillMaxWidth().background(theme.bar).tgSeparator(theme, "solid", color = theme.line)
+                Box(Modifier.fillMaxWidth().tgPanel(theme).tgSeparator(theme, "solid", color = theme.line)
                     .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f))) {
                     TGInput(state.query, { members.search(it) }, placeholder = store.t("Buscar"), action = ImeAction.Search)
                 }
@@ -422,13 +422,13 @@ internal fun TGModernMembersScreen(store: TGStore, chats: TGChatsState, chat: TG
     val tabs = info.memberTabs
     val selected = tabs.indexOfFirst { it.first == state.mode }.coerceAtLeast(0)
     TGModernMaterial {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
+        Column(Modifier.fillMaxSize().tgBackground(theme)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
                 Column(Modifier.weight(1f)) {
-                    Text(store.t("Members"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(), modifier = Modifier.tgHeading())
-                    Text(chats.chat(chat.id)?.name ?: chat.name, style = theme.style(TGTextStyle.CAPTION, color = theme.secondary),
+                    Text(store.t("Members"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = tgReadableLines(), modifier = Modifier.tgHeading())
+                    Text(chats.chat(chat.id)?.name ?: chat.name, style = theme.style(TGTextStyle.CAPTION, color = theme.secondary, brush = theme.secondaryBrush),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -447,7 +447,7 @@ internal fun TGModernMembersScreen(store: TGStore, chats: TGChatsState, chat: TG
                             members.select(mode)
                         }
                     }, text = {
-                        Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.title else theme.secondary))
+                        Text(store.t(label), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.title else theme.secondary, brush = if (on) theme.titleBrush else theme.secondaryBrush))
                     })
                 }
             }
@@ -489,7 +489,7 @@ internal fun TGModernMembersScreen(store: TGStore, chats: TGChatsState, chat: TG
                             CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(10.dp))
                         }
-                        Text(store.t(if (rows == null) "Cargando..." else "Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                        Text(store.t(if (rows == null) "Cargando..." else "Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                     }
                 }
                 items(rows.orEmpty(), key = { it.id }) { member ->
@@ -506,7 +506,7 @@ internal fun TGModernMembersScreen(store: TGStore, chats: TGChatsState, chat: TG
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(failed, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.danger))
                             TextButton({ members.retry() }) {
-                                Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                                Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
                             }
                         }
                     }
@@ -541,9 +541,9 @@ private fun TGMemberRow(store: TGStore, member: TGMember, chat: TGChat, modern: 
             ) {
                 TGModernChatAvatar(store, chat, 42.dp)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(member.name, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title), maxLines = 1,
+                    Text(member.name, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
-                    if (line.isNotEmpty()) Text(line, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary), maxLines = 1,
+                    if (line.isNotEmpty()) Text(line, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush), maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -560,9 +560,9 @@ private fun TGMemberRow(store: TGStore, member: TGMember, chat: TGChat, modern: 
         ) {
             if (theme.presentation.listAvatars) TGChatAvatar(store, chat, theme.emDp(2.4f))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.emDp(0.15f))) {
-                Text(member.name, style = theme.style(TGTextStyle.BODY, color = theme.title).copy(fontWeight = theme.titleWeight),
+                Text(member.name, style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush).copy(fontWeight = theme.titleWeight),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (line.isNotEmpty()) Text(line, style = theme.small(0.9f, theme.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (line.isNotEmpty()) Text(line, style = theme.small(0.9f, theme.secondary, brush = theme.secondaryBrush), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

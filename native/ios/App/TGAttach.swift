@@ -466,7 +466,7 @@ struct TGAttachmentsBar: View {
                 ForEach(conversation.attachments) { file in
                     HStack(spacing: theme.emLength(0.4)) {
                         if file.isPhoto { TGAttachmentThumbnail(store: store, attachment: file, side: theme.emLength(1.8), radius: 0) }
-                        Text(file.caption).font(theme.ems(0.85)).foregroundStyle(theme.text).lineLimit(1).truncationMode(.middle)
+                        Text(file.caption).font(theme.ems(0.85)).foregroundStyle(theme.textStyle).lineLimit(1).truncationMode(.middle)
                         TGSymbolButton("x", label: store.t("Quitar") + ": " + file.name) { conversation.removeAttachment(file.key) }
                     }
                     .padding(.leading, theme.emLength(0.4))
@@ -491,7 +491,7 @@ struct TGAttachmentsBar: View {
                         }
                     } label: {
                         Text(store.t("Photo quality") + ": " + store.t(TGAttachment.qualities.first { $0.0 == conversation.photoQuality }?.1 ?? ""))
-                            .font(theme.ems(0.85)).foregroundStyle(theme.control)
+                            .font(theme.ems(0.85)).foregroundStyle(theme.controlStyle)
                             .frame(minHeight: theme.emLength(2.2))
                     }
                 }
@@ -519,18 +519,18 @@ struct TGModernAttachmentsBar: View {
                                 if file.isPhoto {
                                     TGAttachmentThumbnail(store: store, attachment: file, side: 36, radius: 8)
                                 } else {
-                                    Image(systemName: "doc.fill").foregroundStyle(theme.strong).frame(width: 36, height: 36)
+                                    Image(systemName: "doc.fill").foregroundStyle(theme.accentFill(theme.strong)).frame(width: 36, height: 36)
                                         .background(theme.strong.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                                 VStack(alignment: .leading, spacing: 0) {
-                                    Text(file.name).font(theme.font(.footnote, bold: true)).foregroundStyle(theme.text)
+                                    Text(file.name).font(theme.font(.footnote, bold: true)).foregroundStyle(theme.textStyle)
                                         .lineLimit(1).truncationMode(.middle)
                                     Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))
-                                        .font(theme.font(.caption2)).foregroundStyle(theme.secondary)
+                                        .font(theme.font(.caption2)).foregroundStyle(theme.secondaryStyle)
                                 }
                                 .frame(maxWidth: 150, alignment: .leading)
                                 Button { conversation.removeAttachment(file.key) } label: {
-                                    Image(systemName: "xmark.circle.fill").foregroundStyle(theme.secondary)
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(theme.secondaryStyle)
                                 }
                                 .accessibilityLabel(store.t("Quitar") + ": " + file.name)
                             }
@@ -542,7 +542,7 @@ struct TGModernAttachmentsBar: View {
                             HStack(spacing: 8) {
                                 ProgressView()
                                 Text(store.t("Cargando...") + (TGAttachProgress.percent(loading).map { " " + $0 } ?? ""))
-                                    .font(theme.font(.footnote)).foregroundStyle(theme.secondary).monospacedDigit()
+                                    .font(theme.font(.footnote)).foregroundStyle(theme.secondaryStyle).monospacedDigit()
                             }
                             .padding(.horizontal, 10).frame(height: 48)
                             .background(theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -885,12 +885,12 @@ struct TGVoiceSheet: View {
             VStack(alignment: .leading, spacing: theme.emLength(0.5)) {
                 Text(status).font(theme.ems(0.9)).foregroundStyle(recorder.problem == nil ? theme.muted : theme.danger)
                     .fixedSize(horizontal: false, vertical: true)
-                Text((recorder.phase == .recording ? "● " : "") + recorder.clock).font(theme.ems(1.6, bold: true)).foregroundStyle(theme.strong)
+                Text((recorder.phase == .recording ? "● " : "") + recorder.clock).font(theme.ems(1.6, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
                     .monospacedDigit()
                 // The web's meter: twenty cells, as many full as the level says.
                 let bars = recorder.phase == .recording ? Int((recorder.level * 20).rounded()) : 0
                 Text(String(repeating: "█", count: bars) + String(repeating: "░", count: 20 - bars))
-                    .font(theme.ems(0.9)).foregroundStyle(theme.text).lineLimit(1).accessibilityHidden(true)
+                    .font(theme.ems(0.9)).foregroundStyle(theme.textStyle).lineLimit(1).accessibilityHidden(true)
                 if recorder.playing { scrubber }
                 TGFlow(spacing: theme.emLength(0.35)) {
                     switch recorder.phase {
@@ -936,8 +936,9 @@ struct TGVoiceSheet: View {
         ScrollView {
             VStack(spacing: 16) {
                 HStack {
-                    Text(store.t("Voice message")).accessibilityAddTraits(.isHeader).font(theme.font(.title3, bold: true)).foregroundStyle(theme.strong)
-                    Spacer()
+                    Text(store.t("Voice message")).accessibilityAddTraits(.isHeader).font(theme.font(.title3, bold: true)).foregroundStyle(theme.accentFill(theme.strong))
+                        .tgTextAlignment(theme, .sheet)
+                    if theme.presentation.placement(.sheet) == .auto { Spacer() }
                     Button(store.t(recorder.phase == .recorded ? "Delete" : "Cancelar"), action: leave)
                         .foregroundStyle(recorder.phase == .recorded ? theme.danger : theme.controlStrong)
                         .disabled(recorder.phase == .saving || recorder.phase == .sending)
@@ -948,7 +949,7 @@ struct TGVoiceSheet: View {
                     if recorder.phase == .recording {
                         Circle().fill(theme.danger).frame(width: 10, height: 10)
                     }
-                    Text(recorder.clock).font(.system(size: 40, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(theme.text)
+                    Text(recorder.clock).font(.system(size: 40, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(theme.textStyle)
                 }
                 // 5.1: the voice's waveform, moving while it records and the whole message once recorded, filled as far
                 // as it has been listened to (it was one bar that jumped four times a second).

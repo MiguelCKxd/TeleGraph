@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -33,6 +35,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -48,33 +51,130 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
+internal class TGComposerSender(val picker: TGSendAsPicker, val state: TGSendAsState, val author: TGSendAsRow) {
+    fun prompt(store: TGStore, chat: TGChat) = store.t(if (state.anonymous(chat.kind, chat.id)) "Send anonymously" else "Escribe un mensaje")
+}
+
+/** Owned by the chat, above search, selection, editing and the text field's own
+ * revisions. Closing, switching chat/account or locking invalidates late replies. */
+@Composable
+internal fun rememberTGComposerSender(store: TGStore, chat: TGChat, shell: TGState, conversation: TGConversationState?): TGComposerSender? {
+    val owner = shell.account ?: return null
+    if (shell.locked || shell.stage != TGStage.READY || conversation?.account != owner ||
+        !conversation.offersSender(chat) || !LocalTGChatActive.current) return null
+    val topic = conversation.topic?.id
+    val peer = chat.id
+    val revision = shell.revision
+    val session = store.conversation.chatSession
+    val picker = remember(store, owner, revision, peer, topic, session) {
+        val client = store.client.forAccount(owner)
+        TGSendAsPicker(
+            current = {
+                store.state.value.let { it.account == owner && !it.locked && it.stage == TGStage.READY && it.revision == revision } &&
+                    store.conversation.chatSession == session && store.conversation.state.value.let {
+                        it.account == owner && it.topic?.id == topic && it.offersSender(store.chats.state.value.chat(peer) ?: chat)
+                    }
+            },
+            request = { args ->
+                val params = mutableMapOf<String, Any>("page" to "identity", "peer" to peer, "account" to owner, "args" to args)
+                topic?.let { params["topic_id"] = it }
+                client.callOnce("telegram_panel", params) as JSONObject
+            },
+            applied = { id, title -> store.chats.sendingAs(peer, id, title) },
+            failed = { store.showToast(it?.takeIf(String::isNotBlank) ?: store.t("Error")) },
+        )
+    }
+    LaunchedEffect(picker) { picker.load() }
+    // Do not seed the selection with the cached chat value. The initial result
+    // knows Telegram's current choice. Follow subsequent explicit changes only.
+    var lastSender by remember(picker) { mutableStateOf(chat.senderId) }
+    LaunchedEffect(picker, chat.senderId) {
+        if (lastSender != chat.senderId) {
+            lastSender = chat.senderId
+            picker.follow(chat.senderId)
+        }
+    }
+    val status by key(picker) { picker.state.collectAsState() }
+    if (conversation.editing != null || conversation.scheduledEditing != null || LocalTGChatCovered.current) return null
+    return status.author?.let { TGComposerSender(picker, status, it) }
+}
+
+@Composable
+private fun TGSendAsAvatar(store: TGStore, row: TGSendAsRow, modern: Boolean, small: Boolean) {
+    val size = if (small) 30.dp else 36.dp
+    val chat = store.chats.state.value.chat(row.id)
+    val owner = store.state.value
+    if (chat?.isSelf == true || (row.id > 0L && owner.accounts.any { it.key == owner.account && it.userId == row.id })) {
+        TGAccountAvatar(store, size)
+    } else {
+        val identity = chat ?: TGChat(id = row.id, name = row.title, photo = "")
+        if (modern) TGModernChatAvatar(store, identity, size) else TGChatAvatar(store, identity, size)
+    }
+}
+
+@Composable
+internal fun TGSendAsButton(store: TGStore, sender: TGComposerSender, modern: Boolean) {
+    val theme = LocalTGTheme.current
+    val picker = sender.picker
+    val model = sender.state
+    val scope = rememberCoroutineScope()
+    var expanded by remember(picker) { mutableStateOf(false) }
+    val title = store.t("Send as")
+    val description = title + " · " + sender.author.title
+    Box {
+        IconButton(onClick = { expanded = true }, enabled = !model.busy,
+            modifier = Modifier.size(44.dp).semantics { contentDescription = description }) {
+            TGSendAsAvatar(store, sender.author, modern, small = true)
+            if (model.busy) CircularProgressIndicator(Modifier.size(34.dp), color = theme.controlStrong, strokeWidth = 2.dp)
+        }
+        DropdownMenu(expanded, { expanded = false }, modifier = Modifier.widthIn(min = 224.dp, max = 310.dp),
+            containerColor = theme.panel, shape = if (modern) RoundedCornerShape(18.dp) else theme.buttonShape) {
+            Text(title, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                style = theme.style(TGTextStyle.CAPTION, color = theme.muted))
+            if (model.retry) DropdownMenuItem(
+                text = { Text(store.t("Reintentar"), color = theme.controlStrong) },
+                enabled = !model.busy, onClick = { scope.launch { picker.retry() } },
+            )
+            model.rows.forEach { row ->
+                val active = row.id == sender.author.id
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = theme.style(TGTextStyle.BODY, color = if (active) theme.controlStrong else theme.text, bold = active))
+                            if (row.detail.isNotBlank()) Text(row.detail, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = theme.style(TGTextStyle.CAPTION, color = theme.muted))
+                        }
+                    },
+                    leadingIcon = { TGSendAsAvatar(store, row, modern, small = false) },
+                    trailingIcon = if (active) ({ Icon(Icons.Filled.Check, null, tint = theme.controlStrong) }) else null,
+                    onClick = {
+                        scope.launch {
+                            if (picker.choose(row)) expanded = false
+                        }
+                    },
+                    enabled = !model.busy && !model.retry,
+                    modifier = Modifier.semantics { selected = active }
+                        .background(if (active) theme.controlStrong.copy(alpha = 0.1f) else androidx.compose.ui.graphics.Color.Transparent),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun TGPanelComposer(store: TGStore, chat: TGChat, conversation: TGConversationState, words: String, modern: Boolean) {
     if (conversation.editing != null || conversation.discussion != null || conversation.preview || chat.kind == "secret") return
     val destination = chat
-    val sender = destination.canSendAs
     val shortcut = destination.kind == "user" && !chat.isSelf && words.startsWith("/") &&
         words.length <= 64 && words.none(Char::isWhitespace)
     val bot = conversation.attachments.isEmpty() && !conversation.draftUnsupported && tgInlineQuery(words)
     val preview = conversation.attachments.isEmpty() && !conversation.draftUnsupported &&
         (words.contains("://") || words.contains("www.") || words.contains("t.me/") || conversation.composerFormats.any { it.style == "link" })
     val caption = conversation.movableCaption
-    if (!shortcut && !sender && !bot && !caption && !preview) return
+    if (!shortcut && !bot && !caption && !preview) return
     val theme = LocalTGTheme.current
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (sender) {
-            val label = listOf(store.t("Send as"), destination.senderName).filter(String::isNotBlank).joinToString(" · ")
-            Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button) {
-                store.openPanel("identity", chat.id, conversation.topic?.id)
-            }.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val id = destination.senderId
-                if (id == null) TGAccountAvatar(store, 28.dp)
-                else TGPanelAvatar(store, id, destination.senderName, modern)
-                Text(label, style = theme.style(TGTextStyle.SUBHEADLINE, color = theme.controlStrong), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-            }
-        }
         if (bot) TGComposeButton(store.t("Search with bot"), modern, { store.composePanel("bot") },
             modifier = Modifier.weight(1f, fill = false))
         if (preview && !bot) TGComposeButton(store.t("Link preview"), modern, { store.composePanel("preview") },
@@ -132,9 +232,9 @@ internal fun TGTelegramPanelHost(store: TGStore, modern: Boolean, navigate: (TGC
     story?.let { stories ->
         val state by stories.state.collectAsState()
         if (state.viewing) {
-            val open: (TGChat) -> Unit = { story = null; navigate(it, null, false) }
+            val open: (TGChat, Boolean) -> Unit = { chat, profile -> story = null; navigate(chat, null, profile) }
             TGStoryViewer(store, stories, state, modern, open)
-            TGStorySheets(store, stories, state, modern, open)
+            TGStorySheets(store, stories, state, modern) { open(it, false) }
         } else LaunchedEffect(stories) { story = null }
     }
     val start = request ?: return
@@ -226,12 +326,12 @@ private fun TGPanelDialog(store: TGStore, machine: TGPanelMachine, modern: Boole
         // On phones, keep the search page underneath from peeking through the panel margins.
         val surface = if (compact && composing && window.screenHeightDp >= 520) {
             Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(top = 56.dp)
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(theme.background)
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).tgBackground(theme)
         } else if (compact) {
-            Modifier.fillMaxSize().background(theme.background).systemBarsPadding().imePadding()
+            Modifier.fillMaxSize().tgBackground(theme).systemBarsPadding().imePadding()
         } else {
             Modifier.systemBarsPadding().imePadding().padding(10.dp).widthIn(max = 620.dp).fillMaxWidth()
-                .fillMaxHeight(0.94f).clip(RoundedCornerShape(if (modern) 24.dp else 6.dp)).background(theme.background)
+                .fillMaxHeight(0.94f).clip(RoundedCornerShape(if (modern) 24.dp else 6.dp)).tgBackground(theme)
         }
         Column(surface.padding(14.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -241,7 +341,8 @@ private fun TGPanelDialog(store: TGStore, machine: TGPanelMachine, modern: Boole
                 } else TGSymbolButton(if (state.history.size > 1 && top?.friends == null) "‹" else "×",
                     store.t(if (state.history.size > 1 && top?.friends == null) "Back" else "Cancelar"), machine::back)
                 Text(top?.body?.panelText("title") ?: store.t("Telegram tools"), Modifier.weight(1f).tgHeading(),
-                    style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = 2,
+                    textAlign = theme.presentation.sheetAlign.text,
+                    style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
                 if (top?.friends?.contacts?.isNotEmpty() == true) {
                     top.body.optJSONObject("submit")?.let { save ->
@@ -278,7 +379,7 @@ private fun TGPanelDialog(store: TGStore, machine: TGPanelMachine, modern: Boole
                 LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     val info = top.body.panelText("info")
-                    if (info.isNotBlank()) item { Text(info, style = theme.style(TGTextStyle.BODY, color = theme.secondary)) }
+                    if (info.isNotBlank()) item { Text(info, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush)) }
                     if (top.body.has("matrix")) item {
                         val matrix = remember(top.body) { tgPanelMatrix(top.body) }
                         if (matrix.isNotEmpty()) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -326,7 +427,7 @@ private fun TGPanelDialog(store: TGStore, machine: TGPanelMachine, modern: Boole
     }
     state.prompt?.let { prompt ->
         AlertDialog(onDismissRequest = machine::back, containerColor = theme.panel,
-            titleContentColor = theme.strong, textContentColor = theme.text,
+            titleContentColor = theme.title, textContentColor = theme.text,
             title = { Text(prompt.action.panelText("title")) },
             text = { Text(prompt.action.panelText("confirm"), Modifier.verticalScroll(rememberScrollState())) },
             dismissButton = { TextButton(onClick = machine::back) { Text(store.t("Cancelar"), color = theme.text) } },
@@ -346,7 +447,7 @@ private fun ColumnScope.TGPanelFriendsList(store: TGStore, machine: TGPanelMachi
     val info = page.body.panelText("info")
     LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (info.isNotBlank()) item { Text(info, style = theme.style(TGTextStyle.BODY, color = theme.secondary)) }
+        if (info.isNotBlank()) item { Text(info, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush)) }
         if (friends.contacts.isNotEmpty()) {
             item {
                 TGComposeField(store.t("Buscar"), query, { query = it }, modern, capitalize = false, outlined = true)
@@ -394,7 +495,8 @@ private fun TGPanelField(store: TGStore, page: TGPanelPage, field: JSONObject, m
                     { showing = true }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
                 DropdownMenu(expanded = showing, onDismissRequest = { showing = false }, containerColor = theme.panel) {
                     options.forEach { option ->
-                        DropdownMenuItem(text = { Text(option.panelText("title"), color = theme.text) },
+                        DropdownMenuItem(text = { Text(option.panelText("title"), color = theme.text,
+                            textAlign = theme.presentation.menuAlign.text, modifier = Modifier.tgAlignedWidth(theme.presentation.menuAlign)) },
                             onClick = { showing = false; edit(option.panelText("value")) })
                     }
                 }
@@ -478,7 +580,7 @@ private fun TGPanelRow(store: TGStore, row: JSONObject, modern: Boolean, press: 
         else if (row.panelText("emoji").isNotEmpty()) Text(row.panelText("emoji"), style = theme.style(TGTextStyle.HEADLINE))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = theme.style(TGTextStyle.BODY, bold = selected, color = if (selected) theme.strong else theme.text))
-            if (secondary.isNotBlank()) Text(secondary, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+            if (secondary.isNotBlank()) Text(secondary, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
             (row.opt("value") as? Number)?.toFloat()?.takeIf { it.isFinite() }?.let { ratio ->
                 LinearProgressIndicator(progress = { ratio.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = theme.controlStrong)
             }
@@ -489,7 +591,8 @@ private fun TGPanelRow(store: TGStore, row: JSONObject, modern: Boolean, press: 
             DropdownMenu(expanded = showing, onDismissRequest = { showing = false }, containerColor = theme.panel) {
                 menu.forEach { action ->
                     DropdownMenuItem(text = {
-                        Text(action.panelText("title"), color = if (action.optBoolean("danger")) theme.danger else theme.text)
+                        Text(action.panelText("title"), color = if (action.optBoolean("danger")) theme.danger else theme.text,
+                            textAlign = theme.presentation.menuAlign.text, modifier = Modifier.tgAlignedWidth(theme.presentation.menuAlign))
                     }, onClick = { showing = false; press(action) })
                 }
             }

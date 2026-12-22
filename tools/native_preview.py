@@ -696,6 +696,7 @@ class PreviewCore:
         self.contact_notes = {}
         self.contact_pictures = {}
         self.card_preferences = {}
+        self.card_color_stops = {}
         self.window_layouts = {}
         self.search_history = {}
         self.blocked = {}
@@ -946,6 +947,10 @@ class PreviewCore:
         look.update(name=values.get('app_display_name') or 'TeleGraph',
                     bold=bool(effects.get('text_bold')), italic=bool(effects.get('text_italic')), font=appearance.get('font', ''),
                     reduce_animations=bool(values.get('reduce_animations')), theme=values.get('theme') or 'dark')
+        from tg_ascii.color_gradients import gradients
+        from tg_ascii_mobile import color_stops
+        if paints := gradients(values, theme == 'light'):
+            look['gradients'] = color_stops.with_stops(paints, appearance.get('color_stops', {}))
         look.update(interface_look(values, appearance, theme))
         look['bubbles'] = self.custom_look or bool(values.get('bubbles'))
         look['design'] = self.design
@@ -1222,6 +1227,7 @@ class PreviewCore:
                      'notifications', 'notify_preview', 'bubbles', 'compact', 'ask_account_startup', 'animated_emoji',
                      'reduce_animations', 'notify_sound', 'notify_active', 'inline_media', 'local_pins',
                      'history_retention_days', 'app_display_name', 'bubble_in_color', 'bubble_out_color', 'accent_color',
+                     'bubble_in_end_color', 'bubble_out_end_color', 'accent_end_color',
                      'text_color', 'background_color', 'bubble_radius', 'button_radius', 'menu_radius')
 
     def settings_snapshot(self):
@@ -1254,6 +1260,9 @@ class PreviewCore:
                            if key in MOBILE_FEATURES + MOBILE_FEATURES_OFF and type(value) is bool})
             changes['mobile_features'] = stored
         self.prefs.update(changes)
+        if 'color_stops' in self.look_values:
+            from tg_ascii_mobile.color_stops import reconcile
+            reconcile(self.look_values, self.prefs)
         set_language(self.prefs['language'])
         self.emit('settings', self.settings_snapshot())
         return self.settings_snapshot()
@@ -1293,10 +1302,23 @@ class PreviewCore:
             look['effects'] = {**look.get('effects', {}), **values['effects']}
         if isinstance(values.get('native'), dict):
             look['native'] = native_options({**look.get('native', {}), **values['native']})
+        motion = look['presentation'].get('animate_color_stops', False)
         if isinstance(values.get('presentation'), dict):
             look['presentation'] = validated(values['presentation'])
         if isinstance(values.get('presentation_changes'), dict):  # 5.1.1 (2): the archive's row hidden or shown
             look['presentation'] = validated({**look['presentation'], **values['presentation_changes']})
+        if look['presentation'].get('animate_color_stops', False) != motion:
+            look['presentation']['color_motion_exceptions'] = ''
+        if 'color_stops' in values or 'color_stops' in look:
+            from tg_ascii_mobile import color_stops
+            patch = values.get('color_stops', {})
+            if isinstance(patch, dict) and any(k.startswith('e:') for k in patch):
+                look.setdefault('effects', {})
+            changes = color_stops.edit(look, patch)
+            self.prefs.update(changes)
+            color_stops.reconcile(look, self.prefs)
+            if changes:
+                self.emit('settings', self.settings_snapshot())
         return self.appearance_record()
 
     def reset_settings(self, scope):
@@ -1316,6 +1338,12 @@ class PreviewCore:
                 self.look_values.pop(key, None)
             if scope == 'customization':
                 self.custom_look = False
+            if 'color_stops' in self.look_values:
+                prefixes = ('s:', 'p:') if scope == 'appearance' else ('e:',)
+                self.look_values['color_stops'] = {key: colors for key, colors in self.look_values['color_stops'].items()
+                                                   if not key.startswith(prefixes)}
+        if scope in ('customization', 'all'):
+            self.card_color_stops.pop(self.account, None)
         set_language(self.prefs['language'])
         self.emit('settings', self.settings_snapshot())
         return {'settings': self.settings_snapshot(), 'appearance': self.appearance_record()}
@@ -2287,6 +2315,10 @@ class PreviewCore:
         peer = data['id']
         owner = (self.account, peer)
         data['card'] = validated_contact(self.card_preferences.get(self.account, {}))
+        if self.card_color_stops.get(self.account):
+            data['card']['color_stops'] = copy.deepcopy(self.card_color_stops[self.account])
+            ui = self.presentation_values()
+            data['card'].update({k: ui[k] for k in ('animate_color_stops', 'color_motion_exceptions')})
         if owner in self.contact_notes:
             data['note'] = self.contact_notes[owner]
         if peer == 201:
@@ -2501,13 +2533,27 @@ class PreviewCore:
             return {'items': rows[start:start + 1], 'next': ('next-gift' if kind == 'gifts' else start + 1)
                     if start + 1 < len(rows) else None}
         if name == 'contact_card_appearance':
+            from tg_ascii_mobile import color_stops
             values = validated_contact(self.card_preferences.get(self.account, {}))
-            if 'changes' in params and params['changes'] is not None:
-                values.update(params['changes'])
+            ui = self.presentation_values()
+            look = {'color_stops': copy.deepcopy(self.card_color_stops.get(self.account, {})), 'presentation': ui}
+            if params.get('changes') is not None:
+                changes = dict(params['changes'])
+                if 'color_motion_exceptions' in changes:
+                    keep = color_stops.motion_exceptions(ui['color_motion_exceptions'], color_stops.FIELDS)
+                    local = color_stops.motion_exceptions(changes.pop('color_motion_exceptions'), color_stops.CONTACT)
+                    ui['color_motion_exceptions'] = color_stops.motion_exceptions(keep + ',' + local)
+                changes.update(color_stops.edit(look, changes.pop('color_stops', {}), contacts=True))
+                values.update(changes)
                 if validated_contact(values) != values:
                     raise ValueError('Invalid contact card settings.')
+                color_stops.reconcile(look, values)
                 self.card_preferences[self.account] = values
-            return copy.deepcopy({'values': values, 'defaults': CONTACT_DEFAULTS})
+                self.card_color_stops[self.account] = look['color_stops']
+                self.look_values['presentation'] = ui
+            return copy.deepcopy({'values': values, 'defaults': CONTACT_DEFAULTS, 'color_stops': look['color_stops'],
+                                  'animate_color_stops': ui['animate_color_stops'],
+                                  'color_motion_exceptions': ui['color_motion_exceptions']})
         if name == 'personal_channel_preview':
             item = self.message(peer, params['id'])
             return {'text': (item['caption'] or item['text']).splitlines()[0], 'emojis': item['custom_emojis']}
@@ -3213,6 +3259,7 @@ class PreviewCore:
                 'background_sync': look.get('background_sync', False), 'native_dialogs': look.get('native_dialogs', False),
                 'watch_own': look.get('watch_own', False), 'effects': copy.deepcopy(look.get('effects', {})),
                 'native': native_options(look.get('native')), 'presentation': self.presentation_values(),
+                'color_stops': copy.deepcopy(look.get('color_stops', {})),
                 'brand_logo': self.brand_logo(look.get('brand_logo')),
                 'brand_photo': self.logo_photo.name if self.logo_photo else ''}
 

@@ -7,6 +7,7 @@ package org.tgas.nativepreview
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import org.tgas.nativeui.TGHomeIcons
 import org.tgas.nativeui.TGNativeRoot
 import org.tgas.windows.ChatWindowActivity
 
@@ -24,6 +25,13 @@ class TGPreviewActivity : ComponentActivity() {
         }
         val port = intent.getIntExtra("port", 8765)
         val token = intent.getStringExtra("token") ?: "preview"
+        // The shipping app installs this bridge from Python. This isolated preview has only
+        // tools/native_preview.py's two synthetic profiles and cannot open real accounts.
+        TGHomeIcons.sync(this, """[
+            {"key":"account","name":"Personal","active":true,"unread":2},
+            {"key":"work","name":"Work","active":false,"unread":48}
+        ]""", false, "{}", true, 0xff3688ff.toInt())
+        TGHomeIcons.takePending(this)?.let { android.util.Log.i("TeleGraphPreview", "Icon target $it") }
         TGNativeRoot.attach(this, port, token)
         ChatWindowActivity.configure(port, token, true)
         if (savedInstanceState == null && intent.hasExtra("windowPeer")) {

@@ -69,7 +69,7 @@ internal fun LazyListScope.tgBirthdays(store: TGStore, rows: List<TGBirthday>, c
     fun heading(id: String, key: String) = item(id) {
         val theme = LocalTGTheme.current
         if (!modern) TGSectionTitle(store.t(key))
-        else Text(store.t(key), style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.secondary),
+        else Text(store.t(key), style = theme.style(TGTextStyle.FOOTNOTE, bold = true, color = theme.secondary, brush = theme.secondaryBrush),
             modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp).semantics { heading() })
     }
     heading("birthdays", "Birthdays")

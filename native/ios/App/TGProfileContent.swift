@@ -49,7 +49,7 @@ struct TGGreeting: View {
                         Text(store.t("No hay mensajes en este chat.")).font(theme.font(.subheadline))
                     }
                 }
-                .multilineTextAlignment(.center).foregroundStyle(theme.text).padding(16)
+                .multilineTextAlignment(.center).foregroundStyle(theme.textStyle).padding(16)
                 .background(theme.panel.opacity(0.9), in: RoundedRectangle(cornerRadius: theme.modern ? 20 : theme.buttonRadius))
                 .frame(maxWidth: 310).padding(8)
                 .frame(maxWidth: .infinity, minHeight: geo.size.height)

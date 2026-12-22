@@ -23,7 +23,10 @@ class AndroidList521(unittest.TestCase):
 
     def test_camera_is_an_attachment_for_review(self):
         header = source("TGListHeader")
-        self.assertIn("stories?.pick(camera = true)", header)
+        self.assertIn("stories?.create()", header)
+        self.assertIn("feed.stories.create()", source("TGListStories"))
+        self.assertEqual(source("TGStoriesViews").count("stories.create()"), 2)
+        self.assertIn("TGStorySheet.Creator -> TGStoryCreator(", source("TGStoriesViews"))
         self.assertNotIn(".publish(", header)
         stories = source("TGStories").split("suspend fun pick(camera:", 1)[1]
         self.assertIn('api.pickFiles(kind = if (camera) "camera" else "gallery")', stories)

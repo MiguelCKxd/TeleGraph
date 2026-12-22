@@ -62,8 +62,10 @@ struct Look: Codable, Hashable {
     var bg = "#08100c", panel = "#0e1b13", text = "#8cf5a6", muted = "#80a98c", strong = "#bdffcd"
     struct Paint: Codable, Hashable {
         let start: String, end: String, ink: String
+        var colors: [String]?
         var style: LinearGradient {
-            LinearGradient(colors: [Color(hex: start), Color(hex: end)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            let palette = colors.flatMap { (2...4).contains($0.count) ? $0 : nil } ?? [start, end]
+            return LinearGradient(colors: palette.map { Color(hex: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
         }
         var foreground: Color { Color(hex: ink) }
     }
@@ -75,6 +77,8 @@ struct Look: Codable, Hashable {
     var large_emoji: Bool?
     var scale = 1.0, bold = false, italic = false, font = "", bubbles = false
     var reduce_animations: Bool?  // absent when the phone app is older
+    var translation_mode: String?
+    var translation_language: String?
     var language: String?  // 3.5.1: the phone app's language (absent when the phone app is older)
 }
 
@@ -85,6 +89,10 @@ struct Look: Codable, Hashable {
     var style: Look {
         var style = look
         style.brand_logo = nil
+        // New translation defaults affect the next request, not the identity
+        // of a chat already being read (or its draft and scroll position).
+        style.translation_mode = nil
+        style.translation_language = nil
         return style
     }
 

@@ -204,7 +204,7 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
     val label = post.mediaLabel?.let { store.t(it) }
     if (url == null) {
         if (label != null) {
-            Text(if (modern) label else "[$label]", style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary)
+            Text(if (modern) label else "[$label]", style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush)
                 else theme.small(0.9f, theme.muted))
         }
         return
@@ -274,12 +274,12 @@ private fun TGClassicNewsAd(store: TGStore, news: TGNews, ad: TGNewsAd, shown: B
             verticalArrangement = Arrangement.spacedBy(theme.emDp(0.35f))) {
             Text(store.t(if (ad.recommended) "Recomendado" else "Patrocinado"), style = theme.small(0.8f, theme.muted))
             if (ad.title.isNotEmpty()) Text(ad.title, style = theme.small(1f, theme.strong, bold = true))
-            if (ad.text.isNotEmpty()) Text(ad.text, style = theme.small(1f, theme.text))
+            if (ad.text.isNotEmpty()) Text(ad.text, style = theme.small(1f, theme.text, brush = theme.textBrush))
             if (ad.info.isNotEmpty()) {
                 Text((if (shown) "v " else "> ") + store.t("Información del patrocinador"), style = theme.small(0.9f, theme.muted),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).clickable(role = Role.Button, onClick = toggle)
                         .semantics { selected = shown }.padding(vertical = theme.emDp(0.3f)))
-                if (shown) ad.info.forEach { Text(it, style = theme.small(0.9f, theme.text)) }
+                if (shown) ad.info.forEach { Text(it, style = theme.small(0.9f, theme.text, brush = theme.textBrush)) }
             }
             if (ad.url != null) TGButton(news.buttonTitle(ad), { actions.openAd(ad) }, primary = true)
         }
@@ -292,17 +292,17 @@ private fun TGModernNewsAd(store: TGStore, news: TGNews, ad: TGNewsAd, shown: Bo
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(theme.panel).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(store.t(if (ad.recommended) "Recomendado" else "Patrocinado"),
-            style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.controlStrong))
+            style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
         if (ad.title.isNotEmpty()) Text(ad.title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), modifier = Modifier.tgHeading())
         if (ad.text.isNotEmpty()) Text(ad.text, style = theme.style(TGTextStyle.BODY))
         if (ad.info.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).clickable(role = Role.Button, onClick = toggle).semantics { selected = shown },
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(store.t("Información del patrocinador"), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
+                Text(store.t("Información del patrocinador"), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush),
                     modifier = Modifier.weight(1f))
                 Icon(if (shown) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = theme.secondary)
             }
-            if (shown) ad.info.forEach { Text(it, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary)) }
+            if (shown) ad.info.forEach { Text(it, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush)) }
         }
         if (ad.url != null) {
             TGModernPrimaryButton({ actions.openAd(ad) }, Modifier.padding(top = 2.dp)) {
@@ -320,13 +320,13 @@ private fun TGModernNewsFooter(store: TGStore, page: TGNewsPage, actions: TGNews
         if (page.loading) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                Text(page.status, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                Text(page.status, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
             }
         } else if (page.status.isNotEmpty()) {
-            Text(page.status, style = theme.style(TGTextStyle.BODY, color = theme.secondary), textAlign = TextAlign.Center)
+            Text(page.status, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush), textAlign = TextAlign.Center)
         }
         page.detail?.takeIf { it.isNotEmpty() }?.let {
-            Text(it, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), textAlign = TextAlign.Center)
+            Text(it, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush), textAlign = TextAlign.Center)
         }
         page.action?.let {
             FilledTonalButton(actions.load, colors = ButtonDefaults.filledTonalButtonColors(containerColor = theme.strong.copy(alpha = 0.16f),
@@ -415,7 +415,7 @@ private fun TGNewsFeed(store: TGStore, news: TGNews, state: TGNews.State, action
     var details by rememberSaveable { mutableStateOf(setOf<String>()) }
     Box(Modifier.fillMaxSize()) {
         if (!modern) TGBackdrop(store)
-        Column(Modifier.fillMaxSize().then(if (modern) Modifier.background(theme.background) else Modifier)) {
+        Column(Modifier.fillMaxSize().then(if (modern) Modifier.tgBackground(theme) else Modifier)) {
             TGNewsBar(store, news, state, modern, close)
             // 5.1: each section keeps its place; the list state lived inside key(section), so going back to a
             // section returned to its top.
@@ -486,7 +486,7 @@ private fun TGNewsBar(store: TGStore, news: TGNews, state: TGNews.State, modern:
     var menu by remember { mutableStateOf(false) }
     val switch = { news.expanded(!expanded) }
     val label = store.t(if (expanded) "Compact" else "Expanded")
-    Row(Modifier.fillMaxWidth().background(theme.fill(theme.bar)).heightIn(min = 58.dp).padding(horizontal = 6.dp),
+    Row(Modifier.fillMaxWidth().tgPanel(theme, theme.fill(theme.bar)).heightIn(min = 58.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (!LocalTGTabRoot.current) {
             if (modern) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
@@ -581,7 +581,7 @@ private fun TGNewsSearch(store: TGStore, value: String, modern: Boolean, change:
             textStyle = theme.style(TGTextStyle.BODY), cursorBrush = SolidColor(theme.controlStrong),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }), decorationBox = { inner ->
-                Box { if (field.text.isEmpty()) Text(hint, style = theme.style(TGTextStyle.BODY, color = theme.secondary)); inner() }
+                Box { if (field.text.isEmpty()) Text(hint, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush)); inner() }
             })
         if (value.isNotEmpty()) IconButton({ change("") }) {
             Icon(Icons.Filled.Close, store.t("Cancelar"), tint = theme.controlStrong)
@@ -613,6 +613,22 @@ private fun Modifier.newsPinch(news: TGNews, format: TGNewsFormat) = pointerInpu
     }
 }
 
+/** Both layouts and the preview use the local chat or the palette shipped with
+ * the post. Never fetch channel details while scrolling recommendations. */
+private fun TGTheme.newsChannelStyle(store: TGStore, chat: TGChat, post: TGNewsPost,
+                                     modern: Boolean, preview: Boolean = false): androidx.compose.ui.text.TextStyle {
+    val channel = if (!presentation.newsPeerColors) null else {
+        val style = store.peerPalette.apply(chat.peerStyle).nameColor(dark)
+            ?: store.peerPalette.apply(post.peerStyle).nameColor(dark)
+        style ?: TGPeerStyle(color = chat.color ?: post.color ?: chat.palette(true)).nameColor(dark)
+    }
+    val tint = channel ?: strong
+    val gradient = if (channel == null) accentPaint?.brush else null
+    return if (modern) style(if (preview) TGTextStyle.HEADLINE else TGTextStyle.SUBHEADLINE,
+        bold = true, color = tint, brush = gradient)
+    else small(if (preview) 1f else 0.95f, tint, bold = true, brush = gradient)
+}
+
 @Composable
 private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: State<Float>, actions: TGNewsActions, modern: Boolean) {
     val theme = LocalTGTheme.current
@@ -632,8 +648,8 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                 CustomAccessibilityAction(more) { news.more(post); true },
                 CustomAccessibilityAction(less) { news.less(post); true },
             )
-        }.pointerInput(news, post) {
-            val threshold = 72.dp.toPx()
+        }.pointerInput(news, post, theme.presentation.swipeScale) {
+            val threshold = 72.dp.toPx() * theme.presentation.swipeScale
             awaitEachGesture {
                 val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 var dragging = false
@@ -680,7 +696,7 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                 }
             }
             TGNewsPostLayout(progress, Modifier.fillMaxWidth().graphicsLayer { translationX = shift }
-                .then(if (modern || shift != 0f) Modifier.background(theme.background) else Modifier)
+                .then(if (modern || shift != 0f) Modifier.tgBackground(theme) else Modifier)
                 .combinedClickable(onClickLabel = store.t("Abrir publicación"), onClick = { actions.open(post) }, onLongClick = hold)
                 .padding(horizontal = 13.dp, vertical = 11.dp),
                 avatar = {
@@ -693,8 +709,7 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                     Row(Modifier.fillMaxWidth().combinedClickable(onClick = { actions.channel(post) }, onLongClick = hold),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(chat.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = color)
-                            else theme.small(0.95f, color, bold = true))
+                            style = theme.newsChannelStyle(store, chat, post, modern))
                         if (post.unread) Box(Modifier.size(6.dp).clip(CircleShape).background(color))
                         if (expanded && post.views > 0) {
                             val count = post.views.toString()
@@ -713,7 +728,7 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                             val time = if (modern) TGModernChatTime.short(stamp) else TGChatTime.short(stamp)
                             Text(time, Modifier.widthIn(max = 96.dp).semantics { contentDescription = news.date(post) },
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = if (modern) theme.style(TGTextStyle.CAPTION, color = theme.secondary) else theme.small(0.78f, theme.muted))
+                                style = if (modern) theme.style(TGTextStyle.CAPTION, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.78f, theme.muted))
                         }
                     }
                 },
@@ -722,7 +737,8 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                     if (thumbnail == null) TGNewsMedia(store, news, post, modern, null)
                     var truncated by remember { mutableStateOf(false) }
                     val text = if (original) post.original.ifEmpty { post.text } else post.text
-                    if (text.isNotBlank()) Text(text, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text),
+                    if (text.isNotBlank()) Text(text, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text, brush = theme.textBrush),
+                        textAlign = theme.presentation.newsAlign.text, modifier = Modifier.tgAlignedWidth(theme.presentation.newsAlign),
                         maxLines = if (!expanded) 3 else if (full) Int.MAX_VALUE else 10,
                         overflow = TextOverflow.Ellipsis, onTextLayout = { truncated = it.hasVisualOverflow })
                     if (expanded && !full && truncated) TGNewsButton(store.t("Show more"), modern) { full = true }
@@ -733,8 +749,8 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(color.copy(alpha = 0.08f))
                             .combinedClickable(onClick = { actions.openLink(link.url) }, onLongClick = hold).padding(10.dp)) {
                             Text(link.site.ifBlank { link.url }, style = theme.small(0.85f, color), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (link.title.isNotBlank()) Text(link.title, style = theme.small(0.95f, theme.text, bold = true))
-                            if (link.summary.isNotBlank()) Text(link.summary, style = theme.small(0.9f, theme.text),
+                            if (link.title.isNotBlank()) Text(link.title, style = theme.small(0.95f, theme.text, bold = true, brush = theme.textBrush))
+                            if (link.summary.isNotBlank()) Text(link.summary, style = theme.small(0.9f, theme.text, brush = theme.textBrush),
                                 maxLines = 4, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -822,7 +838,7 @@ private fun TGNewsRemoved(store: TGStore, news: TGNews, hidden: TGNewsRemoval, m
         .background(theme.fill(theme.panel)).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(store.t("Post hidden. Anything else?"), Modifier.weight(1f),
-                style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true) else theme.small(1f, theme.strong))
+                style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush) else theme.small(1f, theme.title, brush = theme.titleBrush))
             TGNewsButton(store.t("Undo"), modern) { news.undo(hidden) }
         }
         val hideChannel = store.t("Don't show posts from {channel}").replace("{channel}", news.chat(hidden.post).name)
@@ -835,7 +851,7 @@ private fun TGNewsRemoved(store: TGStore, news: TGNews, hidden: TGNewsRemoval, m
                 .clickable(role = Role.Button, onClick = hide).padding(horizontal = theme.emDp(0.35f), vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (brackets) Text("[ ", style = theme.small(1f, theme.muted))
-                Text(hideChannel, Modifier.weight(1f, fill = false), style = theme.small(1f, theme.control))
+                Text(hideChannel, Modifier.weight(1f, fill = false), style = theme.small(1f, theme.control, brush = theme.controlBrush))
                 if (brackets) Text(" ]", style = theme.small(1f, theme.muted))
             }
         }
@@ -849,7 +865,7 @@ private fun TGNewsInterests(store: TGStore, news: TGNews, state: TGNews.State, m
     val settings = state.settings
     Column(Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(store.t("What interests you?"), textAlign = TextAlign.Center,
-            style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true) else theme.small(1f, theme.strong, bold = true))
+            style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush) else theme.small(1f, theme.title, bold = true, brush = theme.titleBrush))
         FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) {
             settings.categories.forEach { category ->
@@ -896,13 +912,12 @@ private fun TGNewsPreview(store: TGStore, news: TGNews, post: TGNewsPost, action
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val shown = if (chat.photo == null) chat.copy(photo = "") else chat
             if (modern) TGModernChatAvatar(store, shown, 36.dp) else TGChatAvatar(store, shown, 36.dp)
-            Text(chat.name, Modifier.weight(1f), style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true)
-                else theme.small(1f, theme.strong, bold = true))
+            Text(chat.name, Modifier.weight(1f), style = theme.newsChannelStyle(store, chat, post, modern, preview = true))
             if (modern) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = theme.secondary)
             else Text(">", style = theme.small(1f, theme.strong))
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 340.dp)
-            .background(theme.background), reverseLayout = true, contentPadding = PaddingValues(12.dp),
+            .tgBackground(theme), reverseLayout = true, contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             posts.asReversed().forEach { row ->
                 item(row.key) {
@@ -910,7 +925,8 @@ private fun TGNewsPreview(store: TGStore, news: TGNews, post: TGNewsPost, action
                         TGNewsMedia(store, news, row, modern)
                         val message: @Composable () -> Unit = {
                             if (modern) TGModernBubble(row.text, false, row.date.toLong(), store = store)
-                            else if (row.text.isNotEmpty()) Text(row.text, style = theme.small(1f, theme.text))
+                            else if (row.text.isNotEmpty()) Text(row.text, style = theme.small(1f, theme.text, brush = theme.textBrush),
+                                textAlign = theme.presentation.newsAlign.text, modifier = Modifier.tgAlignedWidth(theme.presentation.newsAlign))
                         }
                         if (row.protected) message() else SelectionContainer { message() }
                         if (!modern) Text(news.date(row), style = theme.small(0.75f, theme.muted))
@@ -919,12 +935,14 @@ private fun TGNewsPreview(store: TGStore, news: TGNews, post: TGNewsPost, action
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
-            TGNewsButton("👍 " + store.t("More like this"), modern) { act { news.more(post) } }
-            TGEditDivider(modern)
-            TGNewsButton("👎 " + store.t("Less like this"), modern) { act { news.less(post) } }
-            if (!post.protected) {
-                TGEditDivider(modern)
-                TGNewsButton(store.t("Compartir"), modern) { act { news.share(post) } }
+            val buttons = TGEditableMenu().apply {
+                row("more").item("👍 " + store.t("More like this")) { act { news.more(post) } }
+                row("less").item("👎 " + store.t("Less like this")) { act { news.less(post) } }
+                if (!post.protected) row("share").item(store.t("Compartir")) { act { news.share(post) } }
+            }.ordered(theme.presentation.menu(TGActionMenu.News))
+            buttons.forEachIndexed { index, button ->
+                if (index > 0) TGEditDivider(modern)
+                TGNewsButton(button.text, modern, action = button.action)
             }
         }
     }
@@ -944,9 +962,9 @@ private fun TGNewsSettingLink(label: String, value: String, modern: Boolean, cli
     Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(role = Role.Button, onClick = click)
         .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(label, Modifier.weight(1f), style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text))
+        Text(label, Modifier.weight(1f), style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text, brush = theme.textBrush))
         if (value.isNotEmpty()) Text(value, Modifier.widthIn(max = 145.dp), maxLines = 2,
-            overflow = TextOverflow.Ellipsis, style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary)
+            overflow = TextOverflow.Ellipsis, style = if (modern) theme.style(TGTextStyle.SUBHEADLINE, color = theme.secondary, brush = theme.secondaryBrush)
             else theme.small(0.88f, theme.muted))
         if (modern) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = theme.secondary)
         else Text(">", style = theme.small(1f, theme.strong))
@@ -969,18 +987,18 @@ internal fun TGNewsSettingsScreen(store: TGStore, modern: Boolean, onGone: () ->
     LaunchedEffect(news) { news.syncSettings(details = true) }
     Dialog(back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val page: @Composable () -> Unit = {
-            Column(Modifier.fillMaxSize().background(theme.background)) {
-                Row(Modifier.fillMaxWidth().background(theme.fill(theme.bar)).heightIn(min = 56.dp).padding(horizontal = 10.dp),
+            Column(Modifier.fillMaxSize().tgBackground(theme)) {
+                Row(Modifier.fillMaxWidth().tgPanel(theme, theme.fill(theme.bar)).heightIn(min = 56.dp).padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (modern) IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
                     else TGSymbolButton("<", store.t("Volver"), back)
                     Text(store.t(panel.title), Modifier.weight(1f).padding(horizontal = 8.dp).tgHeading(),
-                        style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true) else theme.small(1f, theme.strong, bold = true))
+                        style = if (modern) theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush) else theme.small(1f, theme.title, bold = true, brush = theme.titleBrush))
                     if (state.saving) CircularProgressIndicator(Modifier.size(18.dp), color = theme.strong, strokeWidth = 2.dp)
                 }
                 state.settingsError?.let { problem ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(problem, Modifier.weight(1f), style = theme.small(0.9f, theme.text))
+                        Text(problem, Modifier.weight(1f), style = theme.small(0.9f, theme.text, brush = theme.textBrush))
                         TGNewsButton(store.t("Reintentar"), modern) { scope.launch { news.syncSettings(details = true) } }
                     }
                 }
@@ -1001,7 +1019,12 @@ internal fun TGNewsSettingsScreen(store: TGStore, modern: Boolean, onGone: () ->
                                 }
                                 TGEditSection(modern, null) {
                                     TGComposeToggle(store.t("Translate posts"), settings.translateTo.isNotEmpty(), {
-                                        news.set("translate_to", if (it) store.conversation.interfaceLanguage else "")
+                                        val target = store.conversation.translationTarget
+                                        when {
+                                            !it -> news.set("translate_to", "")
+                                            target == null -> language = true
+                                            else -> news.set("translate_to", target)
+                                        }
                                     }, modern, !state.saving)
                                     if (settings.translateTo.isNotEmpty()) {
                                         TGEditDivider(modern)
@@ -1089,7 +1112,7 @@ private fun TGNewsHiddenList(store: TGStore, news: TGNews, modern: Boolean) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     if (modern) TGModernChatAvatar(store, channel, 36.dp) else TGChatAvatar(store, channel, 36.dp)
-                    Text(channel.name, Modifier.weight(1f), style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text))
+                    Text(channel.name, Modifier.weight(1f), style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text, brush = theme.textBrush))
                     TGNewsButton(store.t("Show channel"), modern, restoring == null && !pending) {
                         restoring = channel.id
                         scope.launch {

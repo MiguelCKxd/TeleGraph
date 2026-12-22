@@ -153,7 +153,7 @@ private struct TGCommunityChoices: View {
                         Button(role: item.danger ? .destructive : nil) { community.then(item.work) } label: {
                             HStack {
                                 Text(item.text).frame(maxWidth: .infinity, alignment: .leading)
-                                if item.chosen { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(theme.controlStrong) }
+                                if item.chosen { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(theme.controlStrongStyle) }
                             }
                             .contentShape(Rectangle())
                         }
@@ -169,7 +169,7 @@ private struct TGCommunityChoices: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(store.t("Cancelar")) { community.sheet = nil }.foregroundStyle(theme.controlStrong)
+                        Button(store.t("Cancelar")) { community.sheet = nil }.foregroundStyle(theme.controlStrongStyle)
                     }
                 }
             }
@@ -422,7 +422,7 @@ struct TGMembersScreen: View {
 
     var body: some View {
         ZStack {
-            theme.background.ignoresSafeArea()
+            theme.backdrop.ignoresSafeArea()
             VStack(spacing: 0) {
                 TGBar {
                     TGSymbolButton("<", label: store.t("Volver")) { dismiss() }
@@ -501,7 +501,7 @@ struct TGMembersScreen: View {
         .tgField(focused: focused)
         .padding(.horizontal, theme.emLength(0.6))
         .padding(.vertical, theme.emLength(0.5))
-        .background(theme.bar)
+        .background(theme.barStyle)
         .tgSeparator(theme, style: "solid", color: theme.line)
     }
 
@@ -545,8 +545,8 @@ struct TGMembersScreen: View {
                     TGChatAvatar(store: store, chat: chats.chat(member.id) ?? member.chat, size: theme.emLength(2.4))
                 }
                 VStack(alignment: .leading, spacing: theme.emLength(0.15)) {
-                    Text(member.name).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(theme.title).lineLimit(1)
-                    if !line.isEmpty { Text(line).font(theme.ems(0.9)).foregroundStyle(theme.secondary).lineLimit(1) }
+                    Text(member.name).font(theme.ems(1, weight: theme.presentation.titleWeight)).foregroundStyle(theme.titleStyle).lineLimit(1)
+                    if !line.isEmpty { Text(line).font(theme.ems(0.9)).foregroundStyle(theme.secondaryStyle).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
             }
@@ -590,13 +590,13 @@ struct TGModernMembersScreen: View {
             if members.searches { searchBox }
             list.frame(maxHeight: .infinity, alignment: .top)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(theme.backdrop.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text(store.t("Members")).accessibilityAddTraits(.isHeader).font(theme.font(.headline, bold: true)).foregroundStyle(theme.title)
-                    Text(chats.chat(chat.id)?.name ?? chat.name).font(theme.font(.caption)).foregroundStyle(theme.secondary).lineLimit(1)
+                    Text(store.t("Members")).accessibilityAddTraits(.isHeader).font(theme.font(.headline, bold: true)).foregroundStyle(theme.titleStyle)
+                    Text(chats.chat(chat.id)?.name ?? chat.name).font(theme.font(.caption)).foregroundStyle(theme.secondaryStyle).lineLimit(1)
                 }
             }
         }
@@ -629,7 +629,7 @@ struct TGModernMembersScreen: View {
                         members.select(mode)
                     } label: {
                         VStack(spacing: 5) {
-                            Text(store.t(label)).font(theme.font(.subheadline, bold: on)).foregroundStyle(on ? theme.title : theme.secondary)
+                            Text(store.t(label)).font(theme.font(.subheadline, bold: on)).foregroundStyle(on ? theme.titleStyle : theme.secondaryStyle)
                                 .tgReservingWidth(of: Text(store.t(label)).font(theme.font(.subheadline, bold: true)))
                             ZStack {
                                 Capsule().fill(.clear).frame(height: 3)
@@ -662,7 +662,7 @@ struct TGModernMembersScreen: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(theme.font(.body))
-                .foregroundStyle(theme.text)
+                .foregroundStyle(theme.textStyle)
             if !members.query.isEmpty {
                 Button { members.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(theme.muted) }
                     .buttonStyle(.plain)
@@ -680,7 +680,7 @@ struct TGModernMembersScreen: View {
         if let items = members.items {
             List {
                 if items.isEmpty && members.failed == nil && !members.loading {
-                    Text(store.t("Sin resultados.")).foregroundStyle(theme.secondary).frame(maxWidth: .infinity)
+                    Text(store.t("Sin resultados.")).foregroundStyle(theme.secondaryStyle).frame(maxWidth: .infinity)
                         .listRowBackground(Color.clear)
                 }
                 ForEach(items) { member in
@@ -691,7 +691,7 @@ struct TGModernMembersScreen: View {
                 if let failed = members.failed {
                     VStack(spacing: 8) {
                         Text(failed).font(theme.font(.footnote)).foregroundStyle(theme.danger)
-                        Button(store.t("Reintentar")) { members.retry() }.bold().foregroundStyle(theme.controlStrong)
+                        Button(store.t("Reintentar")) { members.retry() }.bold().foregroundStyle(theme.controlStrongStyle)
                     }
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
@@ -717,8 +717,8 @@ struct TGModernMembersScreen: View {
             HStack(spacing: 12) {
                 TGModernChatAvatar(store: store, chat: chats.chat(member.id) ?? member.chat, size: 42)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(member.name).font(theme.font(.body, bold: true)).foregroundStyle(theme.title).lineLimit(1)
-                    if !line.isEmpty { Text(line).font(theme.font(.subheadline)).foregroundStyle(theme.secondary).lineLimit(1) }
+                    Text(member.name).font(theme.font(.body, bold: true)).foregroundStyle(theme.titleStyle).lineLimit(1)
+                    if !line.isEmpty { Text(line).font(theme.font(.subheadline)).foregroundStyle(theme.secondaryStyle).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
             }

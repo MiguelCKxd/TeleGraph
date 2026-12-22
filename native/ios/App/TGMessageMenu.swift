@@ -3,6 +3,7 @@ import SwiftUI
 
 @available(iOS 17.0, *)
 struct TGMessageAction {
+    let menuID: String?
     let title: String
     let symbol: String
     let destructive: Bool
@@ -24,7 +25,7 @@ struct TGMessageAction {
         func add(_ key: String, _ symbol: String, destructive: Bool = false, separate: Bool = false,
                  _ work: @escaping @MainActor () -> Void) {
             let title = store.panelText(key).replacingOccurrences(of: "{count}", with: String(ids.count))
-            items.append(TGMessageAction(title: title, symbol: symbol, destructive: destructive, separate: separate, run: work))
+            items.append(TGMessageAction(menuID: TGMenuSurface.messageID(key), title: title, symbol: symbol, destructive: destructive, separate: separate, run: work))
         }
         let secret = chat.kind == "secret"
         // 4.3: an album's text is one of its messages'; deleting or forwarding it takes the whole album.
@@ -51,7 +52,20 @@ struct TGMessageAction {
             add("Select text", "selection.pin.in.out") { conversation.tool = .selectText(shown.body) }
         }
         if !secret && !message.service && !shown.body.isEmpty && message.poll == nil {
-            add("Translation", "translate") { conversation.tool = .languages(shown) }
+            let revision = store.revision, peer = conversation.peer, thread = conversation.threadRoot
+            add("Translation", "translate") {
+                guard !store.locked, store.revision == revision,
+                      conversation.peer == peer, conversation.threadRoot == thread else { return }
+                guard let language = conversation.preferredTranslation else {
+                    conversation.tool = .languages(shown)
+                    return
+                }
+                Task {
+                    guard !store.locked, store.revision == revision,
+                          conversation.peer == peer, conversation.threadRoot == thread else { return }
+                    await conversation.translate(shown, to: language)
+                }
+            }
             add("Summarize with Telegram AI", "text.redaction") { Task { await conversation.summarize(shown) } }
         }
         if !secret && (message.voice || message.round) {
@@ -170,7 +184,8 @@ struct TGMessageAction {
                 }
             }
         }
-        return items
+        guard store.theme.presentation.menuCSV["menu_message"] != nil else { return items }
+        return store.theme.menuOrder(.message).apply(items, id: \.menuID)
     }
 }
 
@@ -295,6 +310,7 @@ private extension TGMessage {
 @available(iOS 17.0, *)
 @MainActor struct TGMenuContent {
     func packLabel() async -> String? {
+        guard actions.contains(where: { $0.menuID == "pack" }) else { return nil }
         let documents = message.packDocuments
         guard !documents.isEmpty,
               let packs = try? await conversation.packsInMessage(documents, store: store), !packs.isEmpty else { return nil }
@@ -307,6 +323,12 @@ private extension TGMessage {
     let chat: TGChat
     let message: TGMessage
     let actions: [TGMessageAction]
+
+    // Once the user chooses the order, UIKit must not lift common commands
+    // out of their positions or push selection and pack commands to the end.
+    var ordered: Bool {
+        store.theme.presentation.menuCSV["menu_message"] != nil && store.theme.menuOrder(.message).custom
+    }
 
     // A read receipt or new reaction is harmless. Expiry, deletion or a replacement of any
     // selected photo invalidates both the preview and commands that captured the old content.
@@ -442,7 +464,7 @@ private struct TGMenuRows: View {
                     }
                     if let edited { Label(edited, systemImage: "pencil") }
                 }
-                .font(theme.font(.subheadline)).foregroundStyle(theme.secondary)
+                .font(theme.font(.subheadline)).foregroundStyle(theme.secondaryStyle)
                 .lineLimit(1).minimumScaleFactor(0.75)
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 Divider()
@@ -452,8 +474,39 @@ private struct TGMenuRows: View {
         .padding(.vertical, 4)
     }
 
-    private var customActions: some View {
+    @ViewBuilder private var customActions: some View {
+        let featured = content.store.theme.presentation.menuCSV["menu_top_message"] != nil ? content.quick : []
+        if !featured.isEmpty {
+            HStack(spacing: 0) {
+                ForEach(featured, id: \.self) { index in
+                    let item = content.actions[index]
+                    Button { finish(item.run) } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: item.symbol)
+                            if featured.count < 4 {
+                                Text(item.title).font(.caption).lineLimit(2).minimumScaleFactor(0.75)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                        .foregroundStyle(item.destructive ? theme.danger : theme.text)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.title)
+                }
+            }
+            if featured.count < content.actions.count { Divider() }
+        }
         ForEach(Array(content.actions.enumerated()), id: \.offset) { index, item in
+            if !featured.contains(index) {
+                regularItem(item, index: index)
+            }
+        }
+    }
+
+    @ViewBuilder private func regularItem(_ item: TGMessageAction, index: Int) -> some View {
+        Group {
             if item.separate && index > 0 && (!content.actions[index - 1].separate || item.symbol == "square.grid.2x2") {
                 Rectangle().fill(theme.line.opacity(0.45)).frame(height: 5)
             }
@@ -461,7 +514,8 @@ private struct TGMenuRows: View {
                 HStack(spacing: 12) {
                     if modern { Image(systemName: item.symbol).frame(width: 23) }
                     else { Text(">") }
-                    Text(item.symbol == "square.grid.2x2" ? packLabel ?? item.title : item.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Text(item.symbol == "square.grid.2x2" ? packLabel ?? item.title : item.title).fixedSize(horizontal: false, vertical: true)
+                        .tgTextAlignment(theme, .menu)
                 }
                 .font(modern ? theme.font(.body) : theme.ems(1))
                 .foregroundStyle(item.destructive ? theme.danger : theme.text)
@@ -784,24 +838,30 @@ extension TGMenuContent {
     /// `perform` runs a command only if its message is still the one the menu was opened on.
     func menu(read: String?, perform: @escaping (@escaping @MainActor () -> Void) -> Void, packLabel: String? = nil) -> UIMenu {
         let dates = [read, conversation.editedLine(message).map { "✎ " + $0 }].compactMap { $0 }
-        let row = Set(quick)
-        var top: [UIMenuElement] = [], commands: [UIMenuElement] = [], selection: [UIMenuElement] = []
+        let highlighted = quick
+        let row = Set(highlighted)
+        let manualOrder = ordered
+        var quickItems: [Int: UIMenuElement] = [:]
+        var commands: [UIMenuElement] = [], selection: [UIMenuElement] = []
         var packs: [UIMenuElement] = []
         for (index, item) in actions.enumerated() {
             let label = item.symbol == "square.grid.2x2" ? packLabel ?? item.title : item.title
             let action = UIAction(title: label, image: UIImage(systemName: item.symbol),
                                   attributes: item.destructive ? .destructive : []) { _ in perform(item.run) }
-            if item.symbol == "square.grid.2x2" { packs.append(action) }
-            else if row.contains(index) { top.append(action) }
+            if row.contains(index) { quickItems[index] = action }
+            else if manualOrder { commands.append(action) }
+            else if item.symbol == "square.grid.2x2" { packs.append(action) }
             else if item.separate { selection.append(action) } else { commands.append(action) }
         }
         var entries: [UIMenuElement] = []
+        let top = highlighted.compactMap { quickItems[$0] }
         if top.isEmpty {
             entries.append(UIMenu(title: dates.joined(separator: "\n"), options: .displayInline, children: commands))
         } else {
             // 4.3 (point 28): the most used commands side by side, so the list under them is shorter.
             let first = UIMenu(title: dates.joined(separator: "\n"), options: .displayInline, children: top)
-            first.preferredElementSize = .medium
+            if top.count == 4 { first.preferredElementSize = .small }
+            else { first.preferredElementSize = .medium }
             entries.append(first)
             if !commands.isEmpty { entries.append(UIMenu(options: .displayInline, children: commands)) }
         }
@@ -813,6 +873,11 @@ extension TGMenuContent {
     /// The commands of the row at the top (indices into `actions`): reply, copy, forward and edit, in that
     /// order of preference, three at most. Fewer than two stay in the list, as a row of one looks odd.
     var quick: [Int] {
+        if store.theme.presentation.menuCSV["menu_top_message"] != nil {
+            let featured = store.theme.featuredActions(.message)
+            guard featured.enabled else { return [] }
+            return featured.items.compactMap { id in actions.firstIndex { $0.menuID == id } }
+        }
         let found = TGMenuContent.quickSymbols.compactMap { symbol in
             actions.firstIndex { $0.symbol == symbol && !$0.separate && !$0.destructive }
         }
@@ -928,10 +993,15 @@ extension TGMessageMenuHost: UIGestureRecognizerDelegate {
             guard let self, let menu, self.native === menu, !menu.displayed else { return }
             self.closeNative(menu)
         }
-        return UIContextMenuConfiguration(identifier: menu.token, previewProvider: nil) { [weak self, weak menu] _ in
+        let configuration = UIContextMenuConfiguration(identifier: menu.token, previewProvider: nil) { [weak self, weak menu] _ in
             guard let self, let menu, self.native === menu, !menu.ending else { return nil }
             return self.actions(for: menu)
         }
+        // UIKit can otherwise reverse the command groups when it opens upward.
+        if menu.content.ordered || menu.content.store.theme.presentation.menuCSV["menu_top_message"] != nil {
+            configuration.preferredMenuElementOrder = .fixed
+        }
+        return configuration
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,

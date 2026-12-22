@@ -56,6 +56,29 @@ class ResetSettingsTests(IsolatedAsyncioTestCase):
         for path, data in self.kept.items():
             self.assertEqual(path.read_bytes(), data, path.name)
 
+    async def test_menu_order_is_independent_of_bubble_settings(self):
+        prefs = dict(menu_chat='profile,-mute', menu_top_message='copy,reply', bubble_tails=True)
+        await self.core.api_appearance({'presentation_changes': prefs}, account='one')
+        self.assertTrue(self.core.appearance()['presentation']['bubble_tails'])
+        await self.core.api_appearance({'presentation': {}}, account='one')
+        self.assertEqual(self.core.appearance()['presentation']['menu_chat'], 'profile,-mute')
+        result = await self.core.api_reset_settings('appearance', 'one')
+        self.assertEqual(result['appearance']['presentation']['menu_top_message'], 'copy,reply')
+        self.assertFalse(result['appearance']['presentation']['bubble_tails'])
+        result = await self.core.api_reset_settings('customization', 'one')
+        self.assertEqual(result['appearance']['presentation']['menu_top_message'], '')
+
+    async def test_gestures_and_translation_survive_resetting_colors_only(self):
+        choices = dict(translation_mode='fixed', translation_language='fr', long_press_ms=300,
+                       double_tap_ms=-1, drag_threshold=16, swipe_threshold=90, edge_width=64)
+        await self.core.api_appearance({'presentation_changes': choices}, account='one')
+        result = await self.core.api_reset_settings('appearance', 'one')
+        for k, v in choices.items():
+            self.assertEqual(result['appearance']['presentation'][k], v)
+        result = await self.core.api_reset_settings('all', 'one')
+        self.assertEqual(result['appearance']['presentation']['translation_mode'], 'ask')
+        self.assertEqual(result['appearance']['presentation']['long_press_ms'], 0)
+
     async def test_appearance_resets_only_its_own_controls(self):
         result = await self.core.api_reset_settings('appearance', 'one')
         self.assertEqual(result['settings']['theme'], DEFAULTS['theme'])

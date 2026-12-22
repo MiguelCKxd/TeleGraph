@@ -87,7 +87,7 @@ precondition(TGFolder(chats: [1]).unreadChats(in: []) == (0, false))
                              '"Actualizar"', '"Todos los chats"'):
                 self.assertIn(fragment, text)
         # 4.3: the custom bar is 4.2's again: plain tabs with the drop, no menu button on each tab.
-        bar = part(swift, 'struct TGTabBar: View {', 'struct TGTabBarMenus')
+        bar = part(swift, 'struct TGTabBar: View {', 'struct TGSidesClip: Shape')
         for gone in ('primaryAction', 'Menu {', 'tabButton'):
             self.assertNotIn(gone, bar)
         # 5.0: a tab held down in Clásico opens Clásico's own sheet with the same actions.

@@ -67,7 +67,7 @@ fun TGModernStartingView(store: TGStore) {
 @Composable
 fun TGModernWordmark(modifier: Modifier = Modifier) {
     val theme = LocalTGTheme.current
-    Text(theme.name, style = theme.style(TGTextStyle.LARGE_TITLE, bold = true, color = theme.strong),
+    Text(theme.name, style = theme.style(TGTextStyle.LARGE_TITLE, bold = true, color = theme.title, brush = theme.titleBrush),
         modifier = modifier.semantics { heading() })
 }
 

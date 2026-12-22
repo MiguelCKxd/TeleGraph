@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -26,10 +28,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -51,12 +60,45 @@ enum class TGTextStyle(val size: Float) {
     FOOTNOTE(13f), CAPTION(12f), CAPTION2(11f)
 }
 
+/** Physical left/right are independent of script direction. Automatic always inherits
+ * the layout used by that screen before an explicit choice was made. */
+enum class TGContentAlign(val text: TextAlign, val horizontal: Alignment.Horizontal, val center: Alignment) {
+    Auto(TextAlign.Unspecified, Alignment.Start, Alignment.CenterStart),
+    Left(TextAlign.Left, AbsoluteAlignment.Left, AbsoluteAlignment.CenterLeft),
+    Center(TextAlign.Center, Alignment.CenterHorizontally, Alignment.Center),
+    Right(TextAlign.Right, AbsoluteAlignment.Right, AbsoluteAlignment.CenterRight);
+
+    val arrangement = Arrangement.spacedBy(0.dp, horizontal)
+    val orCentered: TextAlign get() = if (this == Auto) TextAlign.Center else text
+
+    companion object {
+        fun read(code: String, fallback: TGContentAlign = Auto): TGContentAlign = when (code) {
+            "left" -> Left
+            "center" -> Center
+            "right" -> Right
+            else -> fallback
+        }
+    }
+}
+
+internal fun Modifier.tgAlignedWidth(alignment: TGContentAlign): Modifier =
+    if (alignment == TGContentAlign.Auto) this else fillMaxWidth()
+
 /** «Composición de la interfaz» (presentation.py / web/presentation.js): what the web interface lets
  *  each device change in its bars, lists and controls. Zero sizes and absent colours keep the default. */
 @Immutable
 data class TGPresentation(
     /** brackets «[ Text ]», plain «Text» or icons. */
     val controls: String = "brackets",
+    val doubleTapMs: Int = 0,
+    val longPressMs: Int = 0,
+    val dragDp: Int = 0,
+    val swipeScale: Float = 1f,
+    val actionMenus: Map<String, String> = emptyMap(),
+    val bubbleTails: Boolean = false,
+    val motion: TGColorMotion = TGColorMotion(),
+    val splitSections: String = "",
+    val swapPanels: Boolean = false,
     /** The list's header action: the menu «≡», or «✎» for a new chat beside «⋯». */
     val primaryAction: String = "menu",
     val listTitle: String = "",
@@ -91,21 +133,41 @@ data class TGPresentation(
     val pinnedBackground: Boolean = false,
     val telegramBlur: Boolean = false,
     val peerColors: Boolean = true,
+    val newsPeerColors: Boolean = true,
     val tabStyle: String = "current",
     val tabOrder: String = "",
+    val chatSwipeMode: String = "actions",
+    val storyAlignment: TGContentAlign = TGContentAlign.Center,
+    val listNameAlign: TGContentAlign = TGContentAlign.Auto,
+    val listPreviewAlign: TGContentAlign = TGContentAlign.Auto,
+    val messageAlign: TGContentAlign = TGContentAlign.Auto,
+    val composerAlign: TGContentAlign = TGContentAlign.Auto,
+    val chatHeaderAlign: TGContentAlign = TGContentAlign.Auto,
+    val newsAlign: TGContentAlign = TGContentAlign.Auto,
+    val menuAlign: TGContentAlign = TGContentAlign.Auto,
+    val sheetAlign: TGContentAlign = TGContentAlign.Auto,
     val headerStories: Boolean = false,
+    val storyOpenProfile: Boolean = false,
     val accountMenuStatus: String = "badge",
     val headerLeft: String = "",
     val headerRight: String = "",
     val tabSearch: Boolean = false,
     val tabLabels: Boolean = true,
     val tabColor: Color? = null,
+    val tabBadgeColor: Color? = null,
+    val tabBadgeTextColor: Color? = null,
+    val tabBadgeShape: String = "auto",
     val titleColor: Color? = null,
+    val missedCallColor: Color? = null,
     val secondaryColor: Color? = null,
     val panelColor: Color? = null,
     val separatorColor: Color? = null,
     val badgeColor: Color? = null,
     val controlColor: Color? = null,
+    val incomingText: Color? = null,
+    val outgoingText: Color? = null,
+    val incomingMetadata: Color? = null,
+    val outgoingMetadata: Color? = null,
     val messageFontSize: Int = 0,
     val headerFontSize: Int = 0,
     val nameFontSize: Int = 0,
@@ -121,6 +183,7 @@ data class TGPresentation(
     /** The preview lines of a row, chosen in «Líneas de previsualización» whatever the size (two, as in Telegram, by
      *  default): the text grows or shrinks to fit them (TGTheme.listRowTheme). */
     val listPreviewLines: Int get() = previewLines
+    internal fun menu(kind: TGActionMenu) = actionMenus[kind.field]?.let(::TGMenuOrder) ?: TGMenuOrder.default
 
     /** 5.1.1 (2): the message lines a row shows. As in Telegram, the folder tags take the last of the lines under the
      *  name when they are on (two lines: one of message and the tags), but there is always at least one of message. */
@@ -132,11 +195,35 @@ data class TGPresentation(
             fun string(key: String, fallback: String) = (lookup(source, key) as? String) ?: fallback
             fun number(key: String, fallback: Int) = (lookup(source, key) as? Number)?.toInt() ?: fallback
             fun flag(key: String, fallback: Boolean) = (lookup(source, key) as? Boolean) ?: fallback
-            fun color(key: String) = (lookup(source, key) as? String)?.takeIf { it.length == 7 }?.let(TGTheme::hex)
+            fun color(key: String) = (lookup(source, key) as? String)?.takeIf {
+                it.length == 7 && it.startsWith('#') && it.drop(1).all { digit -> digit.digitToIntOrNull(16) != null }
+            }?.let(TGTheme::hex)
+            fun gesture(setting: TGGestureSetting) = setting.value(number(setting.key, 0))
             return TGPresentation(
+                motion = TGColorMotion(flag("animate_color_stops", false), string("color_motion_exceptions", "")),
+                doubleTapMs = gesture(TGGestureSetting.Double), longPressMs = gesture(TGGestureSetting.Hold),
+                dragDp = gesture(TGGestureSetting.Drag),
+                swipeScale = gesture(TGGestureSetting.Swipe).takeIf { it > 0 }?.div(100f) ?: 1f,
+                bubbleTails = flag("bubble_tails", false),
+                splitSections = string("split_sections", ""),
+                swapPanels = flag("swap_panels", false),
+                actionMenus = TGActionMenu.entries.mapNotNull { menu ->
+                    string(menu.field, "").takeIf { it.isNotEmpty() }?.let { menu.field to it }
+                }.toMap(),
                 controls = string("controls", base.controls), primaryAction = string("primary_action", base.primaryAction),
                 listTitleMode = string("list_title_mode", if (string("list_title", "").isEmpty()) "app" else "custom"),
                 listStatus = flag("list_status", true), headerStories = flag("header_stories", false),
+                chatSwipeMode = string("chat_swipe_mode", "actions"),
+                storyAlignment = TGContentAlign.read(string("story_alignment", "center"), TGContentAlign.Center),
+                listNameAlign = TGContentAlign.read(string("align_list_name", "auto")),
+                listPreviewAlign = TGContentAlign.read(string("align_list_preview", "auto")),
+                messageAlign = TGContentAlign.read(string("align_message", "auto")),
+                composerAlign = TGContentAlign.read(string("align_composer", "auto")),
+                chatHeaderAlign = TGContentAlign.read(string("align_chat_header", "auto")),
+                newsAlign = TGContentAlign.read(string("align_news", "auto")),
+                menuAlign = TGContentAlign.read(string("align_menu", "auto")),
+                sheetAlign = TGContentAlign.read(string("align_sheet", "auto")),
+                storyOpenProfile = flag("story_open_profile", false),
                 accountMenuStatus = string("account_menu_status", "badge"),
                 listTitle = string("list_title", ""), headerAlignment = string("header_alignment", base.headerAlignment),
                 showOnline = flag("show_online", true), textDecoration = flag("text_decoration", true),
@@ -160,20 +247,42 @@ data class TGPresentation(
                 chatTopGradient = flag("chat_top_gradient", false),
                 topGradient = flag("top_gradient", false), pinnedBackground = flag("pinned_background", false),
                 telegramBlur = flag("telegram_blur", false), peerColors = flag("peer_colors", true),
+                newsPeerColors = flag("news_peer_colors", true),
                 tabStyle = string("tab_style", "current"), tabOrder = string("tab_order", ""),
                 headerLeft = string("header_left", ""), headerRight = string("header_right", ""),
                 tabSearch = flag("tab_search", false), tabLabels = flag("tab_labels", true), tabColor = color("tab_color"),
+                tabBadgeColor = color("tab_badge_color"), tabBadgeTextColor = color("tab_badge_text_color"),
+                tabBadgeShape = string("tab_badge_shape", "auto")
+                    .takeIf { it in setOf("capsule", "rounded", "square", "number") } ?: "auto",
+                missedCallColor = color("missed_call_color"),
                 titleColor = color("title_color"), secondaryColor = color("secondary_color"), panelColor = color("panel_color"),
                 separatorColor = color("separator_color"), badgeColor = color("badge_color"), controlColor = color("control_color"),
                 dynamicPackOrder = flag("dynamic_pack_order", false),
                 largeEmoji = flag("large_emoji", true),
                 stickerSuggestions = string("sticker_suggestions", "all"),
                 suggestAnimatedEmoji = flag("suggest_animated_emoji", true),
+                incomingText = color("incoming_text_color"), outgoingText = color("outgoing_text_color"),
+                incomingMetadata = color("incoming_metadata_color"), outgoingMetadata = color("outgoing_metadata_color"),
                 messageFontSize = number("message_font_size", 0),
                 headerFontSize = number("header_font_size", 0), nameFontSize = number("name_font_size", 0),
                 previewFontSize = number("preview_font_size", 0), metadataFontSize = number("metadata_font_size", 0),
                 titleWeight = number("title_weight", 700), buttonHeight = number("button_height", 44).coerceAtLeast(44),
             )
+        }
+    }
+}
+
+/** Keep the platform object when possible, and delegate all untouched (including future) settings to it. */
+@Composable
+internal fun TGPresentation.gestureConfiguration(): ViewConfiguration {
+    val system = LocalViewConfiguration.current
+    val density = LocalDensity.current
+    if (doubleTapMs <= 0 && longPressMs <= 0 && dragDp <= 0) return system
+    return remember(system, density, doubleTapMs, longPressMs, dragDp) {
+        object : ViewConfiguration by system {
+            override val doubleTapTimeoutMillis = if (doubleTapMs > 0) doubleTapMs.toLong() else system.doubleTapTimeoutMillis
+            override val longPressTimeoutMillis = if (longPressMs > 0) longPressMs.toLong() else system.longPressTimeoutMillis
+            override val touchSlop = if (dragDp > 0) with(density) { dragDp.dp.toPx() } else system.touchSlop
         }
     }
 }
@@ -186,7 +295,23 @@ internal fun lookup(source: Any?, key: String): Any? = when (source) {
 }
 
 internal fun Modifier.tgAccentFill(theme: TGTheme, fallback: Color = theme.strong): Modifier =
-    theme.accentPaint?.let { background(it.brush) } ?: background(fallback)
+    theme.accentPaint?.let { tgBrush(it.brush) } ?: background(fallback)
+
+/** Never match gradients by comparing colours: several unrelated settings may start with the same HEX. */
+internal fun Modifier.tgFill(color: Color, brush: Brush?, alpha: Float = color.alpha): Modifier =
+    brush?.let { tgBrush(it, alpha = alpha) } ?: background(color)
+
+/** Only monochrome glyphs use an alpha mask. Photos, system controls and multicolour emoji stay untouched. */
+internal fun Modifier.tgGlyph(brush: Brush?): Modifier = if (brush == null) this else
+    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        drawRect(brush.tgFrame(), blendMode = BlendMode.SrcIn)
+    }
+
+internal fun Modifier.tgBackground(theme: TGTheme) = tgFill(theme.background, theme.brush("s:background_color"))
+internal fun Modifier.tgPanel(theme: TGTheme, color: Color = theme.bar) = tgFill(color, theme.brush("p:panel_color"))
+internal fun Modifier.tgBadge(theme: TGTheme, color: Color, active: Boolean = true) =
+    tgFill(color, if (active) theme.brush("p:badge_color") else null)
 
 internal fun Color.readableOver(fill: Color): Boolean {
     val a = luminance() + 0.05f
@@ -242,6 +367,8 @@ data class TGTheme(
     val accentPaint: LocalGradient? = null,
     val incomingPaint: LocalGradient? = null,
     val outgoingPaint: LocalGradient? = null,
+    private val paints: Map<String, LocalGradient> = emptyMap(),
+    val gradientClock: TGGradientClock = TGGradientClock(),
     // The native designs' own options (native_ui.NATIVE_OPTIONS).
     val translucent: Boolean = false,
     val closePicker: Boolean = true,
@@ -276,6 +403,7 @@ data class TGTheme(
     val glassChat: Boolean get() = modern && transparent && translucent
     // The presentation colours over the palette, as presentation.css does.
     val title: Color get() = presentation.titleColor ?: strong
+    val missedCall: Color get() = presentation.missedCallColor ?: danger
     val secondary: Color get() = presentation.secondaryColor ?: muted
     val bar: Color get() = presentation.panelColor ?: panel
     val separator: Color get() = line
@@ -286,9 +414,21 @@ data class TGTheme(
     val accentInk: Color get() = accentPaint?.ink ?: background
 
     /** Store the brush with the theme. Scrolling and recomposition do not allocate stops. */
-    data class LocalGradient(val start: Color, val end: Color, val ink: Color, val stops: List<Color> = listOf(start, end)) {
-        val brush = Brush.linearGradient(if (stops.size >= 2) stops else listOf(start, end))
+    data class LocalGradient(val start: Color, val end: Color, val ink: Color, val stops: List<Color> = listOf(start, end),
+                             val clock: TGGradientClock? = null) {
+        val brush = tgGradient(if (stops.size >= 2) stops else listOf(start, end), clock)
     }
+
+    fun brush(key: String) = paints[key]?.brush
+    internal fun stops(key: String) = paints[key]?.stops.orEmpty()
+    val titleBrush get() = brush("p:title_color") ?: if (presentation.titleColor == null) accentPaint?.brush else null
+    val textBrush get() = brush("s:text_color")
+    val controlBrush get() = brush("p:control_color")
+    val controlStrongBrush get() = controlBrush ?: if (presentation.controlColor == null) accentPaint?.brush else null
+    val secondaryBrush get() = brush("p:secondary_color")
+    fun messageBrush(out: Boolean): Brush? = brush(if (out) "p:outgoing_text_color" else "p:incoming_text_color")
+        ?: if (bubbleInk(out) == null) textBrush else null
+    fun metadataBrush(out: Boolean) = brush(if (out) "p:outgoing_metadata_color" else "p:incoming_metadata_color")
 
     fun bubblePaint(out: Boolean): LocalGradient? = if (out) outgoingPaint else incomingPaint
     val decorated: Boolean get() = presentation.textDecoration
@@ -300,11 +440,12 @@ data class TGTheme(
     val barEm: Float get() = TGTextStyle.BODY.size * scale.coerceAtMost(1.2f)
 
     /** Zero inherits the body. An explicit message size still follows system text scaling. */
-    fun messageBody(color: Color) = style(TGTextStyle.BODY, color = color)
-        .copy(fontSize = sized(presentation.messageFontSize, ems(1f)))
+    fun messageBody(color: Color, out: Boolean) = style(TGTextStyle.BODY, color = color, brush = messageBrush(out))
+        .copy(fontSize = sized(presentation.messageFontSize, ems(1f)), textAlign = presentation.messageAlign.text)
 
     /** The app's typeface at one of the text sizes; the system's font scale still applies (sp). */
-    fun style(style: TGTextStyle, bold: Boolean = false, color: Color = text): TextStyle {
+    fun style(style: TGTextStyle, bold: Boolean = false, color: Color? = null,
+              brush: Brush? = if (color == null) textBrush else null): TextStyle {
         // «Message text» effects (bold, italic…) touch only messages, as in the web: see messageStyle.
         val strongWeight = bold
         var family: FontFamily = FontFamily.Monospace
@@ -318,11 +459,12 @@ data class TGTheme(
             "medium" -> { family = FontFamily.SansSerif; weight = if (strongWeight) FontWeight.Black else FontWeight.Medium }
             else -> Unit  // "", courier, mono, typewriter: the ASCII look
         }
-        return TextStyle(
-            color = color, fontFamily = family, fontWeight = weight,
+        val result = TextStyle(
+            color = color ?: text, fontFamily = family, fontWeight = weight,
             fontStyle = if (font == "handwriting") FontStyle.Italic else FontStyle.Normal,
             fontSize = (style.size * scale).sp,
         )
+        return if (brush == null) result else result.copy(brush = brush, alpha = 1f)
     }
 
     /** Springs for movement at the chosen speed, or none when «Disable all animations» is on. */
@@ -334,8 +476,14 @@ data class TGTheme(
         else -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
     }
 
-    /** The text over a chosen bubble colour: black or white by its luminance, as app.js's --bubble-*-ink. */
-    fun bubbleInk(out: Boolean): Color? {
+    /** Composition overrides are independent of one another and of bubble visibility.
+     * Resetting an override restores the palette's contrast decision, including per-chat themes. */
+    fun messageInk(out: Boolean): Color? = if (out) presentation.outgoingText else presentation.incomingText
+    fun metadataInk(out: Boolean): Color? = if (out) presentation.outgoingMetadata else presentation.incomingMetadata
+
+    fun bubbleInk(out: Boolean, onBubble: Boolean = bubbles): Color? {
+        messageInk(out)?.let { return it }
+        if (!onBubble) return null
         bubblePaint(out)?.let { return it.ink }
         if (out) chatColors?.outgoingInk?.let { return it }
         return (if (out) bubbleOut else bubbleIn)?.let { if (it.luminance() > 0.179f) Color.Black else Color.White }
@@ -359,11 +507,41 @@ data class TGTheme(
 
         fun from(look: Map<String, Any?>): TGTheme {
             val base = TGTheme()
+            fun parse(value: Any?): Color? = (value as? String)?.takeIf(TG_COLOR::matches)?.let(::hex)
+            fun colors(value: Any?): List<Color>? {
+                val count = when (value) {
+                    is org.json.JSONArray -> value.length()
+                    is List<*> -> value.size
+                    else -> return null
+                }
+                if (count !in 2..4) return null
+                return List(count) { i ->
+                    parse(if (value is org.json.JSONArray) value.opt(i) else (value as List<*>)[i]) ?: return null
+                }
+            }
+            val presentation = TGPresentation.from(look["presentation"])
+            val clock = TGGradientClock()
+            fun animated(role: String) = clock.takeIf { presentation.motion.on(role) }
+            val ramps = look["color_stops"]
+            val keys = when (ramps) {
+                is org.json.JSONObject -> ramps.keys().asSequence().toList()
+                is Map<*, *> -> ramps.keys.filterIsInstance<String>()
+                else -> emptyList()
+            }
+            val paints = buildMap {
+                for (key in keys) {
+                    val values = colors(lookup(ramps, key)) ?: continue
+                    put(key, LocalGradient(values.first(), values.last(), gradientInk(values), values, animated(key)))
+                }
+            }
             fun paint(role: String): LocalGradient? {
-                val item = lookup(look["gradients"], role) ?: return null
-                fun stop(key: String) = (lookup(item, key) as? String)
-                    ?.takeIf { it.length == 7 && it.startsWith("#") && it.drop(1).toIntOrNull(16) != null }?.let(::hex)
-                return LocalGradient(stop("start") ?: return null, stop("end") ?: return null, stop("ink") ?: return null)
+                val full = paints["s:${role}_color"]
+                val item = lookup(look["gradients"], role) ?: return full
+                val start = parse(lookup(item, "start")) ?: return full
+                val end = parse(lookup(item, "end")) ?: return full
+                val stops = (colors(lookup(item, "colors")) ?: full?.stops)
+                    ?.takeIf { it.first() == start && it.last() == end } ?: listOf(start, end)
+                return LocalGradient(start, end, parse(lookup(item, "ink")) ?: gradientInk(stops), stops, animated("s:${role}_color"))
             }
             val incoming = paint("bubble_in")
             val outgoing = paint("bubble_out")
@@ -395,11 +573,11 @@ data class TGTheme(
                 brandLogo = listOf("variant", "color", "theme").mapNotNull { key ->
                     (lookup(look["brand_logo"], key) as? String)?.let { key to it }
                 }.toMap(),
-                presentation = TGPresentation.from(look["presentation"]),
+                presentation = presentation, gradientClock = clock,
                 design = look["design"] as? String ?: "classic",
                 effects = TGEffects.from(look["effects"]),
                 bubbles = look["bubbles"] as? Boolean ?: false,
-                accentPaint = paint("accent"), incomingPaint = incoming, outgoingPaint = outgoing,
+                paints = paints, accentPaint = paint("accent"), incomingPaint = incoming, outgoingPaint = outgoing,
                 bubbleIn = incoming?.start ?: (look["bubble_in"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
                 bubbleOut = outgoing?.start ?: (look["bubble_out"] as? String)?.takeIf { it.length == 7 }?.let(::hex),
                 translucent = lookup(look["native"], "material") == "translucent",
@@ -517,7 +695,11 @@ fun TGEffectText(theme: TGTheme, text: androidx.compose.ui.text.AnnotatedString,
                 val right = result.getLineRight(line)
                 if (right <= left) continue
                 val y = result.getLineBaseline(line) + 1.dp.toPx() + stroke / 2
-                drawLine(colour, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(right, y), strokeWidth = stroke)
+                val from = androidx.compose.ui.geometry.Offset(left, y)
+                val to = androidx.compose.ui.geometry.Offset(right, y)
+                val brush = theme.brush("e:text_underline_color")
+                if (brush != null) drawLine(brush.tgFrame(), from, to, strokeWidth = stroke)
+                else drawLine(colour, from, to, strokeWidth = stroke)
             }
         })
 }
@@ -530,7 +712,10 @@ fun Modifier.tgButtonEffects(theme: TGTheme, shape: androidx.compose.ui.graphics
         val color = effects.buttonShadowColor ?: theme.line
         result = result.shadow((effects.buttonShadow / 2).dp, shape, clip = false, ambientColor = color, spotColor = color)
     }
-    if (effects.buttonBorder > 0) result = result.border(effects.buttonBorder.dp, effects.buttonBorderColor ?: theme.line, shape)
+    if (effects.buttonBorder > 0) {
+        val stroke = theme.brush("e:button_border_color") ?: androidx.compose.ui.graphics.SolidColor(effects.buttonBorderColor ?: theme.line)
+        result = result.tgBorder(effects.buttonBorder.dp, stroke, shape)
+    }
     return result
 }
 
@@ -542,7 +727,10 @@ fun Modifier.tgPanelEffects(theme: TGTheme, shape: androidx.compose.ui.graphics.
         val color = effects.menuShadowColor ?: theme.line
         result = result.shadow((effects.menuShadow / 2).dp, shape, clip = false, ambientColor = color, spotColor = color)
     }
-    if (effects.menuBorder > 0) result = result.border(effects.menuBorder.dp, effects.menuBorderColor ?: theme.line, shape)
+    if (effects.menuBorder > 0) {
+        val stroke = theme.brush("e:menu_border_color") ?: androidx.compose.ui.graphics.SolidColor(effects.menuBorderColor ?: theme.line)
+        result = result.tgBorder(effects.menuBorder.dp, stroke, shape)
+    }
     return result
 }
 
@@ -576,6 +764,7 @@ object LocalTGTheme {
             reduced.value = disabled()
             onDispose { resolver.unregisterContentObserver(observer) }
         }
+        theme.gradientClock.Bind(theme.reduceMotion || reduced.value)
         return providedTheme provides if (reduced.value) theme.copy(reduceMotion = true) else theme
     }
 }

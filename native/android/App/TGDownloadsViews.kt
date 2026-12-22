@@ -227,7 +227,7 @@ private fun TGDownloadQuestions(store: TGStore, choosing: TGDownload?, deleting:
         deleting?.let { item ->
             val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             TGSheet(done, sheet, item.name) {
-                Text(store.t("¿Eliminar el archivo descargado? No se puede deshacer."), style = theme.small(1f, theme.text),
+                Text(store.t("¿Eliminar el archivo descargado? No se puede deshacer."), style = theme.small(1f, theme.text, brush = theme.textBrush),
                     modifier = Modifier.padding(start = theme.emDp(0.4f), end = theme.emDp(0.4f), bottom = theme.emDp(0.5f)))
                 TGSheetItem(store.t("Eliminar archivo"), danger = true) {
                     done(); scope.launch { store.downloads.control(item, "delete") }
@@ -242,11 +242,11 @@ private fun TGDownloadQuestions(store: TGStore, choosing: TGDownload?, deleting:
         val choices = listOf("Guardar en archivos" to "save", "Guardar en galería" to "save_gallery")
         wrap {
             AlertDialog(onDismissRequest = done, containerColor = theme.fill(theme.panel),
-                title = { Text(store.t("Save"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },
+                title = { Text(store.t("Save"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title, brush = theme.titleBrush)) },
                 text = {
                     Column {
                         choices.forEach { (key, action) ->
-                            Text(store.t(key), style = theme.style(TGTextStyle.BODY, color = theme.control),
+                            Text(store.t(key), style = theme.style(TGTextStyle.BODY, color = theme.control, brush = theme.controlBrush),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
                                     done()
                                     scope.launch { store.downloads.open(item, action) }
@@ -353,7 +353,7 @@ private fun TGModernDownloadsSheet(store: TGStore, state: TGDownloadsState) {
             shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(store.t("Descargas"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
+                    Text(store.t("Descargas"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
                         modifier = Modifier.tgHeading().weight(1f))
                     TextButton({ scope.launch { store.downloads.refresh() } }) { Text(store.t("Actualizar"), color = theme.strong) }
                 }

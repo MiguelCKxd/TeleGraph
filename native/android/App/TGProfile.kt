@@ -467,7 +467,8 @@ internal fun tgCopy(store: TGStore, clipboard: ClipboardManager, text: String) {
 }
 
 /** A loaded profile wins, even when the owner has just removed the colour or the pattern. */
-internal data class TGProfileBand(val colors: List<Color>, val icon: String?, val ink: Color?)
+internal data class TGProfileBand(val colors: List<Color>, val icon: String?, val ink: Color?,
+                                  val gradient: androidx.compose.ui.graphics.Brush? = null)
 
 @Composable
 internal fun profileBand(profile: TGProfile?, chat: TGChat, palette: TGPeerPalette, dark: Boolean): TGProfileBand {
@@ -475,9 +476,15 @@ internal fun profileBand(profile: TGProfile?, chat: TGChat, palette: TGPeerPalet
     val style = theme.peer(palette.apply(profile?.peerStyle ?: chat.peerStyle))
     val legacy = if (theme.presentation.peerColors) profile?.banner.orEmpty().map(TGTheme::hex) else emptyList()
     fun custom(key: String) = profile?.card?.optString(key)?.takeIf { it.startsWith("#") }?.let(TGTheme::hex)
-    val colors = style.profileColors(dark, legacy).ifEmpty { listOfNotNull(custom("contact_background")) }
+    val official = style.profileColors(dark, legacy)
+    val gradient = remember(profile?.card, official, theme.gradientClock) {
+        if (official.isEmpty()) profile?.card?.contactBrush("contact_background", theme) else null
+    }
+    val colors = official.ifEmpty {
+        profile?.card?.contactColors("contact_background").orEmpty().map(TGTheme::hex)
+    }
     val ink = custom("contact_text") ?: colors.takeIf { it.isNotEmpty() }?.let { TGPeerStyle.ink(it) }
-    return TGProfileBand(if (colors.size == 1) colors + colors else colors, style.profileIcon ?: profile?.bannerPattern?.takeIf { theme.presentation.peerColors }, ink)
+    return TGProfileBand(if (colors.size == 1) colors + colors else colors, style.profileIcon ?: profile?.bannerPattern?.takeIf { theme.presentation.peerColors }, ink, gradient)
 }
 
 /** A square of the shared media grid (`.grid .cell`): the thumbnail filling it, a play mark on videos,

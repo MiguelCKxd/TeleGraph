@@ -135,7 +135,7 @@ function presentGallery({layer, title, items, selected, source, olderStep, hasMo
         if (!touch) return;
         const dx = event.changedTouches[0].clientX - touch.clientX, dy = event.changedTouches[0].clientY - touch.clientY;
         touch = null;
-        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) go(galleryStep(dx < 0));
+        if (Math.abs(dx) > swipeDistance(50) && Math.abs(dx) > Math.abs(dy) * 1.5) go(galleryStep(dx < 0));
       });
       media.addEventListener('error', failed);
       media.addEventListener('loadeddata', loaded);

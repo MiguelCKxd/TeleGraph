@@ -157,6 +157,12 @@ class TgAsciiMobile(toga.App):
         core = self.core
         visibility = WindowVisibility(core, self.resumed)
         self.chat_window_visibility = visibility.changed
+        if system in ('Android', 'iOS'):
+            try:
+                from .home_icons import HomeIcons
+                HomeIcons(self).install()
+            except Exception as exc:
+                print('home icons:', type(exc).__name__)
         self.adapt_chrome(system)
         self.main_window.on_hide = lambda widget, **kw: visibility.changed('main', False)
         self.main_window.on_show = lambda widget, **kw: visibility.changed('main', True)
@@ -165,6 +171,10 @@ class TgAsciiMobile(toga.App):
         mac = '&mac=1' if core.ios_on_mac else ''
         self._port, self._system = port, system
         self._page_query = f'?t={self.core.token}&platform={system}&top={top}&bottom={bottom}{mac}'
+        if system == 'iOS':
+            # The first scene can already be active by the time the local server is ready.
+            # Queue its visibility before SwiftUI can request chats or News.
+            self.install_ios_foreground_observer()
         # 4.0: «Diseños» (a native design: «Clásico» or «Moderno») shows the native interface instead of the page.
         core.native_interface_changed = lambda enabled: self.on_ui_thread(lambda: self.switch_interface(enabled))
         if not (core.native_interface_enabled() and self.attach_native_interface()):
@@ -173,8 +183,6 @@ class TgAsciiMobile(toga.App):
         self.core.loop.call_soon_threadsafe(self.core.loop.call_later, 5, self.on_ui_thread, show_page)
         if system == 'iOS' and not mac:
             self.install_safe_area_timer(system)
-        if system == 'iOS':
-            self.install_ios_foreground_observer()
 
     def native_root(self):
         """4.0: the host of the native interface: TGNativeRoot.swift (rubicon) on iOS, TGNativeRoot.kt
@@ -248,6 +256,11 @@ class TgAsciiMobile(toga.App):
         server needed another port, the page is reloaded at the new address."""
         import asyncio
         core = self.core
+        if self._system == 'iOS':
+            # on_show can precede activation. A slow server repair must never
+            # mark the app visible after a subsequent switch to the background.
+            self._ios_resume_pending = True
+            self.ios_became_active()
 
         def after(future):
             try:
@@ -265,7 +278,8 @@ class TgAsciiMobile(toga.App):
                         self.webview.url = url
                     self.refresh_chat_windows(port_changed=True)
                 self.on_ui_thread(reload_pages)
-            asyncio.run_coroutine_threadsafe(core.api_app_visible(), core.loop)
+            if self._system != 'iOS':
+                asyncio.run_coroutine_threadsafe(core.api_app_visible(), core.loop)
         asyncio.run_coroutine_threadsafe(core.resume(), core.loop).add_done_callback(after)
         pending_apk = getattr(self, 'continue_pending_apk', None)
         if pending_apk is not None:
@@ -278,16 +292,37 @@ class TgAsciiMobile(toga.App):
         else:
             self.loop.call_soon_threadsafe(work)
 
-    def install_ios_foreground_observer(self):
-        """iOS: also listen to the system's own 'will enter foreground' notice."""
-        from rubicon.objc import Block, ObjCClass, objc_id
-        app = self
+    def ios_became_active(self):
+        """Read UIKit on the main queue and reconcile visibility on the core's queue."""
+        import asyncio
+        from rubicon.objc import ObjCClass
+        if ObjCClass('UIApplication').sharedApplication.applicationState != 0:
+            return  # Inactive or launched in the background for a notification.
+        core = self.core
+        resumed = getattr(self, '_ios_resume_pending', False)
+        self._ios_resume_pending = False
 
-        def entered(notification):
-            app.resumed()
-        self._foreground_block = Block(entered, None, objc_id)
-        self._foreground_observer = ObjCClass('NSNotificationCenter').defaultCenter.addObserverForName_object_queue_usingBlock_(
-            'UIApplicationWillEnterForegroundNotification', None, ObjCClass('NSOperationQueue').mainQueue, self._foreground_block)
+        async def reconcile():
+            # Check here, after any queued background write from the push delegate.
+            # Control Center and permission prompts also cause activation events.
+            if (resumed or core.in_background) and getattr(core, 'host_windows_visible', None) is not False:
+                await core.api_app_visible()
+
+        asyncio.run_coroutine_threadsafe(reconcile(), core.loop)
+
+    def install_ios_foreground_observer(self):
+        """Cover both orders of scene activation and local server startup."""
+        from rubicon.objc import Block, ObjCClass, objc_id
+        if not hasattr(self, '_active_observer'):
+            center = ObjCClass('NSNotificationCenter').defaultCenter
+            queue = ObjCClass('NSOperationQueue').mainQueue
+            self._foreground_block = Block(lambda note: self.resumed(), None, objc_id)
+            self._active_block = Block(lambda note: self.ios_became_active(), None, objc_id)
+            self._foreground_observer = center.addObserverForName_object_queue_usingBlock_(
+                'UIApplicationWillEnterForegroundNotification', None, queue, self._foreground_block)
+            self._active_observer = center.addObserverForName_object_queue_usingBlock_(
+                'UIApplicationDidBecomeActiveNotification', None, queue, self._active_block)
+        self.ios_became_active()
 
     @staticmethod
     def on_mac(system):
@@ -1335,6 +1370,12 @@ class TgAsciiMobile(toga.App):
                                                            PackageManager.DONT_KILL_APP)
                     if app.core.prefs:
                         app.update_android_home(app.core.prefs.values.get('app_display_name') or 'TeleGraph')
+                    icons = getattr(app.core, 'home_icons', None)
+                    if icons:
+                        try:
+                            icons.host.rebind(activity)
+                        except Exception as exc:
+                            print('home icon alias:', type(exc).__name__)
                     done(True)
                 except Exception as exc:
                     print('icon:', exc)

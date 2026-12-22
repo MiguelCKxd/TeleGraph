@@ -70,7 +70,7 @@ private fun TGModernButtonFrame(onClick: () -> Unit, modifier: Modifier, enabled
             .scale(scale)
             .alpha(if (pressed) pressedAlpha else 1f)
             .clip(ButtonShape)
-            .then(if (primary && theme.accentPaint != null) Modifier.background(theme.accentPaint.brush, alpha = fill.alpha)
+            .then(if (primary && theme.accentPaint != null) Modifier.tgBrush(theme.accentPaint.brush, alpha = fill.alpha)
                 else Modifier.background(fill))
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button,
                 onClick = onClick)

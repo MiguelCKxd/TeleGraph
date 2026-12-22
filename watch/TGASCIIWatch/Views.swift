@@ -330,6 +330,70 @@ private struct WatchContactCard: View {
     }
 }
 
+/// Telegram takes one language code, not the locale variants used by the UI.
+/// Match the shared watch_language mapping and the mobile catalogue exclusion.
+enum WatchTranslationLanguage {
+    static let codes: Set<String> = {
+        var result: Set<String> = ["en", "es"]
+        for key in WatchStrings.table.keys {
+            let code = String(key.prefix { $0 != "-" })
+            if !["de", "oc", "an"].contains(code) { result.insert(code) }
+        }
+        return result
+    }()
+
+    static func target(_ look: Look) -> String? {
+        guard look.translation_mode == "auto" || look.translation_mode == "fixed",
+              let code = look.translation_language, codes.contains(code) else { return nil }
+        return code
+    }
+
+    static func options(_ locale: Locale) -> [(code: String, title: String)] {
+        codes.map { (code: $0, title: locale.localizedString(forLanguageCode: $0) ?? $0) }
+            .sorted { $0.title.compare($1.title, options: [.caseInsensitive], locale: locale) == .orderedAscending }
+    }
+}
+
+private extension MessageItem {
+    var canTranslate: Bool {
+        id > 0 && protected != true && expires_at == nil && (translatable ?? !text.isEmpty)
+    }
+}
+
+private struct TranslationScope: Equatable {
+    let owner: String?
+    let peer: Int64
+    let topic: Int64?
+    let own: Bool
+    let accountChanges: Int
+}
+
+private struct TranslationPlan: Identifiable {
+    let id = UUID()
+    let scope: TranslationScope
+    let source: [MessageItem]
+    let chatMode: Bool
+    var language: String?
+
+    func matches(_ item: MessageItem, in current: [Int64: MessageItem]) -> Bool {
+        guard let row = current[item.id] else { return false }
+        return row.canTranslate && row.text == item.text && row.edited_at == item.edited_at
+    }
+}
+
+private struct TranslationPicker: View {
+    @Environment(\.locale) private var locale
+    let select: (String) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List(WatchTranslationLanguage.options(locale), id: \.code) { option in
+                Button(option.title) { select(option.code) }
+            }.navigationTitle(L("Idioma de traducción", "Translation language"))
+        }
+    }
+}
+
 struct ChatView: View {
     @Environment(\.locale) private var locale
     @EnvironmentObject var phone: Phone
@@ -354,7 +418,13 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var problem: String?
     @State private var translations: [String: String] = [:]
-    @State private var translating = false
+    @State private var translationPrompt: TranslationPlan?
+    @State private var translationJob: TranslationPlan?
+    private var translating: Bool { translationJob != nil }
+    private var translationScope: TranslationScope {
+        TranslationScope(owner: chat.account, peer: chat.id, topic: topic?.id,
+                         own: engine.own, accountChanges: engine.accountChanges)
+    }
     @State private var secretInfo: SecretInfoItem?
     @State private var showingSecret = false
     @State private var loaded = false
@@ -475,14 +545,14 @@ struct ChatView: View {
                             Text(clock + (message.out ? (message.read == true ? "  ✓✓" : "  ✓") : ""))
                                 .font(Theme.mono(9)).foregroundStyle(paint?.foreground ?? Theme.muted)
                         }
-                        if !isSecret {
+                        if !isSecret, chat.account != nil {
                             if translations[String(message.id)] != nil {
                                 Button(L("Mostrar original", "Show original")) {
                                     translations.removeValue(forKey: String(message.id))
                                 }
-                                .font(Theme.mono(10)).foregroundStyle(paint?.foreground ?? Theme.text).buttonStyle(.plain)
-                            } else if message.translatable ?? !message.text.isEmpty {
-                                Button(L("Traducir", "Translate")) { Task { await translate([message.id]) } }
+                                .font(Theme.mono(10)).foregroundStyle(paint?.foreground ?? Theme.text).buttonStyle(.plain).disabled(translating)
+                            } else if message.canTranslate {
+                                Button(L("Traducir", "Translate")) { requestTranslation([message]) }
                                     .font(Theme.mono(10)).foregroundStyle(paint?.foreground ?? Theme.text).buttonStyle(.plain).disabled(translating)
                             }
                         }
@@ -506,13 +576,13 @@ struct ChatView: View {
                     Text(problem).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                     Button(L("Reintentar", "Retry")) { Task { await load() } }.font(Theme.mono(11))
                 }
-                if !messages.isEmpty && !isSecret {
+                if !isSecret, chat.account != nil, messages.contains(where: \.canTranslate) {
                     Button(L("Traducir mensajes", "Translate messages")) {
-                        Task { await translate(messages.filter { $0.translatable ?? !$0.text.isEmpty }.map(\.id), chatMode: true) }
+                        requestTranslation(messages, chatMode: true)
                     }.font(Theme.mono(11)).disabled(translating)
                     if !translations.isEmpty {
                         Button(L("Mostrar originales", "Show originals")) { translations.removeAll() }
-                            .font(Theme.mono(11))
+                            .font(Theme.mono(11)).disabled(translating)
                     }
                 }
                 if !isSecret {
@@ -538,6 +608,23 @@ struct ChatView: View {
                 } else { Text(L("Este tema es de solo lectura.", "This topic is read-only.")) }
             }
             .navigationTitle(topic?.title ?? chat.name)
+            .sheet(item: $translationPrompt) { plan in
+                TranslationPicker { language in
+                    guard translationPrompt?.id == plan.id, plan.scope == translationScope else { return }
+                    translationPrompt = nil
+                    var job = plan
+                    job.language = language
+                    translationJob = job
+                }
+            }
+            .task(id: translationJob?.id) {
+                if let job = translationJob { await translate(job) }
+            }
+            .onChange(of: translationScope) { _, _ in
+                translationPrompt = nil
+                translationJob = nil
+                translations.removeAll()
+            }
             .sheet(isPresented: $recordingVoice) { WatchVoiceView(chat: chat, topic: topic) }
             .sheet(item: $selectedMessage) { message in
                 NavigationStack {
@@ -689,6 +776,14 @@ struct ChatView: View {
             problem = nil
             // 5.1: an unchanged page is neither drawn nor written again (every 15 s while the chat is open).
             if merged != messages {
+                if !translations.isEmpty {
+                    let before = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+                    var kept: [String: String] = [:]
+                    for item in merged where item.canTranslate && before[item.id]?.text == item.text && before[item.id]?.edited_at == item.edited_at {
+                        kept[String(item.id)] = translations[String(item.id)]
+                    }
+                    translations = kept
+                }
                 messages = merged
                 WatchCache.save(messages: merged, of: chat, topic: topic, own: own)
             }
@@ -716,19 +811,49 @@ struct ChatView: View {
         }
     }
 
-    func translate(_ ids: [Int64], chatMode: Bool = false) async {
-        guard !translating, !ids.isEmpty else { return }
-        translating = true
-        defer { translating = false }
+    private func requestTranslation(_ items: [MessageItem], chatMode: Bool = false) {
+        guard !isSecret, chat.account != nil, !translating, translationPrompt == nil else { return }
+        let source = items.filter(\.canTranslate)
+        guard !source.isEmpty else { return }
+        let plan = TranslationPlan(scope: translationScope, source: source, chatMode: chatMode,
+                                   language: WatchTranslationLanguage.target(appearance.look))
+        if plan.language == nil { translationPrompt = plan }
+        else { translationJob = plan }
+    }
+
+    private func translate(_ job: TranslationPlan) async {
+        defer { if translationJob?.id == job.id { translationJob = nil } }
+        guard let language = job.language else { return }
+        func current() -> Bool {
+            !Task.isCancelled && translationJob?.id == job.id && job.scope == translationScope
+        }
+        func rows() -> [Int64: MessageItem] {
+            Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        }
+        var result: [String: String] = [:]
         do {
-            let language = locale.identifier
-            let result = try await engine.request(chat.request("translate", parameters: [
-                "ids": ids, "language": language, "chat": chatMode
-            ]), as: [String: String].self)
+            // Both the linked and standalone bridges accept at most 25 IDs.
+            for start in stride(from: 0, to: job.source.count, by: 25) {
+                guard current() else { return }
+                let page = job.source[start...].prefix(25)
+                let existing = rows()
+                let ids = page.filter { job.matches($0, in: existing) }.map(\.id)
+                if ids.isEmpty { continue }
+                let translated = try await engine.request(chat.request("translate", topic: topic, parameters: [
+                    "ids": ids, "language": language, "chat": job.chatMode
+                ]), as: [String: String].self)
+                guard current() else { return }
+                for id in ids {
+                    if let text = translated[String(id)], !text.isEmpty { result[String(id)] = text }
+                }
+            }
+            guard current() else { return }
+            let existing = rows()
+            for item in job.source where !job.matches(item, in: existing) { result[String(item.id)] = nil }
             translations.merge(result) { _, new in new }
             problem = result.isEmpty ? L("No hay traducción disponible.", "No translation available.") : nil
         } catch {
-            problem = error.localizedDescription
+            if current() && !PhoneError.isCancellation(error) { problem = error.localizedDescription }
         }
     }
 

@@ -39,8 +39,21 @@ public struct TGMessage: Hashable, Sendable {
     var date: Double?
     var out = false
     var service = false
+    var sender = ""
+    var postAuthor: String?
+    var forwardFrom: String?
+    var forwarded: String?
+    var round = false
+    var keyboard: [[String]] = []
+    var kind: String?
 }
-public struct TGPending: Hashable, Sendable { let key: String; var created: Double? }
+public struct TGPendingMedia: Hashable, Sendable { let kind: String }
+public struct TGPending: Hashable, Sendable {
+    let key: String
+    var created: Double?
+    var media: [TGPendingMedia] = []
+    var senderID: Int64?
+}
 ''' + section(source, 'public enum TGChatLine', 'extension TGChat {') + '''
 // 5.1: a row's id is a TGChatRows.Key, no longer the line's «m4»/«p5» string; it must still name the same line.
 extension TGChatRows.Key {
@@ -70,6 +83,50 @@ let b = [TGMessage(id: 4), TGMessage(id: 8, text: "edited")]
 var chat = Conversation(messages: Conversation.merge(a, b), pending: [TGPending(key: "5"), TGPending(key: "6")])
 let albumChat = Conversation(messages: [TGMessage(id: 1, album: "a"), TGMessage(id: 2, album: "a")], pending: [])
 precondition(albumChat.rows.map { $0.id } == [.message(1)])
+// Bubble tails opt in to Telegram's ten-minute window. Inline keyboards,
+// round video and service rows interrupt it. Stickers stay in their author's run.
+let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!.timeIntervalSince1970
+let late = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+let first = TGMessage(id: 1, senderID: 7, date: noon)
+let next = TGMessage(id: 2, senderID: 7, date: noon + 599)
+precondition(!TGChatRows.joined(first, next))
+precondition(TGChatRows.joined(first, next, tails: true))
+var different = next
+different.date = noon + 600
+precondition(!TGChatRows.joined(first, different, tails: true))
+different = next; different.senderID = 8
+precondition(!TGChatRows.joined(first, different, tails: true))
+different = next; different.out = true
+precondition(!TGChatRows.joined(first, different, tails: true))
+different = next; different.round = true
+precondition(!TGChatRows.joined(first, different, tails: true))
+different = next; different.service = true
+precondition(!TGChatRows.joined(first, different, tails: true))
+different = next; different.postAuthor = "Admin"
+precondition(!TGChatRows.joined(first, different, tails: true))
+different = next; different.forwardFrom = "peer"
+precondition(TGChatRows.joined(first, different, tails: true))
+precondition(!TGChatRows.joined(first, different, tails: true, saved: true))
+different = next; different.kind = "expired"
+precondition(!TGChatRows.joined(first, different, tails: true))
+different = next; different.kind = "sticker"
+precondition(TGChatRows.joined(first, different, tails: true))
+different = first; different.keyboard = [["OK"]]
+precondition(!TGChatRows.joined(different, next, tails: true))
+precondition(!TGChatRows.joined(TGMessage(id: 1, date: late-1), TGMessage(id: 2, date: late), tails: true))
+let run = TGChatRows(messages: [first, next], pending: [])
+precondition(run.run(1, tails: true) == (true, false) && run.run(2, tails: true) == (false, true))
+let together = TGChatRows(messages: [first, TGMessage(id: 2, album: "A", senderID: 7, date: noon+1),
+                                    TGMessage(id: 3, album: "A", senderID: 7, date: noon+2)], pending: [])
+precondition(together.run(1, tails: true) == (true, false))
+precondition(together.run(1, tails: true, unread: 3).bottom && together.run(2, tails: true, unread: 3).top)
+precondition(together.run(2, tails: true) == (false, true) && together.run(3, tails: true) == (false, true))
+let staged = [TGPending(key: "p", created: noon+15), TGPending(key: "q", created: noon+16)]
+let outbox = TGChatRows(messages: [TGMessage(id: 8, date: noon, out: true)], pending: staged)
+precondition(!outbox.run(8, tails: true).bottom && outbox.pendingRun(staged[0]) == (false, false))
+precondition(outbox.pendingRun(staged[1]) == (false, true))
+let sent = TGChatRows(messages: [TGMessage(id: 8, date: noon-3600, out: true)], pending: staged)
+precondition(sent.run(8, tails: true).bottom && sent.pendingRun(staged[0]).top)
 let old = chat.rows
 precondition(old.map { old.line($0).id } == ["m4", "m5", "m8", "p5", "p6"])
 precondition(old.map { $0.id.text } == old.map { old.line($0).id })

@@ -32,13 +32,15 @@ private val statusStyleRequests = kotlinx.coroutines.sync.Semaphore(3)
 private val statusStyleLocks = mutableMapOf<Pair<String, String>, kotlinx.coroutines.sync.Mutex>()
 
 @Composable
-internal fun tgStatusColor(store: TGStore, client: TGClient, id: String): androidx.compose.ui.graphics.Color? {
+internal fun tgStatusColor(store: TGStore, client: TGClient, id: String, header: Boolean = false): androidx.compose.ui.graphics.Color? {
     val owner = client.windowAccount ?: store.state.value.account ?: return null
     val token = owner to id
     val adaptive by key(token) {
         produceState(statusStyleCache.get(token) == true, token) {
             if (statusStyleCache.get(token) != null) return@produceState
-            kotlinx.coroutines.delay(240)
+            // The account badge is stationary. Fetch its style in parallel with its first frame,
+            // keeping the scrolling delay for transient statuses in a long list.
+            if (!header) kotlinx.coroutines.delay(240)
             val gate = statusStyleLocks.getOrPut(token) { kotlinx.coroutines.sync.Mutex() }
             gate.withLock {
                 try {
@@ -101,7 +103,7 @@ internal fun TGListHeadingLabel(
             val client = remember(store.client, account) { account?.let { store.client.forAccount(it) } ?: store.client }
             val side = if (style.fontSize.isSp) with(density) { style.fontSize.toDp().coerceIn(12.dp, 40.dp) } else 20.dp
             TGStickerImage(store, active.id, "★", side, Modifier.padding(start = 4.dp), client = client,
-                tint = tgStatusColor(store, client, active.id))
+                tint = tgStatusColor(store, client, active.id, header = true))
         }
     }
 }
@@ -162,7 +164,7 @@ internal fun tgHeaderControls(
     return TGHeaderControls(left, right) { item ->
         when (item) {
             TGHeaderAction.Edit -> { selection.ids = emptySet(); selection.editing = !selection.editing }
-            TGHeaderAction.Camera -> store.launch { stories?.pick(camera = true) }
+            TGHeaderAction.Camera -> stories?.create()
             TGHeaderAction.Compose -> compose()
             TGHeaderAction.Search -> search()
             TGHeaderAction.Downloads -> store.downloads.show()

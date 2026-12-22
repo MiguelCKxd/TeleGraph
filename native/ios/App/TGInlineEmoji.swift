@@ -298,6 +298,7 @@ struct TGEmojiField: UIViewRepresentable {
         var decoratedEmoji: [TGDraftEmoji] = []
         var decoratedIDs: Set<String> = []
         var decoratedFont: UIFont?
+        var decoratedAlignment = NSTextAlignment.natural
         var ink: UIColor?
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -465,18 +466,22 @@ struct TGEmojiField: UIViewRepresentable {
                 coordinator.textViewDidChangeSelection(view)
             }
         }
+        let alignment = formatting != nil ? theme.presentation.placement(.composer).paragraph : .natural
         if emoji.isEmpty && view.decoratedEmoji.isEmpty {
             // TextKit already applies typing attributes. Rewriting the entire
             // storage for each keystroke also resets the IME's typing context.
             if view.font != font { view.font = font }
             if view.textColor != color { view.textColor = color }
+            if view.textAlignment != alignment { view.textAlignment = alignment }
+            view.decoratedAlignment = alignment
         } else if replacing || view.decoratedText != text || view.decoratedEmoji != emoji
-            || view.decoratedIDs != Set(pictures.keys) || view.ink != color || view.decoratedFont != font {
+            || view.decoratedIDs != Set(pictures.keys) || view.ink != color || view.decoratedFont != font || view.decoratedAlignment != alignment {
             view.decoratedText = text
             view.decoratedEmoji = emoji
             view.decoratedIDs = Set(pictures.keys)
             view.decoratedFont = font
             view.ink = color
+            view.decoratedAlignment = alignment
             decorate(view, font: font, color: color)
         } else {
             // A new frame changes only the overlaid pixels. Rewriting the
@@ -492,7 +497,12 @@ struct TGEmojiField: UIViewRepresentable {
 
     private func decorate(_ view: Editor, font: UIFont, color: UIColor) {
         var used = 0
-        let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: font]
+        var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: font]
+        if view.decoratedAlignment != .natural {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = view.decoratedAlignment
+            attributes[.paragraphStyle] = paragraph
+        }
         view.textStorage.beginEditing()
         view.textStorage.setAttributes(attributes, range: NSRange(location: 0, length: view.textStorage.length))
         for item in emoji {
@@ -634,9 +644,13 @@ struct TGInlineLabel: View {
     }()
     static var requests: [String: Task<Bool?, Never>] = [:]
 
+    static func cached(owner: String, id: String) -> Bool? {
+        cache.object(forKey: (owner + "|" + id) as NSString)?.boolValue
+    }
+
     static func usesAccent(_ client: TGClient, owner: String, id: String) async -> Bool {
         let key = owner + "|" + id
-        if let value = cache.object(forKey: key as NSString) { return value.boolValue }
+        if let value = cached(owner: owner, id: id) { return value }
         if let existing = requests[key] { return await existing.value ?? false }
         let task = Task<Bool?, Never> {
             let item = try? await client.telegramPanel(account: .string(owner), page: "status_style", peer: 0,
@@ -658,18 +672,31 @@ private struct TGStatusBadge: View {
     let id: String
     var account: String?
     var status = false
-    @State private var tint = false
+    @State private var resolved: (key: String, accent: Bool)?
     @Environment(\.tgTheme) private var theme
-    @State private var still: UIImage?
+    @State private var still: (key: String, image: UIImage)?
 
     var body: some View {
         let side = theme.em * 1.12
-        let client = (account ?? store.account).map { store.client.bound(to: $0) } ?? store.client
-        TGStickerFrames(url: store.animationURL(id: id, client: client), size: 64) { frame in
-            if let image = frame ?? still {
-                Image(uiImage: image).renderingMode(tint ? .template : .original)
+        let owner = store.locked ? nil : account ?? store.account
+        let key = (owner ?? "") + "|" + id
+        let client = owner.map { store.client.bound(to: $0) } ?? store.client
+        // Never paint a template in its source colour while waiting for the
+        // document flag. The cached flag is available on the very first frame.
+        let tint = status ? (resolved?.key == key ? resolved?.accent
+            : owner.flatMap { TGStatusTint.cached(owner: $0, id: id) }) : false
+        let fallback = still?.key == key ? still?.image : nil
+        TGStickerFrames(url: owner == nil ? nil : store.animationURL(id: id, client: client), size: 64) { frame in
+            if let tint, let image = frame ?? fallback {
+                let artwork = Image(uiImage: image).renderingMode(.original)
                     .resizable().interpolation(.high).scaledToFit()
-                    .foregroundStyle(theme.accentFill(theme.strong))
+                if tint {
+                    // Mask the current accent, including gradients. A parent
+                    // toolbar's foreground style must not recolour this image.
+                    Rectangle().fill(theme.accentFill(theme.strong)).mask(artwork)
+                } else {
+                    artwork
+                }
             } else {
                 Color.clear
             }
@@ -677,13 +704,16 @@ private struct TGStatusBadge: View {
         .frame(width: side, height: side)
         .alignmentGuide(.firstTextBaseline) { [em = theme.em] in $0[.bottom] - em * 0.18 }
         .accessibilityHidden(true)
-        .task(id: "\(id)|\(account ?? store.account ?? "")") {
-            guard status, let owner = account ?? store.account, !store.locked else { return }
+        .task(id: key) {
+            guard status, let owner else { return }
             let flag = await TGStatusTint.usesAccent(client, owner: owner, id: id)
-            if !Task.isCancelled, !store.locked { tint = flag }
+            guard !Task.isCancelled, !store.locked else { return }
+            resolved = (key, flag)
         }
-        .task(id: "\(id)|\(account ?? store.account ?? "")") {
-            still = await TGEmojiArt.image(client.resource("/sticker", ["id": id]), side: side)
+        .task(id: key) {
+            guard owner != nil, let image = await TGEmojiArt.image(client.resource("/sticker", ["id": id]), side: side),
+                  !Task.isCancelled, !store.locked else { return }
+            still = (key, image)
         }
     }
 }

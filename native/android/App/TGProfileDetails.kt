@@ -484,12 +484,17 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
     val scope = rememberCoroutineScope()
     val padding = when (card.optString("contact_density")) { "compact" -> 8; "spacious" -> 24; else -> 16 }.dp
     val ink = band.ink ?: theme.strong
+    val nameBrush = remember(card, theme.gradientClock) { card.contactBrush("contact_text", theme) }
     val centered = card.optString("contact_alignment", if (modern) "center" else "left") == "center"
     val border = card.optInt("contact_border_width")
     var header = Modifier.fillMaxWidth()
     if (!modern) header = header.clipToBounds()
-    if (!modern && band.colors.isNotEmpty()) header = header.background(Brush.linearGradient(band.colors))
-    if (border > 0) header = header.border(border.dp, card.optString("contact_border_color").takeIf { it.startsWith("#") }?.let(TGTheme::hex) ?: theme.line)
+    if (!modern && band.colors.isNotEmpty()) header = header.tgBrush(band.gradient ?: Brush.linearGradient(band.colors))
+    if (border > 0) {
+        val brush = card.contactBrush("contact_border_color", theme)
+        header = if (brush != null) header.tgBorder(border.dp, brush, RectangleShape)
+            else header.border(border.dp, card.optString("contact_border_color").takeIf(TG_COLOR::matches)?.let(TGTheme::hex) ?: theme.line)
+    }
     val size = card.optInt("contact_avatar_size", if (modern) 96 else 60).coerceIn(48, 192).dp
     val face: @Composable () -> Unit = {
         val shape = if (card.optBoolean("contact_round_avatar", true)) CircleShape else RectangleShape
@@ -509,7 +514,8 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
                 TGPeerPattern(store, band.icon, ink, Modifier.matchParentSize()
                     .wrapContentSize(Alignment.Center, unbounded = true).size(size * 4f, size * 2.4f), profile = true)
             }
-            Box(Modifier.matchParentSize().clip(shape).background(accent ?: TGTheme.hex(TGChat.PALETTE[chat.palette(theme.presentation.peerColors)].first))
+            Box(Modifier.matchParentSize().clip(shape).tgFill(accent ?: TGTheme.hex(TGChat.PALETTE[chat.palette(theme.presentation.peerColors)].first),
+                card.contactBrush("contact_accent", theme))
                 .clickable(enabled = profile != null && !tools.busy, role = Role.Button, onClickLabel = store.t("Profile photo")) {
                     if (profile != null) scope.launch { tools.photos(profile) }
                 }, contentAlignment = Alignment.Center) {
@@ -525,7 +531,8 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
             val badge = profile?.emojiStatus ?: chat.emojiStatus
             val live = badge?.active()?.takeIf { !store.state.value.asciiText }
             var pack by remember { mutableStateOf<String?>(null) }
-            val nameStyle = theme.style(if (modern) TGTextStyle.TITLE2 else TGTextStyle.HEADLINE, bold = true, color = ink)
+            val nameStyle = theme.style(if (modern) TGTextStyle.TITLE2 else TGTextStyle.HEADLINE, bold = true, color = band.ink ?: theme.title,
+                brush = if (band.ink == null) theme.titleBrush else nameBrush)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TGVerificationIcon(store, profile?.verificationIcon ?: chat.verificationIcon)
                 TGInlineLabel(store, name, profile?.nameEmoji ?: chat.nameEmoji, if (live == null) badge else null, style = nameStyle,
@@ -545,11 +552,11 @@ internal fun TGCardHead(store: TGStore, chat: TGChat, profile: TGProfile?, name:
                 profile == null -> store.t("Cargando...")
                 else -> profile.status
             }
-            if (status.isNotBlank()) Text(status, style = theme.small(0.9f, ink.copy(alpha = 0.8f)))
+            if (status.isNotBlank()) Text(status, style = theme.small(0.9f, ink.copy(alpha = 0.8f), brush = nameBrush))
             profile?.savedMusic?.let { song -> TGTrackRow(store, song, color = ink) { tools.model.playingMusic = song } }
             if (profile?.isSelf == true) TGAddProfileMusic(tools.model, modern)
             if (profile?.mainApp == true || chat.mainApp) TGMainAppShortcut(store, chat, modern)
-            if (modern && !profile?.badges.isNullOrEmpty()) Text(profile!!.badges.joinToString(" · ") { store.t(it) }, style = theme.small(0.85f, ink))
+            if (modern && !profile?.badges.isNullOrEmpty()) Text(profile!!.badges.joinToString(" · ") { store.t(it) }, style = theme.small(0.85f, ink, brush = nameBrush))
         }
     }
     if (centered) Column(header.padding(padding), horizontalAlignment = Alignment.CenterHorizontally,

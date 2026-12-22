@@ -40,10 +40,11 @@ internal fun tgPhotoGeometry(store: TGStore, message: TGMessage): TGPhotoGeometr
 @Composable
 internal fun BoxScope.TGPhotoClock(store: TGStore, message: TGMessage) {
     val theme = LocalTGTheme.current
+    val ink = theme.metadataInk(message.out) ?: Color.White
     val time = message.displayTime()
     val words = listOfNotNull(store.t("editado").takeIf { message.edited }, time).joinToString(" ")
-    Text(words + if (!message.out) "" else if (message.read) "  ✓✓" else "  ✓", color = Color.White,
-        style = theme.style(TGTextStyle.CAPTION2, color = Color.White),
+    Text(words + if (!message.out) "" else if (message.read) "  ✓✓" else "  ✓",
+        style = theme.style(TGTextStyle.CAPTION2, color = ink, brush = theme.metadataBrush(message.out)),
         modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
             .background(Color.Black.copy(alpha = .56f), RoundedCornerShape(12.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp).clearAndSetSemantics { contentDescription = words })
@@ -97,12 +98,12 @@ internal fun TGLargeEmoji(store: TGStore, display: TGEmojiDisplay, message: TGMe
         // Long emoji-only posts use the normal text renderer so their lines can wrap.
         if (display.size.dp * max > maxWidth || display.rows.size > 10) {
             val font = with(density) { display.size.dp.toSp() }
-            TGInlineLabel(store, message.body, message.emoji, style = theme.messageBody(theme.text)
+            TGInlineLabel(store, message.body, message.emoji, style = theme.messageBody(theme.messageInk(message.out) ?: theme.text, message.out)
                 .copy(fontSize = font, lineHeight = font * 1.18f))
         } else {
             val side = display.size.dp
             val font = with(density) { (side * .89f).toSp() }
-            val style = theme.messageBody(theme.text).copy(fontSize = font, lineHeight = font)
+            val style = theme.messageBody(theme.messageInk(message.out) ?: theme.text, message.out).copy(fontSize = font, lineHeight = font)
             Column(horizontalAlignment = if (message.out) Alignment.End else Alignment.Start) {
                 for (line in display.rows) Row(Modifier.height(side)) {
                     for (glyph in line) Box(Modifier.size(side), contentAlignment = Alignment.Center) {

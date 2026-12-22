@@ -357,7 +357,7 @@ struct TGAccountEditScreen: View {
                 Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                     .frame(width: 29, height: 29).background(tint.gradient, in: RoundedRectangle(cornerRadius: 7))
             }
-            Text(title).foregroundStyle(theme.text).lineLimit(1).layoutPriority(1)
+            Text(title).foregroundStyle(theme.textStyle).lineLimit(1).layoutPriority(1)
             Spacer(minLength: 8)
             if !value.isEmpty {
                 Text(value).foregroundStyle(modern ? theme.secondary : theme.muted).lineLimit(1)
@@ -482,10 +482,10 @@ extension View {
     @ViewBuilder func tgAccountFormLook(modern: Bool, theme: TGTheme) -> some View {
         if modern {
             // 5.1: the form was left as the system draws it, ignoring the colours chosen for «Moderno».
-            self.scrollContentBackground(.hidden).background(theme.background.ignoresSafeArea())
-                .foregroundStyle(theme.text).tint(theme.controlStrong)
+            self.scrollContentBackground(.hidden).background(theme.backdrop.ignoresSafeArea())
+                .foregroundStyle(theme.textStyle).tint(theme.controlStrong)
         } else {
-            self.scrollContentBackground(.hidden).background(theme.background).font(theme.ems(1)).tint(theme.strong)
+            self.scrollContentBackground(.hidden).background(theme.backgroundStyle).font(theme.ems(1)).tint(theme.strong)
         }
     }
 }

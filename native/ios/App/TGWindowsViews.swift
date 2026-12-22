@@ -13,6 +13,7 @@ struct TGWindowWorkspace: ViewModifier {
     @ObservedObject var store: TGStore
     @ObservedObject var windows: TGWindows
     let openChat: (TGChat) -> Void
+    @State private var controlInset: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.layoutDirection) private var direction
 
@@ -65,6 +66,13 @@ struct TGWindowWorkspace: ViewModifier {
             .environment(\.tgWindowWide, windows.wide)
             .onChange(of: geo.size, initial: true) { _, size in windows.measure(size) }
             .onChange(of: typeSize, initial: true) { _, size in windows.measure(text: size) }
+        }
+        .padding(.top, controlInset)
+        .background {
+            if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad, !TGMac.running {
+                TGWindowControlProbe(top: $controlInset).allowsHitTesting(false)
+                if controlInset > 0 { store.theme.backdrop.ignoresSafeArea() }
+            }
         }
         // 5.1.1: watched apart, so a Mac window's focus does not lay the home out again.
         .tgOnScenePhase { next in if next != .active { Task { await windows.flushDrafts() } } }
@@ -165,7 +173,7 @@ private struct TGWindowPanel: View {
         .background(theme.background, in: RoundedRectangle(cornerRadius: docked ? 0 : theme.modern ? 12 : 1))
         .overlay { RoundedRectangle(cornerRadius: docked ? 0 : theme.modern ? 12 : 1).strokeBorder(theme.line).allowsHitTesting(false) }
         .shadow(color: .black.opacity(docked ? 0 : 0.22), radius: 5)
-        .foregroundStyle(theme.text)
+        .foregroundStyle(theme.textStyle)
         .font(theme.modern ? theme.font(.subheadline) : theme.ems(0.9))
         .environment(\.layoutDirection, direction)
         .offset(x: docked ? 0 : f.x, y: docked ? 0 : f.y)
@@ -369,7 +377,7 @@ private struct TGWindowConversation: View {
     private func message(_ msg: TGMessage) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             if !msg.service {
-                HStack { Text(msg.sender).bold(); Spacer(minLength: 2); Text(msg.time) }.font(.caption)
+                HStack { Text(msg.sender).bold(); Spacer(minLength: 2); Text(msg.time).foregroundColor(theme.messageMetadata(out: msg.out)) }.font(.caption)
             }
             if msg.kind == "sticker", let id = msg.stickerID, store.inlineMedia {
                 TGStickerImage(store: store, id: id, emoji: store.t("Stickers"), side: 120, api: model.api)
@@ -413,7 +421,7 @@ private struct TGWindowConversation: View {
             }
         }
         .padding(5)
-        .foregroundStyle(theme.bubbles ? theme.bubbleInk(out: msg.out) ?? theme.text : theme.text)
+        .foregroundStyle(theme.bubbleInk(out: msg.out, boxed: theme.bubbles) ?? theme.text)
         .tgChatBubble(theme, out: msg.out, fill: theme.bubbles
                       ? (msg.out ? theme.bubbleOut ?? theme.selected : theme.bubbleIn ?? theme.panel)
                       : (msg.out ? theme.selected : theme.panel),
@@ -494,10 +502,11 @@ struct TGSystemChatScene: View {
             } else { Text(store.t("The active account changed.")) }
         }
         .environment(\.tgTheme, store.theme)
+        .modifier(TGColorStopClock(enabled: store.theme.animateColorStops && !store.locked && store.stage == .ready))
         .environment(\.layoutDirection, store.rtl ? .rightToLeft : .leftToRight)
         .preferredColorScheme(store.theme.dark ? .dark : .light)
         .tint(store.theme.controlStrong)
-        .background(store.theme.background)
+        .background(store.theme.backgroundStyle)
         .modifier(TGMiniAppPresenter(store: store))
         // 5.1: this window's notices (a send that failed…) show here too; they had nowhere to appear.
         .background { TGToastHost(store: store).frame(width: 0, height: 0).accessibilityHidden(true) }
@@ -507,4 +516,51 @@ struct TGSystemChatScene: View {
         // 5.1.1: watched apart, so a Mac window's focus does not lay the home out again.
         .tgOnScenePhase { next in if next != .active { Task { await windows.flushDrafts() } } }
     }
+}
+
+/// Both the custom top bars and the compact navigation bar in the window
+/// workspace may extend underneath iPad's traffic lights. Ask this scene for
+/// their actual reserved height, including when a Slide Over window resizes.
+@available(iOS 26.0, *)
+private struct TGWindowControlProbe: UIViewRepresentable {
+    @Binding var top: CGFloat
+
+    final class Probe: UIView {
+        var changed: ((CGFloat) -> Void)?
+        private var last: CGFloat?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            measure()
+        }
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            measure()
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            measure()
+        }
+
+        private func measure() {
+            guard let window else { return }
+            let required = window.edgeInsets(for: .safeArea(cornerAdaptation: .vertical)).top
+            let extra = max(0, required - max(window.safeAreaInsets.top, convert(bounds, to: window).minY))
+            guard extra != last else { return }
+            last = extra
+            Task { @MainActor [weak self] in
+                guard let self, self.window != nil, last == extra else { return }
+                changed?(extra)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.changed = { top = $0 }
+        return view
+    }
+
+    func updateUIView(_ uiView: Probe, context: Context) {}
 }

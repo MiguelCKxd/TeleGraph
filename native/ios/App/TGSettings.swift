@@ -8,7 +8,7 @@ import Foundation
 
 /// The sections of Settings (app.js SETTINGS_SECTIONS), in its order.
 public enum TGSettingsTab: String, CaseIterable, Identifiable, Sendable {
-    case appearance, customization, chats, notifications, account, premium, logos, advanced, data
+    case appearance, customization, chats, notifications, account, premium, logos, accessibility, advanced, data
 
     public var id: String { rawValue }
 
@@ -16,6 +16,7 @@ public enum TGSettingsTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .appearance: "Apariencia"
         case .customization: "Customization"
+        case .accessibility: "Accessibility"
         case .chats: "Chats"
         case .notifications: "Notifications"
         case .account: "Cuenta"
@@ -55,6 +56,105 @@ enum TGChatListMenuStyle: String {
     func save(in defaults: UserDefaults = .standard) {
         defaults.set(rawValue, forKey: Self.preference)
     }
+}
+
+/// iOS only. The system's context menu supplies its own feedback; the optional
+/// gesture belongs to the TeleGraph preview in the modern chat list.
+enum TGPeekFeedback {
+    static let preference = "tg.native.chat-list-press-feedback"
+
+    static func enabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: preference)
+    }
+
+    static func save(_ value: Bool, in defaults: UserDefaults = .standard) {
+        if value { defaults.set(true, forKey: preference) }
+        else { defaults.removeObject(forKey: preference) }
+    }
+
+    static func title(_ language: String) -> String {
+        let locale = language.replacingOccurrences(of: "_", with: "-")
+        let base = String(locale.prefix { $0 != "-" })
+        return titles[locale] ?? titles[base] ?? "Visual feedback on long press (beta)"
+    }
+
+    // Local to the Apple interface, as the option does not exist on other devices.
+    private static let titles = [
+        "af": "Visuele terugvoer wanneer jy lank druk (beta)",
+        "an": "Respuesta visual en mantener pretau (beta)",
+        "ar": "استجابة مرئية عند الضغط المطوّل (تجريبي)",
+        "az": "Uzun basdıqda vizual reaksiya (beta)",
+        "be": "Візуальны водгук пры доўгім націсканні (бэта)",
+        "bg": "Визуална обратна връзка при задържане (бета)",
+        "bn": "চেপে ধরে রাখলে দৃশ্যমান প্রতিক্রিয়া (বিটা)",
+        "bs": "Vizuelna povratna informacija pri dugom pritisku (beta)",
+        "ca": "Resposta visual en mantenir premut (beta)",
+        "cbk": "Respuesta visual al tiene presionao (beta)",
+        "cs": "Vizuální odezva při dlouhém stisknutí (beta)",
+        "cy": "Ymateb gweledol wrth bwyso a dal (beta)",
+        "da": "Visuel feedback ved langt tryk (beta)",
+        "el": "Οπτική απόκριση στο παρατεταμένο πάτημα (beta)",
+        "eo": "Vida reago ĉe longa premo (beta)",
+        "es": "Respuesta visual al mantener pulsado (beta)",
+        "et": "Visuaalne tagasiside pikal vajutusel (beeta)",
+        "eu": "Erantzun bisuala luze sakatzean (beta)",
+        "fa": "بازخورد بصری هنگام لمس طولانی (آزمایشی)",
+        "fi": "Visuaalinen palaute pitkästä painalluksesta (beeta)",
+        "fil": "Visual na tugon sa matagal na pagpindot (beta)",
+        "fr": "Retour visuel lors d’un appui long (bêta)",
+        "ga": "Aiseolas amhairc le brú fada (béite)",
+        "gl": "Resposta visual ao manter premido (beta)",
+        "gu": "લાંબું દબાવતાં દૃશ્ય પ્રતિસાદ (બીટા)",
+        "he": "משוב חזותי בלחיצה ארוכה (בטא)",
+        "hi": "दबाकर रखने पर दृश्य प्रतिक्रिया (बीटा)",
+        "hr": "Vizualna povratna informacija pri dugom pritisku (beta)",
+        "hu": "Vizuális visszajelzés hosszú megnyomáskor (béta)",
+        "id": "Umpan balik visual saat menekan lama (beta)",
+        "is": "Sjónræn svörun þegar ýtt er lengi (beta)",
+        "it": "Riscontro visivo alla pressione prolungata (beta)",
+        "ja": "長押し時の視覚的なフィードバック（ベータ版）",
+        "kk": "Ұзақ басқандағы көрнекі кері байланыс (бета)",
+        "kn": "ದೀರ್ಘವಾಗಿ ಒತ್ತಿದಾಗ ದೃಶ್ಯ ಪ್ರತಿಕ್ರಿಯೆ (ಬೀಟಾ)",
+        "ko": "길게 누를 때 시각적 피드백 (베타)",
+        "lt": "Vaizdinis atsakas ilgai paspaudus (beta)",
+        "lv": "Vizuāla reakcija, turot nospiestu (beta)",
+        "mk": "Визуелна реакција при долго притискање (бета)",
+        "ml": "അമർത്തിപ്പിടിക്കുമ്പോൾ ദൃശ്യ പ്രതികരണം (ബീറ്റ)",
+        "mn": "Удаан дарахад харагдах хариу үйлдэл (бета)",
+        "mr": "दाबून ठेवल्यावर दृश्य प्रतिसाद (बीटा)",
+        "ms": "Maklum balas visual semasa tekan lama (beta)",
+        "mt": "Rispons viżiv meta żżomm magħfus (beta)",
+        "nb": "Visuell tilbakemelding ved langt trykk (beta)",
+        "ne": "थिचिराख्दा देखिने प्रतिक्रिया (बिटा)",
+        "nl": "Visuele feedback bij lang indrukken (bèta)",
+        "nn": "Visuell tilbakemelding ved langt trykk (beta)",
+        "oc-aran": "Responsa visuau en mantier quichat (beta)",
+        "pa": "ਦਬਾ ਕੇ ਰੱਖਣ ’ਤੇ ਦਿਖਾਈ ਦੇਣ ਵਾਲੀ ਪ੍ਰਤੀਕਿਰਿਆ (ਬੀਟਾ)",
+        "pa-Arab": "دبا کے رکھن تے نظر آؤن والا ردعمل (بیٹا)",
+        "pl": "Reakcja wizualna przy długim naciśnięciu (beta)",
+        "ps": "د اوږد فشار پر مهال لیدیز غبرګون (بېټا)",
+        "pt": "Resposta visual ao manter pressionado (beta)",
+        "ro": "Răspuns vizual la apăsare lungă (beta)",
+        "ru": "Визуальный отклик при долгом нажатии (бета)",
+        "sd": "دٻائي رکڻ تي بصري موٽ (بيٽا)",
+        "si": "දිගු වේලාවක් එබූ විට දෘශ්‍ය ප්‍රතිචාරය (බීටා)",
+        "sk": "Vizuálna odozva pri dlhom stlačení (beta)",
+        "sl": "Vizualni odziv ob dolgem pritisku (beta)",
+        "sq": "Reagim vizual kur mbani shtypur (beta)",
+        "sr": "Визуелни одзив при дугом притиску (бета)",
+        "sv": "Visuell återkoppling vid långtryck (beta)",
+        "sw": "Mwitikio unaoonekana unapobonyeza kwa muda mrefu (beta)",
+        "ta": "நீண்ட நேரம் அழுத்தும்போது காட்சிப் பின்னூட்டம் (பீட்டா)",
+        "te": "ఎక్కువసేపు నొక్కినప్పుడు దృశ్య ప్రతిస్పందన (బీటా)",
+        "th": "การตอบสนองทางภาพเมื่อกดค้าง (เบต้า)",
+        "tr": "Uzun basıldığında görsel geri bildirim (beta)",
+        "uk": "Візуальний відгук на довге натискання (бета)",
+        "ur": "دبا کر رکھنے پر بصری ردعمل (بیٹا)",
+        "uz": "Uzoq bosganda vizual javob (beta)",
+        "vi": "Phản hồi trực quan khi nhấn giữ (thử nghiệm)",
+        "zh-Hans": "长按时的视觉反馈（测试版）",
+        "zh-Hant": "長按時的視覺回饋（測試版）",
+    ]
 }
 
 /// A row of Settings. Its `key` says what it changes: `s:` a setting (api_settings), `l:` the appearance
@@ -158,6 +258,101 @@ public struct TGHistoryRow: Identifiable, Hashable, Sendable {
     public var id: String { key.map(String.init) ?? title + "|" + line }
 }
 
+/// Free colours only. The profile/name palettes and the Telegram theme editor
+/// have separate server contracts. Native underlines, shadows and the text
+/// outline (implemented as a shadow) accept just a UIColor.
+struct TGColourStops {
+    static func supported(_ key: String) -> Bool {
+        switch key {
+        case "e:button_border_color", "e:menu_border_color": true
+        default: key.hasPrefix("s:") || key.hasPrefix("p:")
+        }
+    }
+
+    static func canonical(_ key: String) -> String {
+        switch key {
+        case "s:accent_end_color": "s:accent_color"
+        case "s:bubble_in_end_color": "s:bubble_in_color"
+        case "s:bubble_out_end_color": "s:bubble_out_color"
+        default: key
+        }
+    }
+
+    static func valid(_ hex: String) -> Bool {
+        hex.utf8.count == 7 && hex.first == "#" && hex.dropFirst().allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+
+    static func gradient(_ raw: JSONValue?) -> [String]? {
+        guard let array = raw?.array, (2...4).contains(array.count) else { return nil }
+        let colors = array.compactMap(\.string)
+        guard colors.count == array.count, colors.allSatisfy(valid) else { return nil }
+        return colors
+    }
+
+    private(set) var colors: [String]
+    private(set) var index: Int
+    let reset: [String]
+
+    init(key: String, start: String, end: String, stored: [String]?, fallback: String) {
+        let editingEnd = key != Self.canonical(key)
+        let first = Self.valid(start) ? start : Self.valid(fallback) ? fallback : "#000000"
+        var stops = [first]
+        if let stored, (2...4).contains(stored.count), stored.allSatisfy(Self.valid) {
+            stops = stored
+        }
+        if stops.count == 1 && (editingEnd || Self.valid(end)) {
+            stops.append(Self.valid(end) ? end : first)
+        }
+        colors = stops
+        index = editingEnd ? stops.count - 1 : 0
+        // Resetting just the legacy end must not erase a custom start.
+        reset = editingEnd && Self.valid(start) ? [start] : []
+    }
+
+    mutating func add() {
+        guard colors.count < 4 else { return }
+        colors.append(colors[index])
+        index = colors.count - 1
+    }
+
+    mutating func select(_ position: Int) {
+        guard colors.indices.contains(position) else { return }
+        index = position
+    }
+
+    mutating func set(_ color: String, at position: Int) {
+        guard colors.indices.contains(position), Self.valid(color) else { return }
+        colors[position] = color.lowercased()
+    }
+
+    mutating func remove() {
+        guard colors.count > 1 else { return }
+        colors.remove(at: index)
+        index = min(index, colors.count - 1)
+    }
+}
+
+/// The exception set is shared with every edition, including colour roles
+/// that do not have a native renderer here. Never rebuild it from visible rows.
+struct TGGradientMotion: Hashable, Sendable {
+    let global: Bool
+    private(set) var exceptions: Set<String>
+
+    init(global: Bool = false, csv: String = "") {
+        self.global = global
+        exceptions = Set(csv.split(separator: ",").map(String.init))
+    }
+
+    var csv: String { exceptions.sorted().joined(separator: ",") }
+    func enabled(_ key: String) -> Bool { global != exceptions.contains(TGColourStops.canonical(key)) }
+
+    mutating func set(_ enabled: Bool, for key: String) {
+        let role = TGColourStops.canonical(key)
+        if enabled != global { exceptions.insert(role) }
+        else { exceptions.remove(role) }
+    }
+}
+
 /// A text or a number typed in: the app's name, the list's title, a size.
 public struct TGSettingPrompt: Hashable, Sendable {
     let key: String
@@ -191,6 +386,7 @@ public struct TGSettingQuestion: Identifiable {
 public enum TGSettingsSheet: Identifiable {
     /// A list's choices (the language, the theme, the swipes...): a `.choice` row.
     case choose(TGSettingRow)
+    case colours(TGSettingRow)
     case prompt(TGSettingPrompt)
     /// «Default reaction»: the standard ones and the custom emoji used lately.
     case reaction(standard: [String], custom: [String], current: String)
@@ -218,7 +414,10 @@ public enum TGSettingsSheet: Identifiable {
     /// 4.2 (point 3): Telegram's «Chat folders».
     case folders
     case tabOrder
+    case splitSections
+    case actionsMenu(TGMenuSurface)
     case listHeader
+    case homeIcons
     case newsSettings
     /// 4.3 (punto 21): a chat or person to add as an exception, with a search field.
     case pick(name: String, title: String, items: [TGSettingItem])
@@ -231,6 +430,7 @@ public enum TGSettingsSheet: Identifiable {
     public var id: String {
         switch self {
         case .choose(let row): "choose-" + row.key
+        case .colours(let row): "colours-" + row.key
         case .prompt(let prompt): "prompt-" + prompt.key
         case .reaction: "reaction"
         case .status: "status"
@@ -246,7 +446,10 @@ public enum TGSettingsSheet: Identifiable {
         case .profileStyle(let field): "profile-style-" + field
         case .folders: "folders"
         case .tabOrder: "tab-order"
+        case .splitSections: "split-sections"
+        case .actionsMenu(let surface): surface.rawValue
         case .listHeader: "list-header"
+        case .homeIcons: "home-icons"
         case .newsSettings: "news-settings"
         case .pick(let name, _, _): "pick-" + name
         case .privacy(let rule): "privacy-" + rule.key
@@ -284,6 +487,7 @@ private let tgFeaturesOff: Set<String> = ["keep_loaded", "preload_startup", "med
 
 /// «Composición de la interfaz» (presentation.py DEFAULTS), for what the appearance file leaves out.
 private let tgPresentationDefaults: [String: JSONValue] = [
+    "bubble_tails": .bool(false),
     "controls": .string("brackets"), "navigation": .string("menu"), "header_alignment": .string("left"),
     "separators": .string("dashed"), "separator_inset": .number(0), "separator_intensity": .number(10), "row_height": .number(0), "avatar_size": .number(0),
     "title_weight": .number(700), "show_online": .bool(true), "private_sender_names": .bool(true), "bubble_border": .bool(true),
@@ -300,9 +504,17 @@ private let tgPresentationDefaults: [String: JSONValue] = [
     "large_emoji": .bool(true), "suggest_animated_emoji": .bool(true), "sticker_suggestions": .string("all"),
     "account_menu_status": .string("badge"),
     "header_stories": .bool(false),
+    "story_alignment": .string("center"),
+    "chat_swipe_mode": .string("actions"),
+    "animate_color_stops": .bool(false),
+    "align_list_name": "auto", "align_list_preview": "auto", "align_message": "auto",
+    "align_composer": "auto", "align_chat_header": "auto", "align_news": "auto",
+    "align_menu": "auto", "align_sheet": "auto",
+    "story_open_profile": .bool(false),
     "chat_top_gradient": .bool(false),
     "pinned_background": .bool(false), "telegram_blur": .bool(false),
-    "peer_colors": .bool(true), "tab_style": .string("current"), "tab_order": .string(""),
+    "peer_colors": .bool(true), "news_peer_colors": .bool(true), "tab_style": .string("current"), "tab_order": .string(""),
+    "tab_badge_shape": .string("auto"),
     "tab_labels": .bool(true), "tab_search": .bool(false), "tab_overflow": .string("custom"),
 ]
 
@@ -524,7 +736,8 @@ public final class TGSettings: ObservableObject {
         switch tab {
         case .appearance: appearance(searching: searching)
         case .customization: customizationSections()
-        case .chats: [TGSettingSection(title: "", rows: chats())]
+        case .accessibility: [gestureSettings()]
+        case .chats: [TGSettingSection(title: "", rows: chats()), translationSettings()]
         case .notifications: [TGSettingSection(title: "", rows: notifications())] + accountNotifications()
         case .account: accountSections()
         case .premium: premiumSections(searching: searching)
@@ -560,6 +773,8 @@ public final class TGSettings: ObservableObject {
                 TGSettingOption(value: "system", label: t("Sistema"))]),
             .number(key: "s:font_size", label: t("Tamaño de letra"), value: whole("font_size", 10), min: whole("font_min", 8),
                     max: whole("font_max", 40), nonzeroMin: whole("font_min", 8)),
+            .toggle(key: "p:animate_color_stops", label: t("Animate custom gradients"),
+                    on: shown("animate_color_stops").bool ?? false),
             colour("text_color", "Text color", "text"),
             colour("background_color", "Background color", "bg"),
             colour("accent_color", "Accent color", "strong"),
@@ -573,9 +788,12 @@ public final class TGSettings: ObservableObject {
             colour("bubble_out_end_color", "Outgoing bubble gradient end", "selected"),
             .choice(key: "l:font", label: t("Typeface"), value: font, options: fonts.map { TGSettingOption(value: $0.0, label: $0.1) }),
             toggle("bubbles", "Burbujas"),
+            .toggle(key: "p:bubble_tails", label: t("Bubble tails"), on: shown("bubble_tails").bool == true),
             .choice(key: "l:layout", label: t("View"), value: lookValue("layout")?.string ?? "auto", options: [
                 TGSettingOption(value: "auto", label: t("Automatic")), TGSettingOption(value: "single", label: t("Single view")),
                 TGSettingOption(value: "double", label: t("Double view"))]),
+            .link(key: "a:split_sections", label: t("Double view by section"),
+                  value: t((shown("split_sections").string ?? "").isEmpty ? "All sections" : "Choose sections")),
             .button(key: "a:reset_panels", label: t("Reset panel sizes")),
         ])
         let general: TGSettingSection
@@ -617,6 +835,34 @@ public final class TGSettings: ObservableObject {
             .colour(key: "p:" + key, label: t(label), value: presentation[key]?.string ?? "", fallback: fallback)
         }
         let name = text("app_display_name")
+        let tabs = TGTab.shown(store, store.theme)
+        let systemBar = TGTab.usesSystemBar(store.theme) &&
+            (!TGTab.overflows(tabs.count, search: store.listOptions.tabSearch) || store.listOptions.tabOverflow == "more")
+        var counter: [TGSettingRow] = []
+        if tabs.count > 1, tabs.contains(.chats) {
+            let shapes = TGPresentation.TabBadgeShape.allCases.filter { !systemBar || $0 == .auto || $0 == .number }
+            let titles: [TGPresentation.TabBadgeShape: String] = [
+                .auto: "Automatic", .capsule: "Pill", .rounded: "Rounded square",
+                .square: "Square", .number: "Number only"
+            ]
+            let choices = shapes.map { TGSettingOption(value: $0.rawValue, label: t(titles[$0] ?? "Automatic")) }
+            let current = store.theme.presentation.tabBadgeShape
+            counter.append(.choice(key: "p:tab_badge_shape", label: t("Counter shape"),
+                                   value: shapes.contains(current) ? current.rawValue : "auto", options: choices))
+            let digitsOnly = shown("tab_badge_shape").string == "number"
+            if systemBar {
+                if !digitsOnly {
+                    counter.append(.colour(key: "b:tab_badge_color", label: t("Counter background"),
+                                           value: presentation["tab_badge_color"]?.string ?? "", fallback: "systemBadge"))
+                }
+                counter.append(.colour(key: "b:tab_badge_text_color", label: t("Counter number"),
+                                       value: presentation["tab_badge_text_color"]?.string ?? "",
+                                       fallback: digitsOnly ? "strong" : "systemBadgeText"))
+            } else {
+                if !digitsOnly { counter.append(colour("tab_badge_color", "Counter background", "strong")) }
+                counter.append(colour("tab_badge_text_color", "Counter number", digitsOnly ? "strong" : "bg"))
+            }
+        }
         return [
             TGSettingSection(title: t("Composición de la interfaz") + " · " + t("Texto y legibilidad"), rows: [
                 .note(key: "p:note_sizes", text: t("Cero hereda el tamaño general. Los tamaños independientes no cambian la fuente elegida.")),
@@ -628,6 +874,11 @@ public final class TGSettings: ObservableObject {
                 number("message_line_height", "Interlineado de mensajes (%)", 0, 240, 100),
                 number("title_weight", "Grosor de títulos", 400, 800, 400),
             ]),
+            TGSettingSection(title: t("Text and element alignment"), rows: TGAlignedElement.allCases.map { element in
+                choose(element.rawValue, element.label, [
+                    ("auto", "Automatic"), ("left", "Left"), ("center", "Centered"), ("right", "Right")
+                ])
+            }),
             TGSettingSection(title: t("Navegación y controles"), rows: [
                 choose("controls", "Estilo de controles", [("brackets", "Entre corchetes"), ("plain", "Sin corchetes"), ("icons", "Iconos")]),
                 choose("navigation", "Navegación", [("menu", "Menú"), ("tabs", "Pestañas inferiores")]),
@@ -651,6 +902,10 @@ public final class TGSettings: ObservableObject {
                        [("badge", t("Foto") + " + " + t("Emoji status")),
                         ("unicode", t("Foto") + " + " + t("Emoji") + " (Unicode)"), ("photo", t("Foto"))]),
                 toggle("header_stories", "Stories in the chat list header"),
+                choose("story_alignment", "Expanded story alignment", [
+                    ("left", "Left"), ("center", "Centered"), ("right", "Right")
+                ]),
+                toggle("story_open_profile", "Open profile instead of chat when tapping a story author"),
                 toggle("list_status", "Show my emoji status in the chat list header"),
                 choose("primary_action", "Acción de cabecera", [("menu", "Menú"), ("compose", "Nuevo chat")]),
                 choose("header_alignment", "Alineación de cabecera", [("left", "Izquierda"), ("center", "Centrada")]),
@@ -662,6 +917,7 @@ public final class TGSettings: ObservableObject {
                                                         ("both", "Top and bottom")]),
             ] + (shown("tab_style").string == "custom"
                 ? [toggle("tab_labels", "Show tab labels"), colour("tab_color", "Tab color", "strong")] : [])),
+            TGSettingSection(title: t("Chats tab counter"), rows: counter),
             TGSettingSection(title: t("Lista de chats"), rows: [
                 // 5.1.1 (2): the three that shape a row, together and first: chat size and photo size in percent of
                 // Telegram's (100 % is Telegram's), and the lines under the name; the text adapts to fit them.
@@ -681,6 +937,7 @@ public final class TGSettings: ObservableObject {
                 toggle("telegram_blur", "Difuminado de la cabecera de la lista de chats"),
                 toggle("pinned_background", "Gray background for pinned chats"),
                 toggle("peer_colors", "Show peer colors"),
+                toggle("news_peer_colors", "Use channel colors in News"),
             ]),
             TGSettingSection(title: t("Mensajes y burbujas"), rows: [
                 toggle("chat_top_gradient", "Difuminado de la cabecera del chat"),
@@ -692,6 +949,7 @@ public final class TGSettings: ObservableObject {
                 number("message_padding_y", "Relleno vertical de mensajes (px)", 0, 32, 0),
                 toggle("private_sender_names", "Nombres de remitentes en chats privados"),
                 toggle("bubble_border", "Bordes de burbujas"),
+                toggle("bubble_tails", "Bubble tails"),
                 // 5.1.1: the search the app had until 5.1 (a sheet) instead of Telegram's, in the chat itself.
                 toggle("classic_chat_search", "Classic in-chat search"),
             ]),
@@ -712,6 +970,7 @@ public final class TGSettings: ObservableObject {
             ])),
             TGSettingSection(title: t("Colores de interfaz y mensajes"), rows: [
                 colour("title_color", "Color de títulos", "strong"),
+                colour("missed_call_color", "Missed call color", "missedCall"),
                 colour("secondary_color", "Color secundario", "muted"),
                 colour("panel_color", "Color de paneles", "panel"),
                 colour("badge_color", "Color de contadores", "text"),
@@ -724,7 +983,7 @@ public final class TGSettings: ObservableObject {
                 .note(key: "p:note_device", text: t("Cero mantiene el tamaño habitual. Estas opciones solo cambian el aspecto en este dispositivo.")),
                 .button(key: "a:reset_presentation", label: t("Restablecer composición")),
             ]),
-        ]
+        ].filter { !$0.rows.isEmpty }
     }
 
     /// The swipe actions (mobile_controls.js swipeOptions).
@@ -732,6 +991,59 @@ public final class TGSettings: ObservableObject {
         [("menu", "Menú del chat"), ("read", "Marcar como leído o no leído"), ("archive", "Archivar o desarchivar"), ("mute", "Silenciar"),
          ("pin", "Fijar o desfijar"), ("folders", "Add to folder"), ("profile", "Profile"), ("none", "Sin acción")]
             .map { TGSettingOption(value: $0.0, label: t($0.1)) }
+    }
+
+    private func gestureSettings() -> TGSettingSection {
+        var rows: [TGSettingRow] = []
+        for setting in TGGestureSetting.allCases {
+            let key = "p:" + setting.rawValue
+            let control = setting.control
+            let value = setting.read(look["presentation"])
+            let label = t(control.label)
+            var options = [TGSettingOption(value: "0", label: t("App default"))]
+            if setting.hasSystemDefault {
+                options.append(TGSettingOption(value: "-1", label: t("System default")))
+            }
+            options.append(TGSettingOption(value: String(value > 0 ? value : control.initial), label: t("Custom")))
+            rows.append(.choice(key: key, label: label, value: String(value), options: options, numeric: true))
+            if value > 0 {
+                rows.append(.number(key: key, label: label + " (" + control.unit + ")", value: value,
+                                    min: control.range.lowerBound, max: control.range.upperBound,
+                                    nonzeroMin: control.range.lowerBound))
+            }
+        }
+        rows.append(.toggle(key: "ios:press_feedback", label: TGPeekFeedback.title(store.language),
+                            on: TGPeekFeedback.enabled(),
+                            note: [t("Moderno"), t("Lista de chats"), t("Menú del chat") + " · TeleGraph"].joined(separator: " → ")))
+        rows.append(.note(key: "gesture_note", text: t("Applies to gestures handled by TeleGraph. System controls keep their own settings.")))
+        rows.append(.button(key: "a:reset_gestures", label: t("Reset gestures")))
+        return TGSettingSection(title: t("Gesture sensitivity"), rows: rows)
+    }
+
+    private var translation: TGTranslationTarget { TGTranslationTarget(look["presentation"]) }
+
+    private func translationLanguages() -> TGSettingRow {
+        let options = TGTranslationTarget.options(store.conversation.translationLanguages, appLanguages: languages)
+        return .choice(key: "p:translation_language", label: t("Idioma"),
+                       value: translation.mode == .fixed ? translation.language : "", options: options)
+    }
+
+    private func translationSettings() -> TGSettingSection {
+        var rows: [TGSettingRow] = [
+            .choice(key: "p:translation_mode", label: t("Translation language"), value: translation.mode.rawValue, options: [
+                TGSettingOption(value: "ask", label: t("Ask every time")),
+                TGSettingOption(value: "auto", label: t("Automatic (app language)")),
+                TGSettingOption(value: "fixed", label: t("Always translate to…")),
+            ])
+        ]
+        if translation.mode == .fixed { rows.append(translationLanguages()) }
+        rows.append(.choice(key: "p:translation_scope", label: t("Automatic translation"),
+                            value: translation.scope.rawValue, options: [
+            TGSettingOption(value: "all", label: t("Translate entire chat")),
+            TGSettingOption(value: "sent", label: t("Translate sent messages only")),
+            TGSettingOption(value: "received", label: t("Translate received messages only")),
+        ]))
+        return TGSettingSection(title: t("Translation"), rows: rows)
     }
 
     private func chats() -> [TGSettingRow] {
@@ -742,6 +1054,7 @@ public final class TGSettings: ObservableObject {
             .button(key: "a:news_settings", label: t("News settings")),
             .button(key: "a:default_reaction", label: t("Default reaction"), value: reaction.isEmpty ? "👍" : reaction),
             toggle("bubbles", "Burbujas"),
+            .toggle(key: "p:bubble_tails", label: t("Bubble tails"), on: shown("bubble_tails").bool == true),
             toggle("ascii_text", "Mostrar el texto solo en ASCII"),
             toggle("local_pins", "Unlimited local pins (device only)"),
             toggle("show_seconds", "Mostrar segundos en la hora"),
@@ -749,6 +1062,10 @@ public final class TGSettings: ObservableObject {
             .toggle(key: "n:keep_picker", label: t("Keep the emoji and sticker picker open"), on: look["native"]?["close_picker"]?.bool == false),
             toggle("inline_media", "Show media previews inside chats"),
             toggle("photo_previews", "Previsualizar las fotos"),
+            .choice(key: "p:chat_swipe_mode", label: t("Swipe on the chat list"), value: shown("chat_swipe_mode").string ?? "actions",
+                    options: [TGSettingOption(value: "actions", label: t("Chat actions")),
+                              TGSettingOption(value: "folders", label: t("Switch folders")),
+                              TGSettingOption(value: "mixed", label: t("Mixed"))]),
             .choice(key: "l:swipe_right", label: t("Al deslizar un chat hacia la derecha"), value: lookValue("swipe_right")?.string ?? "read", options: swipes()),
             .choice(key: "l:swipe_left", label: t("Al deslizar un chat hacia la izquierda"), value: lookValue("swipe_left")?.string ?? "menu", options: swipes()),
             toggle("offline_copy", "Guardar una copia para usar sin conexion"),
@@ -830,9 +1147,17 @@ public final class TGSettings: ObservableObject {
 
     private func searchAliases(for key: String) -> String {
         switch key {
+        case "a:home_icons":
+            " foto iconos personalizados acceso directo atajos aplicación pantalla de inicio custom app icon shortcuts photo home screen"
+        case "ios:press_feedback":
+            t("Long press duration") + " " + t("Preview") + " " + t("Accessibility") +
+                " respuesta visual al mantener pulsado beta pulsación prolongada animación miniatura vista previa long press feedback hold animation preview"
         case "ios:chat_list_menu":
             t("Lista de chats") + " " + t("Preview") + " " + t("Sistema") +
                 " menú contextual mantener pulsado miniatura vista previa nativo sistema TeleGraph iOS chat list context menu long press preview system native"
+        case "p:story_open_profile":
+            t("Stories") + " " + t("Contact card") +
+                " historias autor perfil ficha contacto nombre foto avatar stories author contact profile chat"
         case "p:telegram_blur":
             t("Telegram blur") + " " + t("Top gradient") +
                 " telegram chat list header blur top gradient degradado superior difuminado desenfoque de la cabecera de la lista de chats"
@@ -931,6 +1256,10 @@ public final class TGSettings: ObservableObject {
         defer { if pending[key] == value { pending[key] = nil } }
         let name = parts[1]
         switch parts[0] {
+        case "ios" where name == "press_feedback":
+            guard let enabled = value.bool else { return false }
+            TGPeekFeedback.save(enabled)
+            return true
         case "ios" where name == "chat_list_menu":
             guard let raw = value.string, let style = TGChatListMenuStyle(rawValue: raw) else { return false }
             style.save()
@@ -1016,7 +1345,7 @@ public final class TGSettings: ObservableObject {
         case .choice: show(.choose(row))
         case .number(let key, let label, let value, let min, let max, _):
             show(.prompt(TGSettingPrompt(key: key, title: label, value: String(value), placeholder: "", limit: 4, numeric: true, min: min, max: max)))
-        // The system's colour picker opens over everything (TGSettingsViews.swift's TGColourPicker).
+        case .colour where TGColourStops.supported(row.key): show(.colours(row))
         case .colour: colouring = row
         case .field(let key, let label, let value, let placeholder, let limit):
             show(.prompt(TGSettingPrompt(key: key, title: label, value: value, placeholder: placeholder, limit: limit)))
@@ -1027,7 +1356,17 @@ public final class TGSettings: ObservableObject {
 
     /// A list's choice.
     func choose(_ row: TGSettingRow, _ option: TGSettingOption) async {
-        guard case .choice(let key, _, let value, _, let numeric) = row, option.value != value else { return }
+        guard current(), case .choice(let key, _, let value, _, let numeric) = row else { return }
+        if key == "p:translation_mode", option.value == "fixed" {
+            // Cancelling the language sheet keeps both previous settings.
+            show(.choose(translationLanguages()))
+            return
+        }
+        guard option.value != value else { return }
+        if key == "p:translation_language" {
+            if let changes = TGTranslationTarget.fixed(option.value) { await saveLook(changes) }
+            return
+        }
         if key == "p:tab_overflow", option.value == "choose" { show(.tabOrder); return }
         await set(key, numeric ? .number(Double(Int(option.value) ?? 0)) : .string(option.value))
     }
@@ -1078,10 +1417,63 @@ public final class TGSettings: ObservableObject {
         return 0
     }
 
+    private var gradientMotion: TGGradientMotion {
+        TGGradientMotion(global: shown("animate_color_stops").bool ?? false,
+                         csv: shown("color_motion_exceptions").string ?? "")
+    }
+
+    func colourMotion(_ row: TGSettingRow) -> Bool { gradientMotion.enabled(row.key) }
+
+    func colourStops(_ row: TGSettingRow, fallback: String) -> TGColourStops {
+        let key = TGColourStops.canonical(row.key)
+        let name = String(key.dropFirst(2))
+        let start: String
+        switch key.prefix(2) {
+        case "p:": start = presentation[name]?.string ?? ""
+        case "e:": start = look["effects"]?[name]?.string ?? ""
+        default: start = text(name)
+        }
+        let end = ["accent_color", "bubble_in_color", "bubble_out_color"].contains(name)
+            ? text(name.replacingOccurrences(of: "_color", with: "_end_color")) : ""
+        return TGColourStops(key: row.key, start: start, end: end,
+                             stored: TGColourStops.gradient(look["color_stops"]?[key]), fallback: fallback)
+    }
+
+    /// The edit stays local until Save. One atomic write updates the primary
+    /// value, any legacy end and all intermediate stops together.
+    func saveColours(_ row: TGSettingRow, _ colors: [String], animated: Bool? = nil) async -> Bool {
+        guard current(), case .colour = row, TGColourStops.supported(row.key),
+              colors.count <= 4, colors.allSatisfy(TGColourStops.valid) else { return false }
+        let key = TGColourStops.canonical(row.key)
+        let array = colors.map { JSONValue.string($0.lowercased()) }
+        var changes: [String: JSONValue] = ["color_stops": .object([key: .array(array)])]
+        var motion = gradientMotion
+        motion.set(colors.count > 1 ? (animated ?? motion.enabled(key)) : motion.global, for: key)
+        if motion != gradientMotion {
+            changes["presentation_changes"] = .object(["color_motion_exceptions": .string(motion.csv)])
+        }
+        guard await saveLook(.object(changes)), current() else { return false }
+        if key.hasPrefix("s:") {
+            guard let fresh = await call({ try await api.settings() }), fresh.object != nil else { return false }
+            values = fresh
+        }
+        return true
+    }
+
     /// A colour chosen, or "" back at the theme's.
     @discardableResult
     func colour(_ row: TGSettingRow, _ chosen: String) async -> Bool {
         guard current(), case .colour(let key, _, _, _) = row else { return false }
+        // UIKit accepts one colour. Edit the initial stop without losing a custom bar's other stops.
+        if key == "b:tab_badge_color" || key == "b:tab_badge_text_color" {
+            let name = "p:" + key.dropFirst(2)
+            let gradient = TGColourStops.gradient(look["color_stops"]?[name]) ?? []
+            let target = TGSettingRow.colour(key: name, label: row.label, value: row.shown, fallback: "")
+            return await saveColours(target, chosen.isEmpty ? [] : [chosen] + gradient.dropFirst())
+        }
+        if chosen.isEmpty, TGColourStops.supported(key) {
+            return await saveColours(row, colourStops(row, fallback: "#000000").reset)
+        }
         // The picker can stay open across saves. Its original row is a stale snapshot.
         let name = String(key.dropFirst(2))
         let value: String
@@ -1097,9 +1489,19 @@ public final class TGSettings: ObservableObject {
 
     /// What a button does.
     func act(_ key: String) async {
+        if key.hasPrefix("a:menu_"), let surface = TGMenuSurface(rawValue: String(key.dropFirst(2))) {
+            show(.actionsMenu(surface))
+            return
+        }
         switch key {
         case "a:reset_name": await save(.object(["app_display_name": .string("")]))
+        case "a:split_sections": show(.splitSections)
         case "a:reset_panels": await saveLook(.object(["side_width": .number(0), "windows": .array([])]))
+        case "a:reset_gestures":
+            if await saveLook(TGGestureSetting.reset) {
+                TGPeekFeedback.save(false)
+                objectWillChange.send()
+            }
         case "a:reset_presentation": await saveLook(.object(["presentation": .object([:])]))
         case "a:reset:appearance": reset("appearance")
         case "a:reset:customization": reset("customization")
@@ -1144,6 +1546,7 @@ public final class TGSettings: ObservableObject {
             let before = text("language")
             guard let result = await call({ try await self.api.resetSettings(scope: .string(scope), account: self.owner) }), result.object != nil else { return }
             if scope == "appearance" || scope == "all" { TGChatListMenuStyle.telegraph.save() }
+            if scope == "all" { TGPeekFeedback.save(false) }
             if result["settings"]?.object != nil { values = result["settings"]! }
             if result["appearance"]?.object != nil { look = result["appearance"]! }
             logoDraft = nil

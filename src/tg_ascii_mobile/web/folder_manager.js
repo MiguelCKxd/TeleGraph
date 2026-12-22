@@ -1,7 +1,7 @@
 'use strict';
 
 // Folder lists, membership, tags and links are separate Telegram operations. A draft never writes by itself.
-function folderManager() {
+function folderManager(requested = null, action = 'edit') {
   const account = state.account, revision = state.accountRevision;
   if (!account || state.locked || window.tgNativeDialogs?.sync()) return;
   const layer = document.getElementById('sheet-layer');
@@ -70,6 +70,7 @@ function folderManager() {
     queueChatList();
   }
   function load() {
+    requested=null;
     page(t('Folders'), [command(t('Retry'), load)]);
     run(() => call('folder_overview'), data => {
       adopt(data.folders);
@@ -90,6 +91,12 @@ function folderManager() {
     });
   }
   function overview() {
+    // When opened on an individual folder we have not fetched the overview yet.
+    if (requested) {
+      requested=null;
+      queueMicrotask(()=>{ if (live()) load(); });
+      return;
+    }
     const list = folders.map((folder, index) => {
       const edit = command(folderTitle(folder), () => open(folder.id), 'folder-open');
       if (folderInks[folder.color]) edit.style.color = folderInks[folder.color];
@@ -140,6 +147,15 @@ function folderManager() {
       const draft = {...details, include:new Map(details.include.map(c => [c.id, c])),
         exclude:new Map(details.exclude.map(c => [c.id, c]))};
       edit(draft);
+      const initial = action;
+      action = 'edit';
+      // run() releases its busy flag before a nested picker can make requests.
+      queueMicrotask(() => {
+        if (!live()) return;
+        if (initial === 'share') links(draft);
+        if (initial === 'delete') remove(draft);
+        if (initial === 'add') contents.querySelector('.folder-add-include')?.click();
+      });
     });
   }
   // Keep the installed custom emoji in their original order when the surrounding title is edited.
@@ -220,7 +236,7 @@ function folderManager() {
           pages = [...state.chats, ...(archive || [])];
           choose(pages);
         });
-      }));
+      }, 'folder-add-' + key));
     }
     addGroup('include', t('Included chats'), included());
     if (!draft.shared) addGroup('exclude', t('Excluded chats'), excluded());
@@ -245,7 +261,7 @@ function folderManager() {
         exclude:draft.shared ? [] : [...draft.exclude.keys()], rules:draft.shared ? {} : draft.rules};
       run(() => call('save_folder', payload), result => { adopt(result.folders); overview(); toast(t('Saved.')); });
     }, 'primary');
-    page(draft.id == null ? t('Nueva carpeta') : t('Edit folder'), nodes, overview, save);
+    page(draft.id == null ? t('Nueva carpeta') : t('Edit folder'), nodes, requested ? load : overview, save);
   }
   function selectChats(heading, chats, chosen, limit, previous, submit, options = {}) {
     const query = h('input', {type:'search', placeholder:t('Buscar'), 'aria-label':t('Buscar')});
@@ -364,5 +380,10 @@ function folderManager() {
     }, 'primary'));
   }
   show();
-  load();
+  if (Number.isSafeInteger(requested) && requested > 0) {
+    folders = state.folders;
+    allChats = folders[0]?.all_chats || 0;
+    page(t('Folders'), [command(t('Retry'), () => open(requested))], load);
+    open(requested);
+  } else load();
 }

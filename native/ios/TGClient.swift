@@ -134,6 +134,12 @@ public final class TGClient: @unchecked Sendable {
     /// Set for a chat in its own window, bound to one account (X-TG-Window-Account).
     public let windowAccount: String?
     private let session: URLSession
+    // Slow Telegram RPCs can occupy the entire general pool. Keep separate,
+    // bounded routes for the permanent stream, cached snapshots and visible pages.
+    private let eventSession: URLSession
+    private let snapshotSession: URLSession
+    private let newsSession: URLSession
+    private let conversationSession: URLSession
 
     public init(port: Int, token: String, windowAccount: String? = nil) {
         endpoint = Endpoint(port: port, token: token)
@@ -144,11 +150,29 @@ public final class TGClient: @unchecked Sendable {
         configuration.httpMaximumConnectionsPerHost = 8
         configuration.urlCache = nil
         session = URLSession(configuration: configuration)
+        configuration.httpMaximumConnectionsPerHost = 4
+        snapshotSession = URLSession(configuration: configuration)
+        configuration.httpMaximumConnectionsPerHost = 2
+        // The per-request deadline covers silence. Also bound a trickling
+        // response so it cannot retain a page connection indefinitely.
+        configuration.timeoutIntervalForResource = 35
+        conversationSession = URLSession(configuration: configuration)
+        configuration.timeoutIntervalForRequest = 35
+        newsSession = URLSession(configuration: configuration)
+        // The server pings every 15 seconds. Reopen a silent socket without
+        // waiting for an app background/foreground transition to replace it.
+        configuration.timeoutIntervalForResource = 24 * 3600
+        configuration.timeoutIntervalForRequest = 45
+        eventSession = URLSession(configuration: configuration)
     }
 
     private init(sharing owner: TGClient, windowAccount: String) {
         endpoint = owner.endpoint
         session = owner.session
+        eventSession = owner.eventSession
+        snapshotSession = owner.snapshotSession
+        newsSession = owner.newsSession
+        conversationSession = owner.conversationSession
         self.windowAccount = windowAccount
     }
 
@@ -174,15 +198,36 @@ public final class TGClient: @unchecked Sendable {
     /// create a second tone. Apply this regardless of the account transport.
     static func canReplay(_ method: String, accountBound: Bool) -> Bool {
         let oneShot = ["system_window", "window_send", "send", "send_files"]
-        guard method != "tone_change", method != "poll_votes", method != "telegram_panel", method != "mentions",
+        // A late second close can end a reopened chat. Open changes the
+        // current peer and read state even if the HTTP response was lost.
+        guard method != "open", method != "close", method != "forum_open" else { return false }
+        guard method != "story_live", method != "publish_story", method != "folder_bulk", method != "reorder_folders", method != "call_link", method != "call_history_delete", method != "typing",
+              method != "tone_change", method != "poll_votes", method != "telegram_panel", method != "mentions",
               method != "sticker_create", method != "mini_app_open", method != "mini_app_session",
               method != "ai_write", method != "ai_tone", method != "news_update", method != "news_action",
               !accountBound || !oneShot.contains(method) else { return false }
         return true
     }
 
+    // Main-chat open/close only read or change local state. Topic and
+    // restored-window lookups may contact Telegram.
+    static func conversationTimeout(_ method: String, window: Bool) -> TimeInterval {
+        method == "forum_open" || (method == "open" && window) ? 35 : 10
+    }
+
     /// POST /api/<method>. Retries while the local server comes back, like the web interface did.
     public func call(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
+        let transport: URLSession
+        switch method {
+        case "open", "close", "forum_open": transport = conversationSession
+        case "news_page": transport = newsSession
+        case "state", "native_look", "strings", "chats", "archived_unread", "news_kept", "history_cached":
+            transport = snapshotSession
+        case "folders" where params["refresh"]?.bool == false,
+             "news_settings" where params["details"]?.bool != true:
+            transport = snapshotSession
+        default: transport = session
+        }
         let body = try JSONEncoder().encode(JSONValue.object(params))
         var attempt = 0
         while true {
@@ -191,8 +236,12 @@ public final class TGClient: @unchecked Sendable {
             var request = request(base.appendingPathComponent("api/" + method), method: "POST")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
+            if transport === snapshotSession { request.timeoutInterval = 10 }
+            if transport === conversationSession {
+                request.timeoutInterval = Self.conversationTimeout(method, window: params["window"]?.bool == true)
+            }
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await transport.data(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard status == 200 else { throw TGClientError.refused(status) }
                 let answer = try JSONDecoder().decode(JSONValue.self, from: data)
@@ -202,6 +251,10 @@ public final class TGClient: @unchecked Sendable {
                 return answer["result"] ?? .null
             } catch let error as URLError {
                 if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
+                if method == "history_cached" ||
+                    ((transport === snapshotSession || transport === newsSession) && error.code == .timedOut) {
+                    throw TGClientError.reconnecting
+                }
                 guard Self.canReplay(method, accountBound: windowAccount != nil), attempt < 6 else {
                     throw TGClientError.reconnecting
                 }
@@ -251,16 +304,25 @@ public final class TGClient: @unchecked Sendable {
                 let decoder = JSONDecoder()
                 while !Task.isCancelled {
                     do {
-                        let (bytes, response) = try await session.bytes(for: request(base.appendingPathComponent("events")))
+                        let (bytes, response) = try await eventSession.bytes(for: request(base.appendingPathComponent("events")))
+                        defer { bytes.task.cancel() }
                         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw TGClientError.reconnecting }
                         if !first { continuation.yield(TGEvent(type: "reconnected", data: .null, account: nil)) }
                         first = false
                         let opened = Date()
                         defer { if Date().timeIntervalSince(opened) > 3 { delay = 0 } }
-                        for try await line in bytes.lines where line.hasPrefix("data: ") {
-                            if let event = try? decoder.decode(TGEvent.self, from: Data(line.dropFirst(6).utf8)) {
+                        // The core writes one UTF-8 JSON object per data line. Only CR/LF delimit SSE.
+                        // Foundation's lines also splits on NEL, LS and PS inside a message, losing
+                        // the whole history event, including all the other messages on the page.
+                        let prefix = Array("data: ".utf8)
+                        var line: [UInt8] = []
+                        for try await byte in bytes {
+                            if byte != 10 && byte != 13 { line.append(byte); continue }
+                            if line.starts(with: prefix),
+                               let event = try? decoder.decode(TGEvent.self, from: Data(line.dropFirst(prefix.count))) {
                                 continuation.yield(event)
                             }
+                            line.removeAll(keepingCapacity: true)
                         }
                     } catch {}
                     if delay > 0 { try? await Task.sleep(nanoseconds: delay) }

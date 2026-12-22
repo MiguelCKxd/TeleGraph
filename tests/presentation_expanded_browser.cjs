@@ -268,6 +268,8 @@ const server = http.createServer(async (req, res) => {
       window.chooseFiles = (kind, {limit}) => { window.pickRequest = {kind, limit}; };
     });
     await page.locator('[data-header-action=camera]').click();
+    await page.locator("#sheet-layer .item").first().waitFor();
+    await page.locator("#sheet-layer .item").nth(1).click();
     assert.deepEqual(await page.evaluate(() => window.pickRequest), {kind:'camera', limit:1});
     await page.setViewportSize({width:320,height:844});
     const more = page.locator('.chat-header-actions.pair [aria-haspopup]');

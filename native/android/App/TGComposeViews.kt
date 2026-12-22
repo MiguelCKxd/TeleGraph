@@ -190,10 +190,10 @@ internal fun TGComposeForm(
                 TGSheetRoom(56.dp) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(leave, enabled = !busy) {
-                            Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                            Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                         }
-                        Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(),
-                            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.tgHeading().weight(1f))
+                        Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = tgReadableLines(),
+                            overflow = TextOverflow.Ellipsis, textAlign = theme.presentation.sheetAlign.orCentered, modifier = Modifier.tgHeading().weight(1f))
                         if (busy) {
                             CircularProgressIndicator(color = theme.strong, strokeWidth = 2.dp,
                                 modifier = Modifier.padding(horizontal = 20.dp).size(20.dp))
@@ -276,7 +276,7 @@ internal fun TGComposeField(
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
             decorationBox = { inner ->
                 Box(
-                    if (modern) Modifier.fillMaxWidth().clip(theme.modernFieldShape).background(theme.background)
+                    if (modern) Modifier.fillMaxWidth().clip(theme.modernFieldShape).tgBackground(theme)
                         .then(if (outlined) Modifier.border(1.dp, if (focused) theme.controlStrong else theme.line,
                             theme.modernFieldShape) else Modifier).padding(14.dp)
                     else Modifier.fillMaxWidth().clip(theme.buttonShape).background(theme.fill(theme.panel))
@@ -293,7 +293,7 @@ internal fun TGComposeField(
     }
     if (modern) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (prompt != null) Text(label, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+            if (prompt != null) Text(label, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
             field()
         }
     } else {
@@ -320,7 +320,7 @@ internal fun TGComposeToggle(label: String, checked: Boolean, onChange: (Boolean
         Row(Modifier.alpha(if (enabled) 1f else 0.45f), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.5f))) {
             TGToggle(checked, label, enabled = enabled, onChange = onChange)
-            Text(label, style = theme.small(0.9f, theme.text),
+            Text(label, style = theme.small(0.9f, theme.text, brush = theme.textBrush),
                 modifier = Modifier.weight(1f).clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) })
         }
     }
@@ -418,7 +418,7 @@ private fun TGPollForm(store: TGStore, modern: Boolean, onGone: () -> Unit) {
         // «More options» (the web's <details>).
         if (modern) {
             TextButton({ more = !more }) {
-                Text(store.t("More options"), style = theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = theme.controlStrong))
+                Text(store.t("More options"), style = theme.style(TGTextStyle.SUBHEADLINE, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
                 Spacer(Modifier.width(4.dp))
                 Icon(if (more) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, tint = theme.controlStrong)
             }
@@ -467,7 +467,7 @@ private fun TGArticleForm(store: TGStore, modern: Boolean, onGone: () -> Unit) {
         TGComposeField(store.t("Article"), source, { source = it }, modern, prompt = example, lines = 8, capitalize = false)
         if (modern) {
             // A segmented choice, as the system's.
-            Row(Modifier.fillMaxWidth().clip(theme.modernFieldShape).background(theme.background).padding(3.dp)) {
+            Row(Modifier.fillMaxWidth().clip(theme.modernFieldShape).tgBackground(theme).padding(3.dp)) {
                 listOf(false to "Markdown", true to "HTML").forEach { (value, name) ->
                     Text(name, style = theme.style(TGTextStyle.SUBHEADLINE, bold = html == value,
                         color = if (html == value) theme.background else theme.text), textAlign = TextAlign.Center,
@@ -554,9 +554,9 @@ private fun TGContactCardSheet(store: TGStore, modern: Boolean, onGone: () -> Un
             ModalBottomSheet(onDismissRequest = onGone, sheetState = sheet, containerColor = theme.fill(theme.panel),
                 shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(store.t("Share contact"), style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.strong),
+                    Text(store.t("Share contact"), style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.title, brush = theme.titleBrush),
                         modifier = Modifier.tgHeading().weight(1f))
-                    TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                    TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                 }
                 LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                     item(key = "manual") {
@@ -564,14 +564,14 @@ private fun TGContactCardSheet(store: TGStore, modern: Boolean, onGone: () -> Un
                         .padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Edit, null, tint = theme.controlStrong, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(16.dp))
-                        Text(manualLabel, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                        Text(manualLabel, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                     }
                     if (failure != null) item(key = "failed") {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(failure, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.danger), modifier = Modifier.weight(1f))
                             TextButton({ tries++ }) {
-                                Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                                Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                             }
                         }
                     } else if (contacts.items == null) item(key = "loading") {
@@ -586,7 +586,7 @@ private fun TGContactCardSheet(store: TGStore, modern: Boolean, onGone: () -> Un
                             Spacer(Modifier.width(14.dp))
                             Column {
                                 Text(person.name, style = theme.style(TGTextStyle.BODY), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("+" + person.phone, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), maxLines = 1)
+                                Text("+" + person.phone, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush), maxLines = 1)
                             }
                         }
                     }
@@ -745,7 +745,10 @@ private fun TGComposeAISheet(store: TGStore, chat: TGChat, modern: Boolean, clos
             name to { run("translate", code) }
         } else listOf(store.t("Proofread") to { run("proofread", model.interfaceLanguage) },
             store.t("Add emojis") to { run("emojify", model.interfaceLanguage) },
-            store.t("Translation") to { languages = true })
+            store.t("Translation") to {
+                val target = model.translationTarget
+                if (target == null) languages = true else run("translate", target)
+            })
             .plus(listOf(store.t("Writing style") to { writing = TGAIOptions() }))
         TGToolChoices(store, sheet, modern, title, choices, close, close)
         return
@@ -907,9 +910,9 @@ private fun TGScheduleSheet(
                 shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
                 TGSheetRoom(56.dp) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
-                        Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
-                            maxLines = tgReadableLines(), textAlign = TextAlign.Center, modifier = Modifier.tgHeading().weight(1f))
+                        TextButton(leave) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
+                        Text(title, style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
+                            maxLines = tgReadableLines(), textAlign = theme.presentation.sheetAlign.orCentered, modifier = Modifier.tgHeading().weight(1f))
                         Spacer(Modifier.width(72.dp))
                     }
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
@@ -1049,9 +1052,9 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
             ModalBottomSheet(onDismissRequest = onGone, sheetState = sheet, containerColor = theme.fill(theme.panel),
                 shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.strong),
+                    Text(title, style = theme.style(TGTextStyle.TITLE3, bold = true, color = theme.title, brush = theme.titleBrush),
                         modifier = Modifier.tgHeading().weight(1f))
-                    TextButton(leave) { Text(store.t("Cerrar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                    TextButton(leave) { Text(store.t("Cerrar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                 }
                 if (saved) TGReminderInput(store, origin) { items = it }
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
@@ -1066,7 +1069,7 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(TGModernIcons.Clock, null, tint = theme.secondary, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(whenSent(message), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
+                                    Text(whenSent(message), style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush),
                                         maxLines = 3, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -1085,7 +1088,7 @@ internal fun TGScheduledSheet(store: TGStore, modern: Boolean, onGone: () -> Uni
             }
             deleting?.let { message ->
                 AlertDialog(onDismissRequest = { deleting = null }, containerColor = theme.fill(theme.panel),
-                    title = { Text(store.t("Delete") + "?", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },
+                    title = { Text(store.t("Delete") + "?", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title, brush = theme.titleBrush)) },
                     text = { TGInlineLabel(store, message.quote().take(120), message.emoji, style = theme.style(TGTextStyle.BODY)) },
                     confirmButton = { TextButton({ act(message, false) }) { Text(store.t("Delete"), color = theme.danger) } },
                     dismissButton = { TextButton({ deleting = null }) { Text(store.t("Cancelar"), color = theme.muted) } })
@@ -1237,7 +1240,7 @@ internal fun TGPollBox(store: TGStore, peer: Long, message: TGMessage, poll: TGP
             ))
         } else TGModernMaterial {
             AlertDialog(onDismissRequest = { closing = false }, containerColor = theme.fill(theme.panel),
-                title = { Text(store.t("Close poll") + "?", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },
+                title = { Text(store.t("Close poll") + "?", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title, brush = theme.titleBrush)) },
                 confirmButton = { TextButton({ closing = false; shut() }) { Text(store.t("Close poll"), color = theme.danger) } },
                 dismissButton = { TextButton({ closing = false }) { Text(store.t("Cancelar"), color = theme.muted) } })
         }
@@ -1334,7 +1337,7 @@ internal fun TGArticleSheet(store: TGStore, peer: Long, message: TGMessage, mode
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.6f))) {
                     val page = pager.currentPage
                     TGSymbolButton("‹", store.t("Previous page"), { scope.launch { pager.animateScrollToPage(page - 1) } }, enabled = page > 0)
-                    Text("${page + 1}/$photos", style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary)
+                    Text("${page + 1}/$photos", style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush)
                         else theme.small(0.85f, theme.muted))
                     TGSymbolButton("›", store.t("Next page"), { scope.launch { pager.animateScrollToPage(page + 1) } }, enabled = page < photos - 1)
                 }
@@ -1344,7 +1347,7 @@ internal fun TGArticleSheet(store: TGStore, peer: Long, message: TGMessage, mode
     val reading: @Composable () -> Unit = {
         val body = text
         if (body == null) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { TGSpinner() }
-        else SelectionContainer { Text(body, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text)) }
+        else SelectionContainer { Text(body, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(1f, theme.text, brush = theme.textBrush)) }
     }
     if (!modern) {
         TGSheet(onGone, sheet, store.t("Article")) {
@@ -1364,9 +1367,9 @@ internal fun TGArticleSheet(store: TGStore, peer: Long, message: TGMessage, mode
             ModalBottomSheet(onDismissRequest = onGone, sheetState = sheet, containerColor = theme.fill(theme.panel),
                 shape = theme.modernSheetShape, dragHandle = { BottomSheetDefaults.DragHandle(color = theme.muted) }) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(leave) { Text(store.t("Cerrar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
-                    Text(store.t("Article"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong),
-                        textAlign = TextAlign.Center, modifier = Modifier.tgHeading().weight(1f))
+                    TextButton(leave) { Text(store.t("Cerrar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
+                    Text(store.t("Article"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush),
+                        textAlign = theme.presentation.sheetAlign.orCentered, modifier = Modifier.tgHeading().weight(1f))
                     IconButton(copy, enabled = text != null) {
                         Icon(TGModernIcons.Copy, store.t("Copy"), tint = theme.controlStrong)
                     }

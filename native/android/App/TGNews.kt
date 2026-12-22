@@ -38,6 +38,8 @@ data class TGNewsPost(
     val original: String = "",
     val protected: Boolean = false,
     val link: TGLinkPreview? = null,
+    val color: Int? = null,
+    val peerStyle: TGPeerStyle = TGPeerStyle(),
 ) {
     val key: String get() = "$peer/$id"
 
@@ -68,6 +70,8 @@ data class TGNewsPost(
                 peer = item.optLong("peer"),
                 id = id,
                 channel = text("channel"),
+                color = item.optInt("color", -1).takeIf { it >= 0 },
+                peerStyle = TGPeerStyle.from(item.optJSONObject("peer_style")),
                 text = text("text"),
                 media = text("media"),
                 previewSafe = item.optBoolean("preview_safe"),
@@ -602,7 +606,8 @@ class TGNews(private val store: TGStore) {
 
     /** The channel a post opens in. */
     fun chat(post: TGNewsPost): TGChat = store.chats.state.value.chat(post.peer)
-        ?: TGChat(id = post.peer, name = post.channel.ifEmpty { t("Channel") }, kind = "channel")
+        ?: TGChat(id = post.peer, name = post.channel.ifEmpty { t("Channel") }, kind = "channel",
+            color = post.color, peerStyle = post.peerStyle)
 
     /** 4.0.2: the photos and videos of a post's channel in the feed, oldest first, for the viewer to swipe through. */
     fun channelMedia(post: TGNewsPost): List<TGMessage> =

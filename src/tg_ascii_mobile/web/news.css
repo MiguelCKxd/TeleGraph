@@ -45,7 +45,7 @@ input.news-search {
 }
 .news-story header { align-items: center; flex-wrap: nowrap; gap: .6em; }
 .news-story .news-channel { display: flex; gap: .5em; align-items: center; min-width: 0; text-align: start; }
-.news-channel strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--strong); }
+.news-channel strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--accent,var(--strong)); }
 .news-channel .avatar { width: 1.42rem; height: 1.42rem; font-size: .7em; }
 .news-feed:not(.expanded) .news-story { font-size: .94em; padding-block: .66em; }
 .news-feed:not(.expanded) .news-story .news-copy { margin-top: .12em; }

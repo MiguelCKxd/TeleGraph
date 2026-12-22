@@ -11,7 +11,20 @@ struct TGCardAppearance: Hashable, Sendable {
                           ("add_username", "Add by username"), ("membership", "Unirse / salir"), ("edit_self", "Editar mi perfil"),
                           ("profile_design", "Diseño del perfil"), ("refresh", "Actualizar"), ("manage", "Ajustes")]
     var values: [String: JSONValue]
-    init(_ raw: JSONValue? = nil) { values = raw?.object ?? [:] }
+    var stops: [String: JSONValue]
+    var motion: TGGradientMotion
+    var hasMotion: Bool { stops.keys.contains(where: motion.enabled) }
+
+    init(_ raw: JSONValue? = nil, stops: JSONValue? = nil, options: JSONValue? = nil) {
+        var fields = raw?.object ?? [:]
+        let inline = fields.removeValue(forKey: "color_stops")
+        self.stops = (stops ?? inline)?.object ?? [:]
+        let global = fields.removeValue(forKey: "animate_color_stops")
+        let exceptions = fields.removeValue(forKey: "color_motion_exceptions")
+        motion = TGGradientMotion(global: (options?["animate_color_stops"] ?? global)?.bool ?? false,
+                                  csv: (options?["color_motion_exceptions"] ?? exceptions)?.string ?? "")
+        values = fields
+    }
 
     func text(_ key: String) -> String { values["contact_" + key]?.string ?? "" }
     func number(_ key: String, _ fallback: Int) -> Int { values["contact_" + key]?.int.map(Int.init) ?? fallback }
@@ -34,10 +47,46 @@ struct TGCardAppearance: Hashable, Sendable {
 }
 
 @available(iOS 17.0, *)
+extension TGCardAppearance {
+    func colors(_ name: String) -> [String] {
+        let start = text(name)
+        guard TGColourStops.valid(start) else { return [] }
+        return TGColourStops.gradient(stops["c:contact_" + name]) ?? [start]
+    }
+
+    func style(_ name: String, fallback: Color) -> AnyShapeStyle {
+        let hex = colors(name)
+        return hex.isEmpty ? AnyShapeStyle(fallback) : TGTheme.paint(hex.map(Color.init(hex:)), animated: motion.enabled("c:contact_" + name))
+    }
+
+    mutating func setColors(_ colors: [String], for name: String, animated: Bool? = nil) {
+        let key = "contact_" + name
+        motion.set(colors.count > 1 ? (animated ?? motion.enabled("c:" + key)) : motion.global, for: "c:" + key)
+        values[key] = .string(colors.first ?? "")
+        stops["c:" + key] = colors.count > 1 ? .array(colors.map(JSONValue.string)) : nil
+    }
+
+    /// The profile sheet has its own Save and Cancel. Send only the changed
+    /// stops, including explicit clears for gradients removed by a reset.
+    func changes(from saved: Self) -> [String: JSONValue] {
+        var changes = values.filter { saved.values[$0.key] != $0.value }
+        var patch = [String: JSONValue]()
+        for key in Set(saved.stops.keys).union(stops.keys) where saved.stops[key] != stops[key] {
+            let current = values[String(key.dropFirst(2))]?.string ?? ""
+            patch[key] = stops[key] ?? .array(current.isEmpty ? [] : [.string(current)])
+        }
+        if !patch.isEmpty { changes["color_stops"] = .object(patch) }
+        if motion != saved.motion { changes["color_motion_exceptions"] = .string(motion.csv) }
+        return changes
+    }
+}
+
+@available(iOS 17.0, *)
 struct TGEditCardAppearance: View {
     @ObservedObject var model: TGProfileModel
     @State private var draft = TGCardAppearance()
-    @State private var saved: [String: JSONValue]?
+    @State private var saved: TGCardAppearance?
+    @State private var editing: TGSettingRow?
     @State private var defaults: JSONValue?
     @State private var busy = false
     @State private var failed = false
@@ -56,29 +105,54 @@ struct TGEditCardAppearance: View {
                 ForEach([("background", "Fondo de cabecera"), ("text", "Texto de cabecera"), ("accent", "Acento del avatar"),
                          ("border_color", "Borde de cabecera")], id: \.0) { suffix, label in
                     HStack {
-                        ColorPicker(store.t(label), selection: Binding(get: {
-                            Color(hex: draft.text(suffix).isEmpty ? "#808080" : draft.text(suffix))
-                        }, set: { color in
-                            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-                            guard UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return }
-                            let rgb = [red, green, blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
-                            draft.values["contact_" + suffix] = .string(String(format: "#%02x%02x%02x", rgb[0], rgb[1], rgb[2]))
-                        }), supportsOpacity: false)
-                        Button(store.t("Default")) { draft.values["contact_" + suffix] = .string("") }
+                        Button {
+                            editing = .colour(key: "c:contact_" + suffix, label: store.t(label),
+                                              value: draft.text(suffix), fallback: suffix)
+                        } label: {
+                            HStack {
+                                Text(store.t(label))
+                                Spacer()
+                                Circle().fill(draft.style(suffix, fallback: .gray))
+                                    .frame(width: 28, height: 28)
+                                    .overlay(Circle().stroke(.tertiary))
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityValue(draft.colors(suffix).joined(separator: ", "))
+                        Button(store.t("Default")) { draft.setColors([], for: suffix) }
                             .buttonStyle(.borderless).disabled(draft.text(suffix).isEmpty)
                     }
                 }
                 ordering("section", "Secciones", TGCardAppearance.sections, protected: "settings")
                 ordering("action", "Botones", TGCardAppearance.actions, protected: "manage")
-                Button(store.t("Restaurar ficha predeterminada")) { draft = TGCardAppearance(defaults) }
+                Button(store.t("Restaurar ficha predeterminada")) {
+                    var reset = TGCardAppearance(defaults)
+                    reset.motion = draft.motion
+                    for key in draft.stops.keys where key.hasPrefix("c:") {
+                        reset.motion.set(reset.motion.global, for: key)
+                    }
+                    draft = reset
+                }
             } else if failed {
                 Button(store.t("Reintentar")) { Task { await load() } }
             } else { ProgressView() }
         }
+        .modifier(TGColorStopClock(enabled: draft.hasMotion && !store.theme.reduceMotion))
         .navigationTitle(store.t("Apariencia"))
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(store.t("Guardar")) { Task { await save() } }.disabled(saved == nil || busy || !validSizes)
+            }
+        }
+        .sheet(item: $editing) { row in
+            if case .colour(let key, let label, let start, let name) = row {
+                let initial = TGColourStops(key: key, start: start, end: "",
+                                            stored: TGColourStops.gradient(draft.stops[key]), fallback: "#808080")
+                TGColourEditor(store: store, title: label, initial: initial, animated: draft.motion.enabled(key)) { colors, animated in
+                    draft.setColors(colors, for: name, animated: animated)
+                    return true
+                }
             }
         }
         .task { await load() }
@@ -138,20 +212,20 @@ struct TGEditCardAppearance: View {
         guard let owner = model.account else { return }
         failed = false
         guard let value = await model.answer({ try await model.api.contactCardAppearance(account: .string(owner)) }),
-              let original = value["values"]?.object else { failed = true; return }
-        saved = original
+              value["values"]?.object != nil else { failed = true; return }
         defaults = value["defaults"]
-        draft = TGCardAppearance(value["values"])
+        draft = TGCardAppearance(value["values"], stops: value["color_stops"], options: value)
+        saved = draft
     }
 
     private func save() async {
         guard !busy, validSizes, let saved, let owner = model.account else { return }
         busy = true
         defer { busy = false }
-        let changes = draft.values.filter { saved[$0.key] != $0.value }
+        let changes = draft.changes(from: saved)
         guard let result = await model.answer({ try await model.api.contactCardAppearance(account: .string(owner), changes: .object(changes)) }),
               let values = result["values"] else { return }
-        model.profile?.card = TGCardAppearance(values)
+        model.profile?.card = TGCardAppearance(values, stops: result["color_stops"], options: result)
         dismiss()
     }
 }

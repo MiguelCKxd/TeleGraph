@@ -621,7 +621,7 @@ struct TGStickerExpandButton: View {
             Image(systemName: "chevron.up")
                 .font(.system(size: 20, weight: .medium))
                 .rotationEffect(.degrees(expanded ? 180 : 0))
-                .foregroundStyle(theme.text)
+                .foregroundStyle(theme.textStyle)
                 .frame(width: 44, height: 44)
                 .stickerGlass(theme, native: store.settings["advanced_features"]?["native_liquid_glass"]?.bool == true, in: Circle())
         }
@@ -695,7 +695,7 @@ struct TGStickerDock: ViewModifier {
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fieldHeight = $0 }
                 .background {
                     if modern && (height ?? 0) > 360 {
-                        theme.background.ignoresSafeArea(.container, edges: .top)
+                        theme.backdrop.ignoresSafeArea(.container, edges: .top)
                     }
                 }
             if let height {
@@ -918,7 +918,7 @@ struct TGStickerSheet: View {
                 }
             }
             .buttonStyle(.plain)
-            .foregroundStyle(theme.text)
+            .foregroundStyle(theme.textStyle)
             .frame(maxWidth: 354)
             .padding(.horizontal, 8).padding(.bottom, 8)
         }
@@ -934,7 +934,7 @@ struct TGStickerSheet: View {
                 .focused($searching)
                 .onChange(of: searching) { _, value in searchFocus?.wrappedValue = value }
                 .font(modern ? theme.font(.body) : theme.ems(1))
-                .foregroundStyle(theme.text)
+                .foregroundStyle(theme.textStyle)
                 .tint(theme.controlStrong)
                 .onChange(of: text) { _, value in active = nil; picker.search(value) }
                 .accessibilityLabel(store.t("Search packs, keywords or an emoji"))
@@ -990,9 +990,9 @@ struct TGStickerSheet: View {
     }
 
     private var resizeGesture: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global).onEnded { value in
+        DragGesture(minimumDistance: theme.presentation.gestures.drag(12), coordinateSpace: .global).onEnded { value in
             let change = value.predictedEndTranslation
-            guard abs(change.height) > 46, abs(change.height) > 1.5 * abs(change.width) else { return }
+            guard abs(change.height) > theme.presentation.gestures.swipe(46), abs(change.height) > 1.5 * abs(change.width) else { return }
             withAnimation(theme.spring) {
                 if change.height > 0 && !expanded { close() }
                 else { expand?(change.height < 0) }
@@ -1043,7 +1043,7 @@ struct TGStickerSheet: View {
             .frame(height: browsingPacks ? 62 : 44)
             .contentMargins(.horizontal, 10, for: .scrollContent)
             .buttonStyle(.plain)
-            .foregroundStyle(theme.text)
+            .foregroundStyle(theme.textStyle)
             .onChange(of: active) { _, choice in
                 guard let choice else { return }
                 withAnimation(theme.spring) {
@@ -1144,7 +1144,7 @@ struct TGStickerSheet: View {
             grid(TGStickerDoc.unique(picker.documents), createSticker: false)
             if picker.more {
                 Button(store.t("More")) { Task { await picker.runSearch(page: true) } }
-                    .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(theme.controlStrong)
+                    .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(theme.controlStrongStyle)
             }
         }
     }
@@ -1252,7 +1252,7 @@ struct TGStickerSheet: View {
                 browser
                     .clipShape(shape)
                     .background {
-                        shape.fill(theme.translucent && modern ? AnyShapeStyle(.regularMaterial) : theme.fill(theme.bar))
+                        shape.fill(theme.translucent && modern ? AnyShapeStyle(.regularMaterial) : theme.barFill)
                             .ignoresSafeArea(.container, edges: .bottom)
                     }
             } else if modern { modernBody } else { classicBody }
@@ -1304,7 +1304,7 @@ struct TGStickerSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrong)
+                        Button(store.t("Cancelar"), action: close).foregroundStyle(theme.controlStrongStyle)
                     }
                 }
         }
@@ -1375,7 +1375,7 @@ private struct TGStickerPage<Content: View>: View {
                 content(documents)
             } else if failed {
                 Button(store.t("Reintentar")) { retry += 1 }
-                    .foregroundStyle(theme.controlStrong).frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(theme.controlStrongStyle).frame(maxWidth: .infinity, minHeight: 44)
             } else {
                 LazyVGrid(columns: columns, spacing: 6) {
                     ForEach(0..<count, id: \.self) { _ in
@@ -1558,7 +1558,7 @@ struct TGPackSheet: View {
             }
             .padding(16)
         }
-        .foregroundStyle(theme.text)
+        .foregroundStyle(theme.textStyle)
     }
 
     var body: some View {
@@ -1570,7 +1570,7 @@ struct TGPackSheet: View {
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button(store.t("Cerrar")) { then {} }.foregroundStyle(theme.controlStrong)
+                                Button(store.t("Cerrar")) { then {} }.foregroundStyle(theme.controlStrongStyle)
                             }
                         }
                 }
@@ -1600,6 +1600,7 @@ struct TGPackSheet: View {
 /// the hold never comes; here the hold runs alongside and the tap that ends it is dropped.
 @available(iOS 17.0, *)
 struct TGTapHold: ViewModifier {
+    @Environment(\.tgTheme) private var theme
     let minimum: Double
     let tap: () -> Void
     let hold: (() -> Void)?
@@ -1608,7 +1609,7 @@ struct TGTapHold: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onTapGesture { if held { held = false } else { tap() } }
-            .simultaneousGesture(LongPressGesture(minimumDuration: minimum)
+            .simultaneousGesture(LongPressGesture(minimumDuration: theme.presentation.gestures.hold(minimum))
                 .onChanged { _ in held = false }
                 .onEnded { _ in
                     guard let hold else { return }

@@ -89,6 +89,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
@@ -118,17 +120,19 @@ private fun TGTheme.named(name: String): Color = when (name) {
     "muted" -> muted
     "line" -> line
     "chatSeparator" -> chatSeparatorColor
+    "missedCall" -> missedCall
     else -> text
 }
 
 private fun Modifier.settingSwatch(row: TGSettingRow.Colour, theme: TGTheme): Modifier {
+    theme.brush(row.paletteKey)?.let { return tgBrush(it) }
     val paint = when (row.key) {
-        "s:accent_end_color" -> theme.accentPaint
-        "s:bubble_in_end_color" -> theme.incomingPaint
-        "s:bubble_out_end_color" -> theme.outgoingPaint
+        "s:accent_color", "s:accent_end_color" -> theme.accentPaint
+        "s:bubble_in_color", "s:bubble_in_end_color" -> theme.incomingPaint
+        "s:bubble_out_color", "s:bubble_out_end_color" -> theme.outgoingPaint
         else -> null
     }
-    return paint?.let { background(it.brush) } ?: background(tgHex(row.value) ?: theme.named(row.fallback))
+    return paint?.let { tgBrush(it.brush) } ?: background(tgHex(row.value) ?: theme.named(row.fallback))
 }
 
 private fun tgHex(value: String): Color? = runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrNull()
@@ -173,9 +177,9 @@ private fun TGSettingsRetry(store: TGStore, settings: TGSettings, modern: Boolea
     val theme = LocalTGTheme.current
     Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(store.t("Error"), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+        Text(store.t("Error"), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
         if (modern) TextButton({ store.launch { settings.load() } }) {
-            Text(store.t("Retry"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+            Text(store.t("Retry"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
         } else TGButton(store.t("Retry"), { store.launch { settings.load() } })
     }
 }
@@ -205,7 +209,7 @@ internal fun TGSettingsScreen(store: TGStore, tab: TGSettingsTab?, openChat: (TG
                 if (!LocalTGTabRoot.current) TGSymbolButton("<", store.t("Volver"), close)
                 TGBarTitle(store.t("Ajustes"))
             }
-            Box(Modifier.fillMaxWidth().background(theme.bar).tgSeparator(theme, "solid", color = theme.line)
+            Box(Modifier.fillMaxWidth().tgPanel(theme).tgSeparator(theme, "solid", color = theme.line)
                 .padding(horizontal = theme.emDp(0.6f), vertical = theme.emDp(0.5f))) {
                 TGInput(state.query, { settings.search(it) }, placeholder = store.t("Buscar en ajustes"), action = ImeAction.Search)
             }
@@ -225,7 +229,7 @@ internal fun TGSettingsScreen(store: TGStore, tab: TGSettingsTab?, openChat: (TG
                     Column(Modifier.fillMaxWidth().tgSeparator(theme, "dashed", color = theme.line)
                         .padding(horizontal = theme.emDp(0.8f), vertical = theme.emDp(0.6f)),
                         verticalArrangement = Arrangement.spacedBy(theme.emDp(0.45f))) {
-                        if (title.isNotEmpty()) Text(title, style = theme.small(0.95f, theme.strong, bold = true), modifier = Modifier.semantics { heading() })
+                        if (title.isNotEmpty()) Text(title, style = theme.small(0.95f, theme.title, bold = true, brush = theme.titleBrush), modifier = Modifier.semantics { heading() })
                         section.rows.forEach { row -> TGClassicSettingRow(store, settings, row) { focus.clearFocus() } }
                     }
                 }
@@ -264,22 +268,27 @@ private fun Modifier.settingAccessibility(store: TGStore, settings: TGSettings, 
 private fun TGClassicSettingRow(store: TGStore, settings: TGSettings, row: TGSettingRow, leave: () -> Unit) {
     val theme = LocalTGTheme.current
     val links = LocalUriHandler.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val tap: () -> Unit = {
         leave()
         // «Política de privacidad» is a page of the web, opened by the system.
-        if (row.key == "a:privacy") runCatching { links.openUri(TG_PRIVACY_URL) } else store.launch { settings.tap(row) }
+        when (row.key) {
+            "a:privacy" -> runCatching { links.openUri(TG_PRIVACY_URL) }
+            "a:home_icons" -> if (!TGHomeIcons.openEditor(context)) store.showToast(store.t("Error"))
+            else -> store.launch { settings.tap(row) }
+        }
     }
     val line: @Composable (@Composable () -> Unit) -> Unit = { control ->
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(theme.emDp(0.4f)),
             verticalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
-            Text(row.label, style = theme.small(0.95f, theme.text), modifier = Modifier.weight(1f).align(Alignment.CenterVertically))
+            Text(row.label, style = theme.small(0.95f, theme.text, brush = theme.textBrush), modifier = Modifier.weight(1f).align(Alignment.CenterVertically))
             control()
         }
     }
     // A long value goes under its label instead of squeezing it into a narrow column.
     val stacked: @Composable (String, @Composable () -> Unit) -> Unit = { shown, control ->
         if (theme.scale >= 1.35f || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f || row.label.length + shown.length > 36) Column(verticalArrangement = Arrangement.spacedBy(theme.emDp(0.2f))) {
-            Text(row.label, style = theme.small(0.95f, theme.text))
+            Text(row.label, style = theme.small(0.95f, theme.text, brush = theme.textBrush))
             control()
         } else line(control)
     }
@@ -316,7 +325,7 @@ private fun TGClassicSettingRow(store: TGStore, settings: TGSettings, row: TGSet
             is TGSettingRow.Button -> if (row.shown.isNotEmpty()) line {
                 Box(Modifier.size(44.dp).clickable(role = Role.Button, onClickLabel = row.label, onClick = tap)
                     .semantics { contentDescription = row.label }, contentAlignment = Alignment.Center) {
-                    TGReactionEmoji(store, row.shown, theme.small(1.2f, theme.text), 24.dp)
+                    TGReactionEmoji(store, row.shown, theme.small(1.2f, theme.text, brush = theme.textBrush), 24.dp)
                 }
             }
             else TGButton(row.label, tap, danger = row.danger)
@@ -381,17 +390,17 @@ internal fun TGModernSettingsScreen(store: TGStore, tab: TGSettingsTab?, openCha
     val tabs = TGSettingsTab.entries
     val selected = tabs.indexOf(state.tab)
     TGModernMaterial {
-        Column(Modifier.fillMaxSize().background(theme.background)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(theme.fill(theme.bar)).padding(horizontal = 4.dp),
+        Column(Modifier.fillMaxSize().tgBackground(theme)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 // 4.0.1: a bottom tab's base has no way back.
                 if (!LocalTGTabRoot.current) IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, store.t("Volver"), tint = theme.controlStrong) }
                 else androidx.compose.foundation.layout.Spacer(Modifier.padding(start = 12.dp))
-                Text(store.t("Ajustes"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.strong), maxLines = tgReadableLines(),
+                Text(store.t("Ajustes"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush), maxLines = tgReadableLines(),
                     modifier = Modifier.weight(1f).semantics { heading() })
             }
             Row(
-                Modifier.background(theme.fill(theme.bar)).padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().heightIn(min = 44.dp)
+                Modifier.tgPanel(theme, theme.fill(theme.bar)).padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().heightIn(min = 44.dp)
                     .clip(theme.modernFieldShape).background(theme.panel).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -436,7 +445,7 @@ internal fun TGModernSettingsScreen(store: TGStore, tab: TGSettingsTab?, openCha
                                 settings.select(item)
                             }
                         }, text = {
-                            Text(store.t(item.label), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.title else theme.secondary))
+                            Text(store.t(item.label), style = theme.style(TGTextStyle.SUBHEADLINE, bold = on, color = if (on) theme.title else theme.secondary, brush = if (on) theme.titleBrush else theme.secondaryBrush))
                         })
                     }
                 }
@@ -452,13 +461,13 @@ internal fun TGModernSettingsScreen(store: TGStore, tab: TGSettingsTab?, openCha
                             Spacer(Modifier.size(10.dp))
                         }
                         if (!state.loaded || sections != null) {
-                            Text(store.t(if (!state.loaded) "Cargando..." else "Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                            Text(store.t(if (!state.loaded) "Cargando..." else "Sin resultados."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                         }
                     }
                 } else itemsIndexed(sections.orEmpty(), key = { index, _ -> "${state.tab}-$index-$searching" }) { _, (title, section) ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (title.isNotEmpty()) {
-                            Text(title, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), modifier = Modifier.semantics { heading() }.padding(start = 16.dp))
+                            Text(title, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush), modifier = Modifier.semantics { heading() }.padding(start = 16.dp))
                         }
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(theme.panel)) {
                             section.rows.forEachIndexed { index, row ->
@@ -482,10 +491,15 @@ internal fun TGModernSettingsScreen(store: TGStore, tab: TGSettingsTab?, openCha
 private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSettingRow, touched: () -> Unit) {
     val theme = LocalTGTheme.current
     val links = LocalUriHandler.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val tap: () -> Unit = {
         touched()
         // «Política de privacidad» is a page of the web, opened by the system.
-        if (row.key == "a:privacy") runCatching { links.openUri(TG_PRIVACY_URL) } else store.launch { settings.tap(row) }
+        when (row.key) {
+            "a:privacy" -> runCatching { links.openUri(TG_PRIVACY_URL) }
+            "a:home_icons" -> if (!TGHomeIcons.openEditor(context)) store.showToast(store.t("Error"))
+            else -> store.launch { settings.tap(row) }
+        }
     }
     val padding = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
     val chevron: @Composable () -> Unit = {
@@ -498,7 +512,7 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(row.label, style = theme.style(TGTextStyle.BODY))
-                    if (row.note.isNotEmpty()) Text(row.note, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                    if (row.note.isNotEmpty()) Text(row.note, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
                 }
                 Spacer(Modifier.width(12.dp))
                 // 5.1: greyed in its place while its value is still on its way.
@@ -511,11 +525,11 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
                 if (theme.scale >= 1.35f || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f) {
                     Column(target) {
                         Text(row.label, style = theme.style(TGTextStyle.BODY))
-                        Text(row.shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                        Text(row.shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                     }
                 } else Row(target, verticalAlignment = Alignment.CenterVertically) {
                     Text(row.label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                    Text(row.shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Text(row.shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(start = 12.dp).widthIn(max = 200.dp))
                     chevron()
                 }
@@ -529,7 +543,7 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
                 Column(padding) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(row.label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                        Text(shownValue.roundToInt().toString(), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong),
+                        Text(shownValue.roundToInt().toString(), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush),
                             modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClickLabel = row.label, onClick = tap)
                                 .padding(horizontal = 8.dp, vertical = 4.dp))
                     }
@@ -557,7 +571,7 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
                         .border(1.dp, theme.line, CircleShape))
                     if (row.value.isNotEmpty()) TextButton({ store.launch { settings.colour(row, "") } },
                         modifier = Modifier.semantics { contentDescription = store.t("Restablecer") + ": " + row.label }) {
-                        Text(store.t("Restablecer"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                        Text(store.t("Restablecer"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     } else Spacer(Modifier.width(6.dp))
                     chevron()
                 }
@@ -582,15 +596,15 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
             }
             is TGSettingRow.Info -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(padding), verticalAlignment = Alignment.CenterVertically) {
                 Text(row.label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                Text(row.shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary), textAlign = TextAlign.End,
+                Text(row.shown, style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush), textAlign = TextAlign.End,
                     modifier = Modifier.padding(start = 12.dp).widthIn(max = 220.dp))
             }
-            is TGSettingRow.Note -> Text(row.text, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary), modifier = padding)
+            is TGSettingRow.Note -> Text(row.text, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush), modifier = padding)
             is TGSettingRow.Link -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = tap).then(padding),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(row.label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
                 if (row.value.isNotEmpty()) {
-                    Text(row.value, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong), modifier = Modifier.padding(start = 12.dp))
+                    Text(row.value, style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush), modifier = Modifier.padding(start = 12.dp))
                 }
                 chevron()
             }
@@ -598,7 +612,7 @@ private fun TGModernSettingRow(store: TGStore, settings: TGSettings, row: TGSett
                 .semantics { if (row.colors.isEmpty()) contentDescription = row.label + ": " + store.t("Default") },
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(row.label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                if (row.colors.isEmpty()) Text(store.t("Default"), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                if (row.colors.isEmpty()) Text(store.t("Default"), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
                 else TGSwatch(row.colors, 26.dp)
                 Spacer(Modifier.width(6.dp))
                 chevron()
@@ -634,7 +648,7 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
         is TGSettingsSheet.Choose -> key(sheet) {
             TGSettingList(store, modern, sheet.row.label, sheet.row.options.map { option ->
                 TGSettingItem(option.label, chosen = option.value == sheet.row.value) { settings.choose(sheet.row, option) }
-            }, gone)
+            }, gone, search = sheet.row.key == "p:translation_language")
         }
         is TGSettingsSheet.Prompt -> key(sheet) { TGSettingPrompt(store, settings, sheet, modern, gone) }
         is TGSettingsSheet.Colour -> key(sheet) { TGSettingColour(store, settings, sheet.row, modern, gone) }
@@ -666,6 +680,13 @@ private fun TGSettingsSheets(store: TGStore, settings: TGSettings, modern: Boole
         }
         TGSettingsSheet.TabOrder -> TGTabEditor(store, settings, gone)
         TGSettingsSheet.ListHeader -> TGHeaderEditor(store, settings, gone)
+        is TGSettingsSheet.Menu -> key(sheet) {
+            TGActionMenu.entries.firstOrNull { it.field == sheet.field }?.let { menu ->
+                TGMenuEditor(store, menu, sheet.initial, modern, gone) { value ->
+                    settings.current() && settings.set("p:" + menu.field, value) && settings.current()
+                }
+            }
+        }
         TGSettingsSheet.Folders -> key(sheet) { TGFoldersScreen(store, modern, gone) }
         TGSettingsSheet.News -> key(sheet) { TGNewsSettingsScreen(store, modern, gone) }
         is TGSettingsSheet.Pick -> key(sheet) {
@@ -733,7 +754,7 @@ internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items
             LazyColumn(Modifier.weight(1f, fill = false).tgSheetCap(0.7f),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
                 if (note.isNotEmpty()) item("note") {
-                    Text(note, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary),
+                    Text(note, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush),
                         modifier = Modifier.padding(horizontal = 8.dp).padding(top = 4.dp, bottom = 8.dp))
                 }
                 if (search) item("search") { TGComposeField(store.t("Buscar"), query, { query = it }, modern = true, capitalize = false) }
@@ -743,8 +764,9 @@ internal fun TGSettingList(store: TGStore, modern: Boolean, title: String, items
                         .semantics { selected = item.chosen }.padding(horizontal = 8.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(item.text, style = theme.style(TGTextStyle.BODY, color = if (item.danger) theme.danger else theme.text),
-                            modifier = Modifier.weight(1f))
-                        if (item.chosen) Text("✓", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                            textAlign = theme.presentation.menuAlign.text, modifier = Modifier.weight(1f))
+                        if (theme.presentation.menuAlign != TGContentAlign.Auto) Spacer(Modifier.width(8.dp))
+                        if (item.chosen) Text("✓", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                 }
             }
@@ -781,7 +803,7 @@ internal fun TGSettingQuestion(store: TGStore, modern: Boolean, text: String, da
             AlertDialog(
                 onDismissRequest = onGone,
                 containerColor = theme.panel,
-                title = { Text(text, style = theme.style(TGTextStyle.BODY, color = theme.strong)) },
+                title = { Text(text, style = theme.style(TGTextStyle.BODY, color = theme.title, brush = theme.titleBrush)) },
                 confirmButton = {
                     TextButton({
                         onGone()
@@ -792,7 +814,7 @@ internal fun TGSettingQuestion(store: TGStore, modern: Boolean, text: String, da
                     }
                 },
                 dismissButton = {
-                    TextButton(onGone) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong)) }
+                    TextButton(onGone) { Text(store.t("Cancelar"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush)) }
                 },
             )
         }
@@ -810,29 +832,97 @@ private fun TGSettingPrompt(store: TGStore, settings: TGSettings, prompt: TGSett
     }
 }
 
-/** A colour: any of the spectrum or one typed as #rrggbb (TGColourPicker.kt), or the theme's own again. */
+/** Native free colours only. Telegram's own palette editors keep their server limits and meanings. */
 @Composable
 private fun TGSettingColour(store: TGStore, settings: TGSettings, row: TGSettingRow.Colour, modern: Boolean, onGone: () -> Unit) {
     val theme = LocalTGTheme.current
-    var text by remember { mutableStateOf(row.value) }
-    // 5.1: while the field holds a colour half typed («#3a»), «Guardar» saved the last whole one without saying so.
-    var typing by remember { mutableStateOf(true) }
-    val shown = tgHex(text.trim()) ?: if (text.isBlank()) theme.named(row.fallback) else null
-    val ready = typing && (text.isBlank() || TG_COLOR.matches(text.trim()))
-    TGComposeForm(store, row.label, store.t("Guardar"), modern, ready, { settings.colour(row, text) }, onGone) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(if (modern) 12.dp else 4.dp))
-            .background(shown ?: Color.Transparent).border(1.dp, theme.line, RoundedCornerShape(if (modern) 12.dp else 4.dp)),
-            contentAlignment = Alignment.Center) {
-            if (text.isBlank()) Text(store.t("Default"), style = theme.style(TGTextStyle.FOOTNOTE,
-                color = if ((shown ?: theme.background).luminance() > 0.5f) Color.Black else Color.White))
+    val fallback = theme.named(row.fallback)
+    val hex = remember(fallback) { "#%06x".format(java.util.Locale.ROOT, fallback.toArgb() and 0xffffff) }
+    val original = remember(row) { settings.colourStops(row) }
+    var animate by remember(row) { mutableStateOf(settings.colorMotion().on(row.paletteKey)) }
+    var colors by remember(row) { mutableStateOf(when {
+        !row.end || original.size >= 2 -> original
+        else -> listOf(original.firstOrNull() ?: hex, row.value.takeIf(TG_COLOR::matches) ?: hex)
+    }) }
+    var typing by remember(row) { mutableStateOf(true) }
+    var changed by remember(row) { mutableStateOf(false) }
+    val ready = typing && colors.all(TG_COLOR::matches)
+    TGComposeForm(store, row.label, store.t("Guardar"), modern, ready, { !changed || settings.colours(row, colors, animate) }, onGone) {
+        TGPaletteControls(store, row.label, modern, colors, fallback, typing, { typing = it }, row.end,
+            animate = animate, onMotion = { animate = it; changed = true }) {
+            colors = it
+            changed = true
         }
-        TGColourSpectrum(text, theme.named(row.fallback), modern, row.label, onValid = { typing = it }) { text = it }
-        if (row.value.isNotEmpty() || text.isNotBlank()) {
-            val restore = { text = ""; typing = true }
-            if (modern) TextButton(restore) {
-                Text(store.t("Restablecer"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
-            } else TGButton(store.t("Restablecer"), restore)
+    }
+}
+
+/** The local contact card also uses these controls but keeps all edits in its parent draft. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TGPaletteControls(
+    store: TGStore, label: String, modern: Boolean, colors: List<String>, fallback: Color,
+    typing: Boolean, onValid: (Boolean) -> Unit, selectEnd: Boolean = false,
+    animate: Boolean = false, onMotion: ((Boolean) -> Unit)? = null, change: (List<String>) -> Unit,
+) {
+    val theme = LocalTGTheme.current
+    val hex = remember(fallback) { "#%06x".format(java.util.Locale.ROOT, fallback.toArgb() and 0xffffff) }
+    var index by remember { mutableStateOf(if (selectEnd && colors.isNotEmpty()) colors.lastIndex else 0) }
+    var revision by remember { mutableStateOf(0) }
+    val values = colors.ifEmpty { listOf(hex) }
+    val swatch = values.map { tgHex(it) ?: fallback }
+    val shape = RoundedCornerShape(if (modern) 12.dp else 4.dp)
+    val preview = remember(swatch, animate, theme.gradientClock) {
+        when {
+            swatch.size == 1 -> SolidColor(swatch.first())
+            animate -> tgGradient(swatch, theme.gradientClock)
+            else -> Brush.horizontalGradient(swatch)
         }
+    }
+    Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(shape)
+        .tgBrush(preview)
+        .border(1.dp, theme.line, shape), contentAlignment = Alignment.Center) {
+        if (colors.isEmpty()) Text(store.t("Default"), style = theme.style(TGTextStyle.FOOTNOTE,
+            color = if (fallback.luminance() > 0.5f) Color.Black else Color.White))
+    }
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        values.forEachIndexed { at, color ->
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                TGColorSwatch(color, index == at, store.t("Color") + " ${at + 1} · $color") {
+                    if (typing) index = at
+                }
+            }
+        }
+        if (values.size < 4) TGSymbolButton("+", store.t("Add"), {
+            val hsv = FloatArray(3)
+            android.graphics.Color.colorToHSV(swatch.last().toArgb(), hsv)
+            change(values + tgHsvHex((hsv[0] + 45f) % 360f, maxOf(0.25f, hsv[1]), maxOf(0.4f, hsv[2])))
+            index = values.size
+        }, enabled = typing)
+        if (values.size > 1) TGSymbolButton("−", store.t("Remove"), {
+            change(colors.filterIndexed { at, _ -> at != index })
+            index = minOf(index, colors.lastIndex - 1)
+            onValid(true)
+            revision++
+        })
+    }
+    if (values.size > 1 && onMotion != null) TGComposeToggle(store.t("Animate gradient"), animate, onMotion, modern)
+    // A partial HEX closes neither the editor nor the current stop. Explicit removal/reset discards it.
+    key(index, revision) {
+        TGColourSpectrum(colors.getOrNull(index).orEmpty(), fallback, modern, label, onValid = onValid) { color ->
+            change(values.mapIndexed { at, old -> if (at == index) color else old })
+        }
+    }
+    if (colors.isNotEmpty() || !typing) {
+        val restore = {
+            change(emptyList())
+            index = 0
+            revision++
+            onValid(true)
+        }
+        if (modern) TextButton(restore) {
+            Text(store.t("Restablecer"), style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
+        } else TGButton(store.t("Restablecer"), restore)
     }
 }
 
@@ -871,7 +961,7 @@ private fun TGSettingReaction(store: TGStore, settings: TGSettings, sheet: TGSet
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             grid(sheet.standard)
             if (sheet.custom.isNotEmpty()) {
-                Text(store.t("Custom emoji"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+                Text(store.t("Custom emoji"), style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted))
                 grid(sheet.custom)
             }
         }
@@ -903,16 +993,16 @@ private fun TGSettingStatus(store: TGStore, settings: TGSettings, sheet: TGSetti
             if (lines == null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (modern) CircularProgressIndicator(color = theme.secondary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                 else TGSpinner(theme.muted)
-                Text(store.t("Cargando..."), style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                Text(store.t("Cargando..."), style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
             } else lines.forEach { line ->
                 Text(line.text, style = when (line.kind) {
                     "error" -> theme.style(TGTextStyle.BODY, color = theme.danger)
-                    "muted" -> theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary)
+                    "muted" -> theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush)
                     else -> theme.style(TGTextStyle.BODY)
                 })
             }
             Text(store.t("Esta comprobación consulta el registro. No envía una notificación de prueba."),
-                style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
         }
     }
     if (!modern) {
@@ -927,7 +1017,7 @@ private fun TGSettingStatus(store: TGStore, settings: TGSettings, sheet: TGSetti
     } else {
         TGToolModernSheet(state, store.t("Comprobar notificaciones"), store.t("Close"), close, onGone, trailing = {
             TextButton(refresh, enabled = sheet.lines != null) {
-                Text(store.t("Actualizar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                Text(store.t("Actualizar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
             }
         }) {
             Box(Modifier.weight(1f, fill = false).tgSheetCap(0.7f).padding(horizontal = 20.dp).padding(bottom = 24.dp)) { content() }
@@ -972,7 +1062,7 @@ private fun TGSettingHistory(store: TGStore, settings: TGSettings, sheet: TGSett
                 }
             } else {
                 Text(store.t(if (downloads) "No hay descargas." else "No hay notificaciones recientes."),
-                    style = theme.style(TGTextStyle.BODY, color = theme.secondary))
+                    style = theme.style(TGTextStyle.BODY, color = theme.secondary, brush = theme.secondaryBrush))
             } }
             itemsIndexed(sheet.rows, key = { index, row -> row.id?.let { "id-$it" } ?: "at-$index" }) { _, row ->
                 val id = row.id
@@ -986,7 +1076,7 @@ private fun TGSettingHistory(store: TGStore, settings: TGSettings, sheet: TGSett
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (sheet.selecting && id != null) {
-                            Text(if (chosen) "[x] " else "[ ] ", style = theme.style(TGTextStyle.BODY, color = theme.controlStrong))
+                            Text(if (chosen) "[x] " else "[ ] ", style = theme.style(TGTextStyle.BODY, color = theme.controlStrong, brush = theme.controlStrongBrush))
                         }
                         // 4.1: what the entry was, at a glance: the picture, or the kind of file or a bell.
                         if (row.thumbnail != null || row.symbol != null) TGHistoryPicture(row, modern)
@@ -998,7 +1088,7 @@ private fun TGSettingHistory(store: TGStore, settings: TGSettings, sheet: TGSett
                             }
                         }
                     }
-                    if (row.line.isNotEmpty()) Text(row.line, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary))
+                    if (row.line.isNotEmpty()) Text(row.line, style = theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush))
                     if (!sheet.selecting) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (downloads) action(store.t("Ir a la descarga"), false, true) { settings.goToDownload(row) }
                         if (id != null) action(store.t("Delete"), true, true) { store.launch { settings.delete(sheet.kind, listOf(id)) } }
@@ -1045,7 +1135,7 @@ private fun TGHistoryPicture(row: TGHistoryRow, modern: Boolean) {
                 Icon(if (row.symbol == "bell") Icons.Filled.Notifications else Icons.Filled.Create, null,
                     tint = theme.controlStrong, modifier = Modifier.size(22.dp))
             } else {
-                Text(extension, style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.controlStrong), maxLines = 1)
+                Text(extension, style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush), maxLines = 1)
             }
         }
     }
@@ -1080,7 +1170,7 @@ private fun TGSettingPeriod(store: TGStore, settings: TGSettings, kind: String, 
 private fun TGSettingRadio(label: String, options: List<TGSettingOption>, chosen: String, choose: (String) -> Unit, modern: Boolean) {
     val theme = LocalTGTheme.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (label.isNotEmpty()) Text(label, style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+        if (label.isNotEmpty()) Text(label, style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted))
         if (modern) {
             Column(Modifier.clip(RoundedCornerShape(12.dp)).background(theme.text.copy(alpha = 0.06f))) {
                 options.forEach { option ->
@@ -1088,7 +1178,7 @@ private fun TGSettingRadio(label: String, options: List<TGSettingOption>, chosen
                         .semantics { selected = option.value == chosen }.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(option.label, style = theme.style(TGTextStyle.BODY), modifier = Modifier.weight(1f))
-                        if (option.value == chosen) Text("✓", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+                        if (option.value == chosen) Text("✓", style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong, brush = theme.controlStrongBrush))
                     }
                 }
             }
@@ -1211,11 +1301,11 @@ private fun TGPrivacyForm(store: TGStore, settings: TGSettings, start: TGPrivacy
                 val chats = if (allow) rule.allowChats else rule.denyChats
                 val title = t(if (allow) "Always allow" else "Never allow")
                 Text(title + if (list.isEmpty() && chats == 0) "" else " · ${list.size + chats}",
-                    style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary) else theme.small(0.85f, theme.muted))
+                    style = if (modern) theme.style(TGTextStyle.FOOTNOTE, color = theme.secondary, brush = theme.secondaryBrush) else theme.small(0.85f, theme.muted))
                 // 5.1: keyed, so removing one person does not redraw (and re-measure) everyone after it.
                 list.forEach { person -> key(person.id) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(person.name, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(0.95f, theme.text),
+                        Text(person.name, style = if (modern) theme.style(TGTextStyle.BODY) else theme.small(0.95f, theme.text, brush = theme.textBrush),
                             modifier = Modifier.weight(1f))
                         TGButton(t("Remove"), {
                             rule = if (allow) rule.copy(allow = rule.allow - person) else rule.copy(deny = rule.deny - person)
@@ -1295,7 +1385,7 @@ private fun TGTabEditor(store: TGStore, settings: TGSettings, gone: () -> Unit) 
     }
     TGModernMaterial {
         AlertDialog(onDismissRequest = close, containerColor = theme.panel,
-            title = { Text(store.t("Tab order"), style = theme.style(TGTextStyle.HEADLINE, bold = true)) },
+            title = { Text(store.t("Tab order"), style = theme.style(TGTextStyle.HEADLINE, bold = true, color = theme.title, brush = theme.titleBrush)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     (order + TGTab.entries.filterNot { it in order }).forEach { tab -> key(tab) {

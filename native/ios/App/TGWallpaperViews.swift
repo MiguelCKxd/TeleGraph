@@ -39,7 +39,7 @@ struct TGMessageBody: View {
             VStack(alignment: .leading, spacing: modern ? 3 : 2) {
                 TGRichTextView(store: store, conversation: conversation, text: original ? message.body : translation.text,
                                formats: original ? message.formats : translation.formats, font: font, ink: ink, linkColor: linkColor,
-                               emoji: original ? message.emoji : [], quoteStyle: quoteStyle, messageID: message.id)
+                               emoji: original ? message.emoji : [], quoteStyle: quoteStyle, messageID: message.id, outgoing: message.out)
                 Button { conversation.toggleOriginal(message.id) } label: {
                     Text(original ? store.t("Translation") : store.t("Translation") + " · " + store.t("Show original"))
                         .font(modern ? theme.font(.footnote) : theme.ems(0.78)).foregroundStyle(quiet)
@@ -49,19 +49,73 @@ struct TGMessageBody: View {
         } else if (store.asciiText || (message.formats.isEmpty && message.emoji.isEmpty)),
                   !store.textLinks || !TGTextLink.mayContainLink(message.body) {
             if let room {
-                (Text(message.body) + room.text).font(font).foregroundStyle(ink).tgMessageText(theme)
+                (Text(message.body) + room.text).font(font).foregroundStyle(theme.messageStyle(out: message.out, ink: ink)).tgMessageText(theme)
+                    .tgTextAlignment(theme, .message, width: nil)
                     .accessibilityLabel(message.body)
             } else {
-                Text(message.body).font(font).foregroundStyle(ink).tgMessageText(theme)
+                Text(message.body).font(font).foregroundStyle(theme.messageStyle(out: message.out, ink: ink)).tgMessageText(theme)
+                    .tgTextAlignment(theme, .message, width: nil)
             }
         } else {
             TGRichTextView(store: store, conversation: conversation, text: message.body, formats: message.formats, font: font, ink: ink,
-                           linkColor: linkColor, emoji: message.emoji, quoteStyle: quoteStyle, messageID: message.id)
+                           linkColor: linkColor, emoji: message.emoji, quoteStyle: quoteStyle, messageID: message.id, outgoing: message.out)
         }
     }
 }
 
 // MARK: the background behind a chat's messages
+
+/// Use the actual image already displayed by this conversation. The upper
+/// edge shares its bitmap and parallax source, with no second download,
+/// decoding pass, wallpaper refresh or motion subscription.
+@available(iOS 17.0, *)
+struct TGChatHeaderArt: PreferenceKey {
+    struct Sample {
+        let image: UIImage
+        let dim: Color
+        let pattern: Bool
+        let tilt: TGTilt?
+        let bounds: Anchor<CGRect>
+    }
+    struct Bubble {
+        let bounds: Anchor<CGRect>
+        let shape: AnyShape
+    }
+    struct Value {
+        var art: Sample?
+        var bubbles: [Bubble] = []
+    }
+    static var defaultValue: Value { Value() }
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let next = nextValue()
+        if let art = next.art { value.art = art }
+        value.bubbles.append(contentsOf: next.bubbles)
+    }
+}
+
+@available(iOS 17.0, *)
+extension EnvironmentValues {
+    @Entry var tgShareChatArt = false
+}
+
+@available(iOS 17.0, *)
+struct TGHeaderArtLayer: View {
+    let sample: TGChatHeaderArt.Sample
+    let size: CGSize
+
+    private var photo: some View {
+        Image(uiImage: sample.image).resizable().scaledToFill()
+            .frame(width: size.width, height: size.height)
+            .overlay(sample.dim)
+    }
+    var body: some View {
+        if let tilt = sample.tilt {
+            TGTiltLayer(tilt: tilt, size: size, moving: true) { photo }
+        } else {
+            photo
+        }
+    }
+}
 
 /// The picture or pattern files already read, by address (the last few).
 @available(iOS 17.0, *)
@@ -275,13 +329,13 @@ struct TGIncomingFill: View {
     @Environment(\.tgIncomingField) private var field
 
     @ViewBuilder private var paint: some View {
-        if let gradient = theme.incomingPaint { gradient.style }
+        if let gradient = theme.incomingPaint { Rectangle().fill(gradient.fill) }
         else { fill }
     }
 
     var body: some View {
         if let field {
-            theme.background.overlay(alignment: .topLeading) {
+            theme.backdrop.overlay(alignment: .topLeading) {
                 if let image = field.image, field.viewport.width > 0, field.viewport.height > 0 {
                     let rect = field.viewport
                     let space = field.space
@@ -356,6 +410,7 @@ struct TGWallpaperPicture: View {
     @State private var ownTilt = TGTilt()
     @Environment(\.tgSharedTilt) private var sharedTilt
     private var tilt: TGTilt { sharedTilt ?? ownTilt }
+    @Environment(\.tgShareChatArt) private var shareHeader
 
     private var moving: Bool { motion && !theme.reduceMotion }
 
@@ -367,6 +422,10 @@ struct TGWallpaperPicture: View {
             }
             .frame(width: size.width, height: size.height)
             .clipped()
+            .anchorPreference(key: TGChatHeaderArt.self, value: .bounds) { bounds in
+                guard shareHeader, let image = bitmap(size) else { return .init() }
+                return .init(art: .init(image: image, dim: .clear, pattern: vector, tilt: moving ? tilt : nil, bounds: bounds))
+            }
             .task(id: vector ? "\(TGWallpaperCache.drawnKey(url, size, scale))|\(loadedAsset == TGWallpaperCache.asset(url))" : "") { await draw(size) }
         }
         .allowsHitTesting(false)
@@ -791,7 +850,7 @@ private struct TGWallpaperGallery: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
             }
-            if shown.isEmpty { Text(store.t("No backgrounds available")).foregroundStyle(theme.secondary) }
+            if shown.isEmpty { Text(store.t("No backgrounds available")).foregroundStyle(theme.secondaryStyle) }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
                 ForEach(shown) { record in
                     Button { wallpapers.then { wallpapers.pick(chat, record) } } label: {
@@ -815,7 +874,7 @@ private struct TGWallpaperGallery: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button(store.t("Cancelar")) { wallpapers.sheet = nil }.foregroundStyle(theme.controlStrong)
+                            Button(store.t("Cancelar")) { wallpapers.sheet = nil }.foregroundStyle(theme.controlStrongStyle)
                         }
                     }
             }
@@ -1030,7 +1089,7 @@ struct TGIncomingPreference: View {
             }
             if let error { Text(error).font(.footnote).foregroundStyle(theme.danger) }
         }
-        .foregroundStyle(theme.text)
+        .foregroundStyle(theme.textStyle)
         .tint(theme.controlStrong)
         .disabled(changing)
     }
@@ -1057,7 +1116,7 @@ private struct TGWallpaperChoices: View {
             NavigationStack {
                 List {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        Button(item.text) { wallpapers.then(item.work) }.foregroundStyle(theme.text)
+                        Button(item.text) { wallpapers.then(item.work) }.foregroundStyle(theme.textStyle)
                     }
                     .listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
                     adaptation.listRowBackground(Rectangle().fill(theme.fill(theme.panel)))
@@ -1068,7 +1127,7 @@ private struct TGWallpaperChoices: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(store.t("Cancelar")) { wallpapers.sheet = nil }.foregroundStyle(theme.controlStrong)
+                        Button(store.t("Cancelar")) { wallpapers.sheet = nil }.foregroundStyle(theme.controlStrongStyle)
                     }
                 }
             }
@@ -1125,11 +1184,15 @@ private struct TGWallpaperEditorSheet: View {
             if editor.preview != nil, theme.bubbles {
                 let palette = store.theme.conversation(wallpapers.look.palette(editor.chat.id, dark: theme.dark),
                                                        source: wallpapers.look.source(editor.chat.id, dark: theme.dark))
+                let radius: CGFloat = modern ? 12 : theme.bubbleRadius
+                let shape = TGChatBubbleOutline(base: RoundedRectangle(cornerRadius: radius), out: false,
+                                                rtl: store.rtl, tail: theme.presentation.bubbleTails, radius: radius)
                 Text(store.t("Preview")).font(.caption).lineLimit(2)
                     .foregroundStyle(palette.bubbleInk(out: false) ?? palette.text)
                     .padding(9)
-                    .tgChatBubble(palette, out: false, fill: palette.bubbleIn ?? palette.panel,
-                                  shape: RoundedRectangle(cornerRadius: modern ? 12 : theme.bubbleRadius))
+                    .padding(shape.edge, shape.extra)
+                    .tgChatBubble(palette, out: false, fill: palette.bubbleIn ?? palette.panel, shape: shape)
+                    .padding(shape.edge, -shape.extra)
                     .padding(9)
             }
         }
@@ -1187,7 +1250,7 @@ private struct TGWallpaperEditorSheet: View {
                     selection = nil
                     valid = true
                     wallpapers.change { $0.colors = $0.ownColors }
-                }.buttonStyle(.plain).foregroundStyle(theme.controlStrong)
+                }.buttonStyle(.plain).foregroundStyle(theme.controlStrongStyle)
             }
         }
     }
@@ -1211,7 +1274,7 @@ private struct TGWallpaperEditorSheet: View {
         }), modern: modern)
         if independent {
             colors(editor, silhouettes: true)
-            Text(store.panelText("Only on this device")).font(.footnote).foregroundStyle(theme.secondary)
+            Text(store.panelText("Only on this device")).font(.footnote).foregroundStyle(theme.secondaryStyle)
         }
         slider(store.t("Intensity"), shown: "\(editor.intensity)%", value: editor.intensity,
                range: (independent ? 0 : -100)...100, step: modern ? 1 : 5) { value in
@@ -1223,7 +1286,7 @@ private struct TGWallpaperEditorSheet: View {
     private func button(_ text: String, action: @escaping () -> Void) -> some View {
         if modern {
             Button(action: action) {
-                Text(text).font(theme.font(.title3, bold: true)).foregroundStyle(theme.controlStrong)
+                Text(text).font(theme.font(.title3, bold: true)).foregroundStyle(theme.controlStrongStyle)
                     .frame(width: 34, height: 34).background(Circle().fill(theme.text.opacity(0.08)))
             }
             .buttonStyle(.plain)
@@ -1239,9 +1302,9 @@ private struct TGWallpaperEditorSheet: View {
         if modern {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(label).foregroundStyle(theme.text)
+                    Text(label).foregroundStyle(theme.textStyle)
                     Spacer()
-                    Text(shown).foregroundStyle(theme.secondary)
+                    Text(shown).foregroundStyle(theme.secondaryStyle)
                 }
                 Slider(value: Binding(get: { Double(value) }, set: { set(Int(($0 / Double(step)).rounded()) * step) }),
                        in: Double(range.lowerBound)...Double(range.upperBound), step: Double(step))
@@ -1250,10 +1313,10 @@ private struct TGWallpaperEditorSheet: View {
             }
         } else {
             HStack(spacing: theme.emLength(0.4)) {
-                Text(label).font(theme.ems(0.9)).foregroundStyle(theme.text)
+                Text(label).font(theme.ems(0.9)).foregroundStyle(theme.textStyle)
                 Spacer(minLength: 0)
                 TGButton("−", label: label + " −") { set(max(range.lowerBound, value - step)) }.disabled(value <= range.lowerBound)
-                Text(shown).font(theme.ems(0.9)).foregroundStyle(theme.strong)
+                Text(shown).font(theme.ems(0.9)).foregroundStyle(theme.accentFill(theme.strong))
                 TGButton("+", label: label + " +") { set(min(range.upperBound, value + step)) }.disabled(value >= range.upperBound)
             }
         }
@@ -1335,7 +1398,7 @@ private struct TGWallpaperEditorSheet: View {
                             wallpapers.change { $0.rotation = value }
                         }
                     } header: {
-                        Text(store.t("Color")).foregroundStyle(theme.secondary)
+                        Text(store.t("Color")).foregroundStyle(theme.secondaryStyle)
                     }
                     .listRowBackground(theme.text.opacity(0.06))
                 }
@@ -1357,15 +1420,15 @@ private struct TGWallpaperEditorSheet: View {
                     ForEach(editor.syncChoices, id: \.self) { choice in
                         Button { wallpapers.change { $0.sync = choice } } label: {
                             HStack {
-                                Text(tgSyncLabel(store, choice, editor.chat)).foregroundStyle(theme.text)
+                                Text(tgSyncLabel(store, choice, editor.chat)).foregroundStyle(theme.textStyle)
                                 Spacer()
-                                if editor.sync == choice { Image(systemName: "checkmark").foregroundStyle(theme.controlStrong) }
+                                if editor.sync == choice { Image(systemName: "checkmark").foregroundStyle(theme.controlStrongStyle) }
                             }
                         }
                         .accessibilityAddTraits(editor.sync == choice ? .isSelected : [])
                     }
                 } header: {
-                    Text(store.t("Apply to")).foregroundStyle(theme.secondary)
+                    Text(store.t("Apply to")).foregroundStyle(theme.secondaryStyle)
                 } footer: {
                     problem(editor)
                 }
@@ -1373,18 +1436,18 @@ private struct TGWallpaperEditorSheet: View {
             }
             .font(theme.font(.body))
             .scrollContentBackground(.hidden)
-            .background(theme.background)
+            .background(theme.backgroundStyle)
             .navigationTitle(store.t("Preview and edit"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(store.t("Cancelar")) { wallpapers.closeEditor() }.foregroundStyle(theme.controlStrong).disabled(editor.busy)
+                    Button(store.t("Cancelar")) { wallpapers.closeEditor() }.foregroundStyle(theme.controlStrongStyle).disabled(editor.busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if editor.busy {
                         ProgressView().tint(theme.strong)
                     } else {
-                        Button(store.t("Apply"), action: apply).bold().foregroundStyle(theme.controlStrong).disabled(!valid || !silhouetteValid)
+                        Button(store.t("Apply"), action: apply).bold().foregroundStyle(theme.controlStrongStyle).disabled(!valid || !silhouetteValid)
                     }
                 }
             }

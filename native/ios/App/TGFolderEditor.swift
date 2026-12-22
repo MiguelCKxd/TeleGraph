@@ -46,6 +46,34 @@ struct TGFolderPeer: Identifiable, Hashable {
     static func list(_ value: JSONValue?) -> [TGFolderPeer] { value?.array?.map(TGFolderPeer.init) ?? [] }
 }
 
+enum TGFolderEntry: Hashable { case edit, add, share }
+
+private enum TGFolderTabSheet: Identifiable, Hashable {
+    case settings
+    case folder(Int64, TGFolderEntry)
+    var id: Self { self }
+}
+
+private struct TGFolderBulkRequest {
+    enum Action: String { case read, mute, unmute }
+    let folder: TGFolder
+    let action: Action
+    var label: String {
+        switch action {
+        case .read: "Read all"
+        case .mute: "Mute all"
+        case .unmute: "Unmute all"
+        }
+    }
+    var question: String {
+        switch action {
+        case .read: "Mark all chats in this folder as read?"
+        case .mute: "Mute all chats in this folder?"
+        case .unmute: "Unmute all chats in this folder?"
+        }
+    }
+}
+
 /// The «Chat folders» screen and every call it makes for the account it was opened for.
 @available(iOS 17.0, *)
 @MainActor
@@ -56,8 +84,14 @@ final class TGFolderManager: ObservableObject {
     /// 5.1: the folders could not be read: «Retry» instead of a spinner for good.
     @Published private(set) var loadFailed = false
     @Published private(set) var folders: [TGFolder] = []
-    /// Where «All chats» goes among the folders.
-    @Published private(set) var allChats = 0
+    @Published private var pendingOrder: [Int64]?
+    var tabIDs: [Int64] { pendingOrder ?? TGFolder.tabIDs(folders) }
+    @Published var deleting: TGFolder?
+    @Published private(set) var leaving: [TGFolderPeer] = []
+    @Published fileprivate var tabSheet: TGFolderTabSheet?
+    @Published fileprivate var bulk: TGFolderBulkRequest?
+    // Per-strip positions, including in two separate iPad windows.
+    fileprivate var tabFrames: [Int64: CGRect] = [:]
     @Published private(set) var tags = false
     @Published private(set) var suggested: [JSONValue] = []
     @Published private(set) var busy = false
@@ -72,7 +106,7 @@ final class TGFolderManager: ObservableObject {
 
     var api: TGClient { store.client }
     var account: JSONValue { owner.map { .string($0) } ?? .null }
-    var current: Bool { store.account == owner }
+    var current: Bool { owner != nil && store.account == owner && !store.locked }
     func t(_ key: String) -> String { store.t(key) }
 
     /// One call; its error as Telegram gives it, nil when it failed or the account changed meanwhile.
@@ -116,7 +150,6 @@ final class TGFolderManager: ObservableObject {
             return
         }
         adopt(value["folders"])
-        allChats = Int(value["all_chats"]?.int ?? 0)
         tags = value["tags"]?.bool ?? false
         suggested = value["suggested"]?.array ?? []
         loaded = true
@@ -128,21 +161,57 @@ final class TGFolderManager: ObservableObject {
     }
 
     func move(from source: IndexSet, to destination: Int) async {
-        let before = folders
-        var order = folders
+        var order = tabIDs
+        let premium = store.chats.canMoveAllChats
+        guard !busy, !source.isEmpty, source.allSatisfy(order.indices.contains), (0...order.count).contains(destination),
+              premium || !source.contains(where: { order[$0] == 0 }) else { return }
         order.move(fromOffsets: source, toOffset: destination)
-        folders = order
-        let answer = await run { try await api.reorderFolders(order: .array(order.map { .number(Double($0.id)) }), account: account) }
-        // 5.1: refused (or lost), the list goes back to the order Telegram still has instead of showing one it never saved.
-        if answer?.array == nil, current, folders == order { folders = before }
-        adopt(answer)
+        order = TGFolder.tabIDs(folders, draft: order, premium: premium)
+        guard order != tabIDs else { return }
+        pendingOrder = order
+        defer { pendingOrder = nil }
+        adopt(await run { try await api.reorderFolders(order: .array(order.map { .number(Double($0)) }), account: account) })
     }
 
-    func delete(_ folder: TGFolder, leave: [Int64] = []) async {
-        adopt(await run {
+    func askToDelete(_ folder: TGFolder) {
+        guard !busy, current, folder.id != 0 else { return }
+        leaving = []
+        if folder.shared {
+            Task {
+                leaving = await leaveSuggestions(folder)
+                if current { deleting = folder }
+            }
+        } else {
+            deleting = folder
+        }
+    }
+
+    @discardableResult
+    func delete(_ folder: TGFolder, leave: [Int64] = []) async -> Bool {
+        guard current, folder.id != 0, !store.chats.savingFolderOrder else { return false }
+        store.chats.removingFolder = true
+        defer { if current { store.chats.removingFolder = false } }
+        guard let reply = await run({
             try await api.deleteFolder(folder: .number(Double(folder.id)), leave: .array(leave.map { .number(Double($0)) }),
                                        account: account)
-        })
+        }), reply.array != nil else { return false }
+        adopt(reply)
+        return true
+    }
+
+    fileprivate func apply(_ request: TGFolderBulkRequest) async {
+        guard current, !busy else { return }
+        let folder = request.folder
+        guard store.chats.folders.first(where: { $0.id == folder.id })?.chats == folder.chats else {
+            store.toast = t("Folder changed. Refresh and try again.")
+            return
+        }
+        guard let result = await run({
+            try await api.folderBulk(folder: .number(Double(folder.id)), action: .string(request.action.rawValue), account: account)
+        }) else { return }
+        adopt(result["folders"])
+        if (result["failed"]?.int ?? 0) > 0 { store.toast = t("Some chats could not be updated.") }
+        else { TGHaptics.success() }
     }
 
     func leaveSuggestions(_ folder: TGFolder) async -> [TGFolderPeer] {
@@ -162,6 +231,239 @@ final class TGFolderManager: ObservableObject {
     }
 }
 
+/// The settings list, a tab's menu and the X on a moving tab share the same confirmation, including
+/// the choice to keep chats when leaving a shared folder.
+@available(iOS 17.0, *)
+private struct TGConfirmFolderDeletion: ViewModifier {
+    @ObservedObject var manager: TGFolderManager
+
+    func body(content: Content) -> some View {
+        let title = manager.t(manager.deleting?.shared == true ? "Leave folder" : "Eliminar carpeta") + "?"
+        let leaving = manager.leaving
+        content.confirmationDialog(title, isPresented: Binding(get: { manager.deleting != nil },
+                                   set: { if !$0 { manager.deleting = nil } }),
+                                   titleVisibility: .visible, presenting: manager.deleting) { folder in
+            if folder.shared && !leaving.isEmpty {
+                Button(manager.t("Leave folder and its chats"), role: .destructive) {
+                    Task { await manager.delete(folder, leave: leaving.map(\.id)) }
+                }
+                Button(manager.t("Leave folder, keep the chats")) { Task { await manager.delete(folder) } }
+            } else {
+                Button(manager.t("Eliminar carpeta"), role: .destructive) { Task { await manager.delete(folder) } }
+            }
+            Button(manager.t("Cancelar"), role: .cancel) {}
+        } message: { folder in
+            Text(folder.title + "\n" + (folder.shared && !leaving.isEmpty
+                 ? leaving.map(\.name).joined(separator: ", ")
+                 : manager.t("Eliminar esta carpeta de Telegram? Los chats se conservan.")))
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+extension View {
+    func tgFolderTabMenu(store: TGStore, chats: TGChatList, id: Int64?) -> some View {
+        modifier(TGFolderTabMenu(store: store, chats: chats, id: id ?? 0))
+    }
+
+    func tgFolderTabEditor(store: TGStore, chats: TGChatList, modern: Bool) -> some View {
+        modifier(TGFolderTabEditor(store: store, modern: modern)).id(chats.account)
+    }
+}
+
+/// Present from the whole strip, so moving a tab does not replace its dialog or sheet.
+@available(iOS 17.0, *)
+private struct TGFolderTabEditor: ViewModifier {
+    @StateObject private var manager: TGFolderManager
+    let modern: Bool
+
+    init(store: TGStore, modern: Bool) {
+        _manager = StateObject(wrappedValue: TGFolderManager(store: store))
+        self.modern = modern
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environmentObject(manager)
+            .modifier(TGConfirmFolderDeletion(manager: manager))
+            .confirmationDialog(manager.bulk.map { manager.t($0.question) } ?? "",
+                                isPresented: Binding(get: { manager.bulk != nil }, set: { if !$0 { manager.bulk = nil } }),
+                                titleVisibility: .visible, presenting: manager.bulk) { request in
+                Button(manager.t(request.label)) { Task { await manager.apply(request) } }
+                Button(manager.t("Cancelar"), role: .cancel) {}
+            } message: { request in
+                Text(request.folder.title)
+            }
+            .sheet(item: $manager.tabSheet) { route in
+                switch route {
+                case .settings:
+                    TGFoldersScreen(store: manager.store, modern: modern)
+                case let .folder(id, entry):
+                    NavigationStack {
+                        TGFolderForm(manager: manager, folder: id, modern: modern, entry: entry) {
+                            if manager.tabSheet == route { manager.tabSheet = nil }
+                        }
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(manager.t("Cancelar")) { manager.tabSheet = nil }
+                            }
+                        }
+                    }
+                }
+            }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct TGFolderTabMenu: ViewModifier {
+    let store: TGStore
+    @ObservedObject var chats: TGChatList
+    let id: Int64
+    @EnvironmentObject private var manager: TGFolderManager
+    @Environment(\.tgTheme) private var theme
+    @GestureState private var dragX: CGFloat?
+    @State private var centerX: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        if chats.reorderingFolders {
+            if id == 0 && !chats.canMoveAllChats {
+                content.disabled(true)
+            } else {
+                movable(content).disabled(chats.savingFolderOrder || manager.busy)
+            }
+        } else {
+            Menu {
+                TGFolderTabActions(store: store, chats: chats, id: id)
+            } label: {
+                content.contentShape(Rectangle())
+            } primaryAction: {
+                guard manager.current, !chats.reorderingFolders else { return }
+                TGHaptics.tap()
+                withAnimation(theme.spring) { chats.folder = id == 0 ? nil : id }
+            }
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// A short hold distinguishes moving a tab from scrolling the strip. Use the actual positions:
+    /// titles can differ in width, the strip scrolls, and its reading order can be right to left.
+    private var drag: some Gesture {
+        LongPressGesture(minimumDuration: theme.presentation.gestures.hold(0.16))
+            .sequenced(before: DragGesture(minimumDistance: 1, coordinateSpace: .global))
+            .updating($dragX) { value, x, _ in
+                if case .second(true, let movement?) = value { x = movement.location.x }
+            }
+            .onChanged { value in
+                guard case .second(true, let movement?) = value, manager.current, !manager.busy,
+                      let origin = manager.tabFrames[id] else { return }
+                let x = movement.location.x
+                guard let target = manager.tabFrames.first(where: { key, frame in
+                    guard key != id, key != 0 || chats.canMoveAllChats else { return false }
+                    return frame.midX > origin.midX ? x >= frame.midX && x <= frame.maxX :
+                        x <= frame.midX && x >= frame.minX
+                })?.key else { return }
+                withAnimation(theme.spring) { chats.moveFolderTab(id, onto: target) }
+            }
+    }
+
+    private func movable(_ content: Content) -> some View {
+        content
+            .padding(.leading, id == 0 ? 0 : 16)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .highPriorityGesture(drag)
+            .accessibilityAdjustableAction { direction in
+                let movable = chats.folderTabIDs.filter { $0 != 0 || chats.canMoveAllChats }
+                guard let index = movable.firstIndex(of: id) else { return }
+                let next = index + (direction == .increment ? 1 : -1)
+                if movable.indices.contains(next) { chats.moveFolderTab(id, onto: movable[next]) }
+            }
+            .overlay(alignment: .topLeading) {
+                if let folder = chats.folders.first(where: { $0.id == id }) {
+                    Button { manager.askToDelete(folder) } label: {
+                        Image(systemName: "xmark.circle.fill").font(.body.weight(.semibold))
+                            .symbolRenderingMode(.palette).foregroundStyle(theme.background, theme.text)
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(store.t("Delete") + " " + folder.title)
+                }
+            }
+            .background { if dragX != nil { Capsule().fill(.regularMaterial) } }
+            .offset(x: dragX.map { $0 - centerX } ?? 0)
+            .zIndex(dragX == nil ? 0 : 1)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                centerX = frame.midX
+                manager.tabFrames[id] = frame
+            }
+            .onDisappear { manager.tabFrames[id] = nil }
+    }
+}
+
+/// Shared by the original tab menu and the native segmented folder strip.
+@available(iOS 17.0, *)
+struct TGFolderTabActions: View {
+    let store: TGStore
+    @ObservedObject var chats: TGChatList
+    let id: Int64
+    @EnvironmentObject private var manager: TGFolderManager
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        if id == 0 {
+            Button { manager.tabSheet = .settings } label: {
+                Label(store.t("Edit folders"), systemImage: "folder.badge.gearshape")
+            }
+            if chats.chats.contains(where: \.hasUnread) { showUnread }
+        } else if let folder = chats.folders.first(where: { $0.id == id }) {
+            actions(folder)
+        }
+        if chats.folders.count > 1 || chats.canMoveAllChats {
+            Divider()
+            Button { withAnimation(theme.spring) { chats.beginFolderOrder() } } label: {
+                Label(store.t("Reorder tabs"), systemImage: "arrow.left.arrow.right")
+            }
+            .disabled(manager.busy)
+        }
+    }
+
+    @ViewBuilder private var showUnread: some View {
+        if !chats.showingUnread {
+            Button { withAnimation(theme.spring) { chats.showUnread(in: id) } } label: {
+                Label(store.t("Show unread"), systemImage: "envelope.badge")
+            }
+        }
+    }
+
+    @ViewBuilder private func actions(_ folder: TGFolder) -> some View {
+        let unread = (folder.unreadCount ?? chats.unread(in: folder)) > 0
+        Button { manager.tabSheet = .folder(id, .edit) } label: { Label(store.t("Edit folder"), systemImage: "pencil") }
+        Button { manager.tabSheet = .folder(id, .add) } label: { Label(store.t("Add chats"), systemImage: "plus") }
+        if unread { bulkButton(folder, .read, "checkmark.message") }
+        if (1...200).contains(folder.chats.count) {
+            bulkButton(folder, folder.mutedAll ? .unmute : .mute, folder.mutedAll ? "bell" : "bell.slash")
+        }
+        if unread && !folder.excludeRead { showUnread }
+        if folder.canShare {
+            Button { manager.tabSheet = .folder(id, .share) } label: {
+                Label(store.t("Share folder"), systemImage: "square.and.arrow.up")
+            }
+        }
+        Button(role: .destructive) { manager.askToDelete(folder) } label: {
+            Label(store.t("Delete"), systemImage: "trash")
+        }
+        .disabled(manager.busy)
+    }
+
+    private func bulkButton(_ folder: TGFolder, _ action: TGFolderBulkRequest.Action, _ icon: String) -> some View {
+        let request = TGFolderBulkRequest(folder: folder, action: action)
+        return Button { manager.bulk = request } label: {
+            Label(store.t(request.label), systemImage: icon)
+        }.disabled(manager.busy)
+    }
+}
+
 /// «Chat folders», as Telegram's: the picture and its note, «Create a folder», «All chats» and the folders
 /// («Edit» orders and deletes them), the recommended folders and «Show folder tags».
 @available(iOS 17.0, *)
@@ -171,8 +473,6 @@ struct TGFoldersScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.tgTheme) private var theme
     @State private var editing: EditMode = .inactive
-    @State private var deleting: TGFolder?
-    @State private var leaving: [TGFolderPeer] = []
     @State private var path: [TGFolderRoute] = []
 
     init(store: TGStore, modern: Bool) {
@@ -193,12 +493,19 @@ struct TGFoldersScreen: View {
                             Label(t("Create a folder"), systemImage: "plus.circle.fill")
                         }
                     }
-                    // «All chats» keeps its place in Telegram (first unless moved with Premium elsewhere).
-                    if manager.allChats == 0 { allChatsRow }
-                    ForEach(manager.folders) { folder in folderRow(folder) }
-                        .onMove { source, destination in Task { await manager.move(from: source, to: destination) } }
-                        .onDelete { offsets in offsets.first.map { ask(manager.folders[$0]) } }
-                    if manager.allChats > 0 { allChatsRow }
+                    ForEach(manager.tabIDs, id: \.self) { id in
+                        if let folder = manager.folders.first(where: { $0.id == id }) {
+                            folderRow(folder).moveDisabled(manager.busy)
+                        } else {
+                            allChatsRow.deleteDisabled(true).moveDisabled(manager.busy || !store.chats.canMoveAllChats)
+                        }
+                    }
+                    .onMove { source, destination in Task { await manager.move(from: source, to: destination) } }
+                    .onDelete { offsets in
+                        guard let index = offsets.first, manager.tabIDs.indices.contains(index),
+                              let folder = manager.folders.first(where: { $0.id == manager.tabIDs[index] }) else { return }
+                        manager.askToDelete(folder)
+                    }
                 } header: { Text(t("Folders")) } footer: {
                     if !manager.folders.isEmpty { Text(t("Tap “Edit” to reorder or delete folders.")) }
                 }
@@ -246,38 +553,9 @@ struct TGFoldersScreen: View {
                     .disabled(manager.folders.isEmpty)
                 }
             }
-            .confirmationDialog(deleteTitle, isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                                titleVisibility: .visible, presenting: deleting) { folder in
-                if folder.shared && !leaving.isEmpty {
-                    Button(t("Leave folder and its chats"), role: .destructive) {
-                        Task { await manager.delete(folder, leave: leaving.map(\.id)) }
-                    }
-                    Button(t("Leave folder, keep the chats")) { Task { await manager.delete(folder) } }
-                } else {
-                    Button(t("Eliminar carpeta"), role: .destructive) { Task { await manager.delete(folder) } }
-                }
-                Button(t("Cancelar"), role: .cancel) {}
-            } message: { folder in
-                Text(folder.shared && !leaving.isEmpty
-                     ? leaving.map(\.name).joined(separator: ", ")
-                     : t("Eliminar esta carpeta de Telegram? Los chats se conservan."))
-            }
+            .modifier(TGConfirmFolderDeletion(manager: manager))
         }
         .task { await manager.load() }
-    }
-
-    private var deleteTitle: String { (deleting?.shared == true ? t("Leave folder") : t("Eliminar carpeta")) + "?" }
-
-    private func ask(_ folder: TGFolder) {
-        leaving = []
-        if folder.shared {
-            Task {
-                leaving = await manager.leaveSuggestions(folder)
-                deleting = folder
-            }
-        } else {
-            deleting = folder
-        }
     }
 
     private var header: some View {
@@ -351,6 +629,7 @@ struct TGFolderForm: View {
     @ObservedObject var manager: TGFolderManager
     let folder: Int64?
     let modern: Bool
+    var entry: TGFolderEntry = .edit
     let close: () -> Void
     @Environment(\.tgTheme) private var theme
     @State private var details: JSONValue?
@@ -455,9 +734,8 @@ struct TGFolderForm: View {
                             titleVisibility: .visible) {
             Button(shared ? t("Leave folder") : t("Eliminar carpeta"), role: .destructive) {
                 Task {
-                    guard let folder, let found = manager.folders.first(where: { $0.id == folder }) else { return }
-                    await manager.delete(found)
-                    close()
+                    guard let folder, let found = store.chats.folders.first(where: { $0.id == folder }) else { return }
+                    if await manager.delete(found) { close() }
                 }
             }
             Button(t("Cancelar"), role: .cancel) {}
@@ -690,8 +968,16 @@ struct TGFolderForm: View {
         rules = value["rules"]?.object?.mapValues { $0.bool ?? false } ?? [:]
         include = TGFolderPeer.list(value["include"])
         exclude = TGFolderPeer.list(value["exclude"])
+        if entry == .add { picking = true }
         if let folder {
             adoptLinks(await manager.run { try await manager.api.folderLinks(folder: .number(Double(folder)), account: manager.account) })
+            if entry == .share {
+                if !shareable.isEmpty {
+                    link = TGFolderLinkDraft(url: nil, title: "", peers: Set(shareable.map(\.id)))
+                } else {
+                    store.toast = t("Only groups and channels you can invite others to can be shared.")
+                }
+            }
             if shared {
                 updates = TGFolderPeer.list(await manager.run {
                     try await manager.api.folderUpdates(folder: .number(Double(folder)), account: manager.account)
@@ -1061,7 +1347,7 @@ private struct TGFolderRetry: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Text(text).font(theme.font(.body)).foregroundStyle(theme.secondary)
+            Text(text).font(theme.font(.body)).foregroundStyle(theme.secondaryStyle)
             Button(retry, action: action).font(theme.font(.body, bold: true)).tint(theme.controlStrong).frame(minHeight: 44)
         }
         .padding(24)

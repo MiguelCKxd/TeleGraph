@@ -163,7 +163,7 @@ internal fun TGEndingQuestion(store: TGStore, ending: TGEnding, modern: Boolean,
         TGChoices(title, onDismiss, listOf(TGChoice(label, danger = true, action = act), TGChoice(store.t("Cancelar")) {}))
     } else TGModernMaterial {
         AlertDialog(onDismissRequest = onDismiss, containerColor = theme.fill(theme.panel),
-            title = { Text(title, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong)) },
+            title = { Text(title, style = theme.style(TGTextStyle.BODY, bold = true, color = theme.title, brush = theme.titleBrush)) },
             confirmButton = { TextButton({ onDismiss(); act() }) { Text(label, color = theme.danger) } },
             dismissButton = { TextButton(onDismiss) { Text(store.t("Cancelar"), color = theme.muted) } })
     }
