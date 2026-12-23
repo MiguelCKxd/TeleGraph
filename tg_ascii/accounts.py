@@ -179,14 +179,29 @@ class Accounts:
             self.on_registry()
 
     async def add(self):
-        self.current = uuid.uuid4().hex
-        self.labels[self.current] = tr('Nueva cuenta')
-        state = await self.service(self.current).connect(self.credentials)
-        if state == 'ready':
-            await self.register(self.current)
-        return state
+        return await self._select_new_or_saved(None)
 
     async def select(self, key):
+        if key not in self.entries:
+            raise ValueError(tr('Cuenta desconocida'))
+        return await self._select_new_or_saved(key)
+
+    async def _select_new_or_saved(self, key):
+        target, state = await self.prepare_switch(key)
+        self.current = target
+        if state == 'ready' and not isinstance(self, AccountsView):
+            self.persist()
+        return state
+
+    async def prepare_switch(self, key):
+        """Keep backend/current paired with the visible UI until Tk accepts the result."""
+        if key is None:
+            key = uuid.uuid4().hex
+            self.labels[key] = tr('Nueva cuenta')
+            state = await self.service(key).connect(self.credentials)
+            if state == 'ready':
+                await self.register(key)
+            return key, state
         if key not in self.entries:
             raise ValueError(tr('Cuenta desconocida'))
         if self.current not in self.entries and self.current != key:
@@ -199,10 +214,9 @@ class Accounts:
         else:
             if getattr(service,'recovery',None):await service.recovery.ensure()
             state = 'ready'
-        self.current = key
         if state == 'ready':
             await self.register(key)
-        return state
+        return key, state
 
     async def request_code(self, phone):
         return await self.service(self.current).request_code(phone)
@@ -390,7 +404,7 @@ class AccountsView(Accounts):
     async def restore_saved(self):
         await self.owner.restore_saved()
 
-    async def select(self, key):
+    async def prepare_switch(self, key):
         if key not in self.entries:
             raise ValueError(tr('Cuenta desconocida'))
         service = self.service(key)
@@ -400,8 +414,7 @@ class AccountsView(Accounts):
             raise ValueError(tr('Inicia sesion de nuevo'))
         if getattr(service, 'recovery', None):
             await service.recovery.ensure()
-        self.current = key
-        return 'ready'
+        return key, 'ready'
 
     async def add(self):
         raise ValueError(tr('Añade cuentas desde la ventana principal.'))

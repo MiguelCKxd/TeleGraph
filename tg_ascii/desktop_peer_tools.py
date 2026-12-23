@@ -85,7 +85,7 @@ class DesktopPeerTools:
                 return
             from telethon import types, utils
             if isinstance(invite, types.ChatInviteAlready):
-                self.call(backend.resolve_chat(utils.get_peer_id(invite.chat)), self.open_resolved, tr('Cargando...'))
+                self.resolve_and_open(utils.get_peer_id(invite.chat))
                 return
             title = getattr(invite, 'title', tr('Grupo o canal'))
             label = tr('Solicitar unirse') if getattr(invite, 'request_needed', False) else tr('Unirse')
@@ -97,7 +97,7 @@ class DesktopPeerTools:
                 if result.get('requested'):
                     self.status.set(tr('Solicitud enviada. Un administrador debe aprobarla.'))
                 elif result.get('peer') is not None:
-                    self.call(backend.resolve_chat(result['peer']), self.open_resolved, tr('Cargando...'))
+                    self.resolve_and_open(result['peer'])
                 else:
                     self.refresh()
             self.call(backend.join_invite(token), joined, tr('Guardando...'))

@@ -183,22 +183,21 @@ class ChatSearchBar:
         """Live results: search once typing pauses."""
         if self.session is None or not self.exists():
             return
-        if self._timer is not None:
-            try:
-                self.frame.after_cancel(self._timer)
-            except tk.TclError:
-                pass
+        # Invalidate the previous query now, not after the typing pause.
+        # A queued worker reply or Return must never jump in the old results.
+        self.cancel()
+        self.session.reset('')
+        self.fill_list()
+        self.update()
         self._timer = self.frame.after(DEBOUNCE_MS, self.run)
 
     def run(self):
-        self._timer = None
+        # Also used directly by Return and when reopening a populated bar.
+        self.cancel()
         if not self.valid():
             if self.session is not None:
                 self.close(focus=False)
             return
-        if self._request is not None:
-            self._request.cancel()
-            self._request = None
         request = self.session.begin(self.query.get())
         self.fill_list()
         self.update()
@@ -234,6 +233,9 @@ class ChatSearchBar:
         self._request = self.app.worker.submit(backend.search_chat(peer, session.query, offset, PAGE), loaded, failed)
 
     def older(self):
+        if self._timer is not None:
+            self.run()
+            return
         if not self.valid():
             return
         step = self.session.older()
@@ -246,6 +248,9 @@ class ChatSearchBar:
         self.update()
 
     def newer(self):
+        if self._timer is not None:
+            self.run()
+            return
         if self.valid() and self.session.newer() == 'moved':
             self.jump()
         self.update()

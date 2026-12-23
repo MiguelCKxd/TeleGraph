@@ -266,6 +266,19 @@ def gif(message):
             or any(isinstance(a, types.DocumentAttributeAnimated) for a in getattr(document, 'attributes', ())))
 
 
+def guard_row(entries, view, message, valid):
+    """An action on a displayed message cannot outlive its row or permissions."""
+    from .app_lock import is_locked
+    def guard(action):
+        def invoke(*args, **kwargs):
+            if (valid() and not is_locked(getattr(view, 'app', view))
+                    and any(row is message for row in view.messages)):
+                return action(*args, **kwargs)
+        return invoke
+    return [(entry[0], guard(entry[1]), *entry[2:]) if entry and callable(entry[1]) else entry
+            for entry in entries]
+
+
 def message_entries(view, message, caps):
     from .desktop_cloud import show, title
     if caps.kind == 'secret' or getattr(view, 'thread_id', None):

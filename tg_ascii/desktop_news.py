@@ -1,6 +1,7 @@
 """The news reader shares the account and navigation of the main notebook."""
 import asyncio
 import io
+import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -55,6 +56,10 @@ def translation_controls(parent, values, previous, change):
 
 
 class NewsTab:
+    # Preserve the current viewport across short tab switches, never on disk.
+    REUSE_SECONDS = 30
+    MAX_WARM_ROWS = 100
+
     def __init__(self, app):
         self.app = app
         self.notebook = app.notebook
@@ -64,6 +69,10 @@ class NewsTab:
         self.backend = app.service.backend
         self.section = 'added'
         self.request = None
+        self.loaded_at = None
+        self.loaded_client = None
+        self.impression_job = None
+        self.expiry_job = None
         self.generation = 0
         self.active = False
         self.rows = []
@@ -103,8 +112,7 @@ class NewsTab:
 
         def scrolled(first, last):
             scroll.set(first, last)
-            if self.ad_rows and self.visible():
-                self.page.after_idle(self.impressions)
+            self.schedule_impression()
 
         self.listing.configure(yscrollcommand=scrolled)
         self.detail = tk.Text(self.page, height=4, wrap='word', state='disabled')
@@ -121,13 +129,38 @@ class NewsTab:
         self.more = ttk.Button(actions, text=tr('Cargar más'), command=self.load)
         self.more.pack(side='right')
 
+    def same_session(self):
+        from .app_lock import is_locked
+        return (self.account == self.app.ui_account and self.backend is self.app.service.backend
+                and self.app.stage == 'ready' and not self.app.closing and not is_locked(self.app))
+
     def visible(self):
         return (self.page.winfo_exists() and self.notebook.select() == str(self.page)
-                and self.account == self.app.ui_account and self.backend is self.app.service.backend
-                and self.app.stage == 'ready' and not self.app.closing)
+                and self.same_session())
+
+    def warm(self):
+        return (self.loaded_at is not None and self.same_session()
+                and self.loaded_client is getattr(self.backend, 'client', None)
+                and 0 < len(self.rows) <= self.MAX_WARM_ROWS
+                and self.request is None and time.monotonic() - self.loaded_at < self.REUSE_SECONDS)
+
+    def cancel_expiry(self):
+        if self.expiry_job is not None:
+            self.page.after_cancel(self.expiry_job)
+            self.expiry_job = None
+
+    def expire(self):
+        self.expiry_job = None
+        if not self.active and self.page.winfo_exists():
+            self.reset()
 
     def reset(self):
+        self.cancel_expiry()
         self.generation += 1
+        self.loaded_at = self.loaded_client = None
+        if self.impression_job is not None:
+            self.page.after_cancel(self.impression_job)
+            self.impression_job = None
         if self.request:
             self.request.cancel()
         self.request = None
@@ -143,13 +176,23 @@ class NewsTab:
     def selected(self, _event):
         if self.visible():
             if not self.active:
+                self.cancel_expiry()
                 self.active = True
                 if self.listing is None:
                     self.build()
+                if self.warm():
+                    self.schedule_impression()
+                    return
+                if self.loaded_at is not None:
+                    self.reset()
                 self.load()
-        elif self.active and self.page.winfo_exists():
+        elif self.page.winfo_exists() and (self.active or self.loaded_at is not None):
             self.active = False
-            self.reset()
+            if not self.warm():
+                self.reset()
+            elif self.expiry_job is None:
+                seconds = self.REUSE_SECONDS - (time.monotonic() - self.loaded_at)
+                self.expiry_job = self.page.after(max(1, int(seconds * 1000)), self.expire)
 
     def settings(self):
         from .app_lock import is_locked
@@ -259,14 +302,23 @@ class NewsTab:
         self.status.configure(text=tr('Cargando...'))
         self.more.configure(state='disabled')
 
+        def current():
+            if self.generation != generation or not self.page.winfo_exists():
+                return False
+            if not self.visible() or getattr(self.backend, 'client', None) is not client:
+                self.reset()
+                self.active = False
+                return False
+            return True
+
         def failed(_error):
-            if self.visible() and self.generation == generation:
+            if current():
                 self.request = None
                 self.more.configure(state='normal')
                 self.status.configure(text=tr('No se pudieron cargar las noticias.'))
 
         def loaded(page):
-            if not self.visible() or self.generation != generation:
+            if not current():
                 return
             self.request = None
             if page['status'] != 'ok':
@@ -275,6 +327,8 @@ class NewsTab:
                 self.status.configure(text=tr(labels.get(page['status'], 'Noticias no está disponible en esta cuenta.')))
                 return
             if self.first:
+                self.loaded_at = time.monotonic()
+                self.loaded_client = client
                 policy = page['ad_policy']
                 self.ads = list(page['sponsored'])
                 self.next_ad = max(0, policy.get('first_after_posts') or 0)
@@ -293,8 +347,7 @@ class NewsTab:
             self.more.configure(state='disabled' if self.finished else 'normal')
             self.status.configure(text=tr('Añadidos' if self.section == 'added' else 'Para ti')
                                   if self.rows else tr('No hay publicaciones.'))
-            if self.ad_rows:
-                self.page.after_idle(self.impressions)
+            self.schedule_impression()
 
         async def read(section, cursor, first):
             try:
@@ -318,11 +371,13 @@ class NewsTab:
             self.next_ad = len(self.seen) + self.ad_gap
 
     def schedule_impression(self):
-        if self.ad_rows and self.visible():
-            self.page.after_idle(self.impressions)
+        if self.ad_rows and self.impression_job is None and self.visible():
+            self.impression_job = self.page.after_idle(self.impressions)
 
     def impressions(self):
-        if not self.visible() or not self.detail.winfo_viewable():
+        self.impression_job = None
+        if (not self.visible() or not self.detail.winfo_viewable()
+                or self.loaded_client is not getattr(self.backend, 'client', None)):
             return
         ad = self.selected_row()
         if not ad or 'peer' in ad or ad['id'] in self.ad_views:
@@ -374,6 +429,8 @@ class NewsTab:
         if not self.visible() or not row:
             return
         if 'peer' in row:
+            # Opening the actual post can change its read or membership state.
+            self.reset()
             self.notebook.select(self.app.chat_page)
             self.app.jump_message(row['id'], row['peer'])
         else:

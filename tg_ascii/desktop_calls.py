@@ -401,7 +401,17 @@ class CallWindow:
         self.window.minsize(360, max(280, required))
 
     def update(self, snapshot):
-        if snapshot.get('token') != self.snapshot.get('token'):
+        new_call = snapshot.get('token') != self.snapshot.get('token')
+        for source in ('video', 'remote_video'):
+            if new_call or (self.snapshot.get(source) and not snapshot.get(source)):
+                # Off/on can happen before the old decode finishes.
+                setattr(self, '_epoch_' + source, object())
+                if (not new_call and getattr(self, 'pip', None) and
+                        getattr(self, '_pip_source', None) == source):
+                    self.pip.clear()
+                    self._pip_last_shown = 0
+                    self._pip_source = None
+        if new_call:
             # This account can reuse its window for a new call before an old
             # worker callback reaches Tk. Actions belong to a call, not a window.
             self.pending = False
@@ -466,7 +476,7 @@ class CallWindow:
         self.buttons['screen'].configure(text=tr('Stop sharing screen' if snapshot.get('screen') else 'Share screen'))
         self.buttons['hangup'].configure(text=tr('Decline' if incoming else 'Hang up'))
         self.controls.arrange()
-        if ended or snapshot.get('remote_video') is False:
+        if new_call or ended or snapshot.get('remote_video') is False:
             self.picture.configure(image='')
             self.photo = None
         if ended:
@@ -746,6 +756,7 @@ class CallWindow:
 
     def close_call_pip(self):
         pip, self.pip = getattr(self, 'pip', None), None
+        self._pip_source = None
         if pip:
             pip.close()
 
@@ -769,10 +780,13 @@ class CallWindow:
         remote = self.manager.take_frame()
         local = self.manager.take_local_frame()
         now = monotonic()
-        if remote:
+        source = 'remote_video'
+        if self.snapshot.get(source) is False:
+            remote = None
+        if remote and remote.get('token') == token:
             self._pip_last_remote = now
         if remote is None and now - self._pip_last_remote > 1.2 and self.snapshot.get('video'):
-            remote = local
+            remote, source = local, 'video'
         if not remote or remote.get('token') != token:
             if self._pip_last_shown and now - self._pip_last_shown > 2:
                 pip.clear()
@@ -780,10 +794,14 @@ class CallWindow:
             return True
         from .calls_native import frame_image
         self._pip_decoding = True
+        epoch = getattr(self, '_epoch_' + source, None)
         def done(image):
             self._pip_decoding = False
-            if self.pip is pip and self.snapshot.get('token') == token and not is_locked(self.owner) and image is not None:
+            if (self.pip is pip and self.snapshot.get('token') == token and not is_locked(self.owner)
+                    and self.snapshot.get(source) is not False and image is not None
+                    and epoch is getattr(self, '_epoch_' + source, None)):
                 pip.show(image)
+                self._pip_source = source
                 self._pip_last_shown = monotonic()
         def failed(_):
             self._pip_decoding = False
@@ -806,8 +824,11 @@ class CallWindow:
                 self.timer = self.window.after(50 if visible_video else 250, self.poll_frame)
             return
         frame = None if getattr(self, '_decoding', False) else self.manager.take_frame()
-        if frame is not None and self.window.winfo_viewable() and not is_locked(self.owner):
+        if (frame is not None and frame.get('token') == self.snapshot.get('token')
+                and self.snapshot.get('remote_video') is not False
+                and self.window.winfo_viewable() and not is_locked(self.owner)):
             self._decoding = True
+            epoch = getattr(self, '_epoch_remote_video', None)
             token = self.snapshot.get('token')
             size = (max(1, self.picture.winfo_width()), max(1, self.picture.winfo_height()))
             def decode():
@@ -816,6 +837,7 @@ class CallWindow:
             def decoded(picture):
                 self._decoding = False
                 if (picture is None or not self.alive() or token != self.snapshot.get('token')
+                        or epoch is not getattr(self, '_epoch_remote_video', None)
                         or is_locked(self.owner) or self.snapshot.get('remote_video') is False
                         or self.snapshot.get('state') in ('ended', 'failed', 'closed', 'idle')):
                     return
@@ -956,8 +978,9 @@ class CallWindow:
             return
         take = getattr(self.manager, 'take_local_frame', None)
         frame = take() if take else None
-        if frame is None:
+        if frame is None or frame.get('token') != self.snapshot.get('token'):
             return
+        epoch = getattr(self, '_epoch_video', None)
         size = (min(168, self.viewport.winfo_width() - 16), min(112, self.viewport.winfo_height() - 16))
         if min(size) < 32:
             self.local_picture.place_forget()
@@ -972,6 +995,7 @@ class CallWindow:
         def decoded(image):
             self._decoding_local = False
             if (not self.alive() or token != self.snapshot.get('token')
+                    or epoch is not getattr(self, '_epoch_video', None)
                     or not self.snapshot.get('video') or is_locked(self.owner)):
                 return
             from PIL import ImageTk

@@ -90,7 +90,9 @@ def launch(path):
     elif sys.platform == 'win32':
         os.startfile(path)  # Default app registered for the extension (Photos, etc.).
     else:
-        subprocess.Popen(['xdg-open', path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        from .linux_runtime import system_environment
+        env = system_environment() if getattr(sys, 'frozen', False) else None
+        subprocess.Popen(['xdg-open', path], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, close_fds=True)
 
 

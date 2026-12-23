@@ -66,7 +66,9 @@ class TGMacCallPipDelegate(AppKit.NSObject, protocols=[
     def pictureInPictureController_restoreUserInterfaceForPictureInPictureStopWithCompletionHandler_(
             self, controller, completion):
         call = getattr(self, 'call', None)
-        restore = bool(call and call.alive())
+        from .app_lock import is_locked
+        restore = bool(call and not call.owner.closing and not call.owner.closed
+                       and not is_locked(call.owner) and call.alive())
         if restore:
             call.window.deiconify()
             call.window.lift()

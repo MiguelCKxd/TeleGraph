@@ -190,11 +190,15 @@ class LockTests(TestCase):
 
     def test_a_notification_delivered_after_the_lock_is_closed(self):
         adapter, reply = center(KDE), reply_callback()
-        jobs = []
-        adapter.transport.submit = jobs.append               # the GLib thread has not run yet
+        # Lock after the request leaves the client but before its ID returns.
+        # Work still in the idle queue should never call Notify at all.
+        notify = adapter.transport.notify
+        def in_flight(*args):
+            ident = notify(*args)
+            adapter.set_locked(True)
+            return ident
+        adapter.transport.notify = in_flight
         adapter.show('Private name', 'Private text', 'chat-1', Mock(), reply, None)
-        adapter.set_locked(True)
-        Server.submit(adapter.transport, jobs.pop(0))          # Notify returns after the lock
         ident = adapter.transport.shown[-1].id
         self.assertIn(ident, adapter.transport.closed)
         self.assertEqual(adapter.entries, {})

@@ -520,6 +520,10 @@ class Desktop(DesktopFeatures):
                 # 1.5.3: the copy saved on this device appears at once (and is
                 # all there is while offline); Telegram's list replaces it.
                 self._chats_from_network = False
+                if self.chats:
+                    # A restored account already has rows. The new Treeview
+                    # can have the same width, so Configure may never rewrap.
+                    self.render_chats()
                 from .offline_store import load_into
                 def shown(applied):
                     if applied and self.connection_offline():
@@ -950,22 +954,69 @@ class Desktop(DesktopFeatures):
                     await self.service.reconnect(account)
                 else:
                     await self.service.recover(account)
-            return await asyncio.gather(asyncio.wait_for(backend.chats(),45),asyncio.wait_for(backend.folders(),15))
-        def current():return account==self.ui_account and backend is self.service.backend and getattr(self,'stage','ready')=='ready' and not self.closed and not self.closing
+            async def folders():
+                async with asyncio.timeout(15):
+                    return await transport_safe(backend.folders())
+            filters = asyncio.create_task(folders())
+            try:
+                rows = await asyncio.wait_for(backend.chats(), 45)
+                if not filters.done():
+                    self.worker.events.put((early, rows))
+                try:
+                    return rows, await filters, None
+                except Exception as exc:
+                    from .pending_actions import transport_failure
+                    if not transport_failure(exc):
+                        raise
+                    return rows, None, exc
+            finally:
+                # A failed/cancelled dialog request must not leave a folder
+                # query running into the next refresh.
+                if not filters.done():
+                    filters.cancel()
+                await asyncio.gather(filters, return_exceptions=True)
+
+        def current():
+            return (token is self._refresh_token and account == self.ui_account
+                    and backend is self.service.backend and getattr(self, 'stage', 'ready') == 'ready'
+                    and not self.closed and not self.closing)
+
         def settle():
-            # Only the newest request releases the flag.
-            if getattr(self,'_refresh_token',token) is token:self._refresh_pending=False
+            if self._refresh_token is token:
+                self._refresh_pending = False
+
+        def install(rows):
+            selected = next((item for item in self.chats if item.id == self.active), None)
+            self.chats = rows
+            self._chats_from_network = True
+            # A public preview or a newly opened chat may not be a joined dialog.
+            if selected is not None and not any(item.id == selected.id for item in rows):
+                self.chats.append(selected)
+
+        shown = False
+        def early(rows):
+            nonlocal shown
+            if current() and self._refresh_pending:
+                install(rows)
+                shown = True
+                self.render_chats()
+
         def loaded(result):
             settle()
-            if not current():return
-            selected=next((item for item in self.chats if item.id==self.active),None)
-            self.chats,self.folder_records=result
-            self._chats_from_network=True
-            # A public preview or a newly opened chat may not be a joined dialog.
-            if selected is not None and not any(item.id==selected.id for item in self.chats):
-                self.chats.append(selected)
-            self.update_folder_picker();self.render_chats()
-            self.status.set(tr('Connected'))
+            if not current():
+                return
+            rows, folders, error = result
+            if not shown:
+                install(rows)
+            if error is None:
+                self.folder_records = folders
+                self.update_folder_picker()
+            if not shown or error is None:
+                self.render_chats()
+            if error is None:
+                self.status.set(tr('Connected'))
+            else:
+                self.status.set(tr('Carpetas') + ' · ' + error_message(error))
             from .preload import maybe_start
             maybe_start(self)
             if hasattr(self, 'draft_manager') and reconnect:
@@ -986,7 +1037,23 @@ class Desktop(DesktopFeatures):
         self.status.set(tr('Cargando chats...'))
         self.worker.submit(fetch(),loaded,failed)
 
+    def request_chat_list_render(self):
+        # Push bursts change the model immediately. Repaint once per Tk frame.
+        from .ui_work import FrameJob
+        if getattr(self, '_chat_only', False) or self.closed or self.closing:
+            return
+        job = getattr(self, '_chat_list_job', None)
+        if job is None:
+            def paint():
+                if not self.closed and not self.closing and self.stage == 'ready':
+                    self.render_chats()
+            self._chat_list_job = job = FrameJob(self.root, paint)
+        job.request()
+
     def render_chats(self):
+        job = getattr(self, '_chat_list_job', None)
+        if job is not None:
+            job.cancel()
         if getattr(self, '_chat_only', False):
             return
         heading = getattr(self, 'list_heading', None)
@@ -1080,6 +1147,8 @@ class Desktop(DesktopFeatures):
         from .tree_fit import fit_column, wrap_label, text_width, fit_row_height, preview_lines, reserve_lines
         linespace = self.chat_list_font(size['scale'])
         self.chat_list._avatar_px = size['avatar']
+        # Reserve the slot before decoding, including avatars outside the first page.
+        self.chat_list._reserve_avatar = not getattr(self, 'demo', False)
         width=text_width(self.chat_list)
         self.chat_list._full_labels={ident:label+('\n'+previews[ident] if previews.get(ident) else '')+('\n'+tag_lines[ident] if tag_lines.get(ident) else '') for ident,label in rows}
         laid_out=self.chat_list.winfo_width()>1
@@ -1105,17 +1174,35 @@ class Desktop(DesktopFeatures):
                     name_align = 'right'
                 if preview_align in (None, 'auto'):
                     preview_align = 'right'
+        # Keep just the current rows, scoped to this tree and its current font.
+        # A presence, unread or draft change should not remeasure unrelated chats.
+        fit_cache = vars(self.chat_list).get('_fit_cache', {})
+        previous_layouts = fit_cache.get('row_layouts', {})
+        layouts = {}
         built=[]
         for ident,label in rows:
-            available = max(30, width - reserved) if ident in mini_apps else width
+            # decorate_chat_status adds 26 px to the composite bitmap.
+            status_width = 26 if (self.chat_list._reserve_avatar and
+                                  getattr(self._chat_by_id[int(ident)], 'emoji_status_id', None)) else 0
+            available = max(30, width - status_width - (reserved if ident in mini_apps else 0))
             room = available if laid_out else None
+            key = (room, size['lines'], label, tails.get(ident), previews.get(ident),
+                   name_align, preview_align, tag_lines.get(ident) if tags_on else None)
+            old = previous_layouts.get(ident)
+            if old and old[0] == key:
+                layouts[ident] = old
+                built.append((ident, old[1]))
+                continue
             name = one_line(label, tails.get(ident, ''), available)
             preview = reserve_lines(preview_lines(self.chat_list, previews.get(ident, ''), room, size['lines']), size['lines'])
             lines = [list_line(self.chat_list, name, room, name_align),
                      list_line(self.chat_list, preview, room, preview_align)]
             if tags_on:
                 lines.append(preview_lines(self.chat_list,tag_lines.get(ident,''),room,1))
-            built.append((ident,'\n'.join(lines)))
+            text = '\n'.join(lines)
+            layouts[ident] = (key, text)
+            built.append((ident, text))
+        fit_cache['row_layouts'] = layouts
         rows=built
         self._chat_list_wrap_width=width if laid_out else None
         from .chat_list_size import row_height
@@ -1174,6 +1261,9 @@ class Desktop(DesktopFeatures):
             from .resources import history_chats
             while len(cache) > history_chats(40): cache.pop(next(iter(cache)))
         cached = cache.get((account, chat_id))
+        # Only additions during this visit can supplement a fresh server snapshot.
+        cached_ids = {message.id for message in cached or ()}
+        backend = self.service.backend
         opening = next((item for item in getattr(self, 'chats', ()) if item.id == chat_id), None)
         if getattr(opening, 'unread', 0):
             # Unread messages: wait for the fresh history and the jump to the
@@ -1197,25 +1287,46 @@ class Desktop(DesktopFeatures):
         self._history_key, self._history_changes = (self.ui_account, chat_id), []
         self.restore_draft()
         self.render_messages()
+
+        def animate_entry():
+            if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view'):
+                from .transitions import slide_in
+                slide_in(self, self.bubble_view)
+
+        if cached:
+            animate_entry()
+
+        def current():
+            return (self.active == chat_id and self.ui_account == account
+                    and getattr(self, '_history_request_token', None) is request_token
+                    and not getattr(self, 'closed', False) and not getattr(self, 'closing', False)
+                    and self.service.backend is backend)
+
         def loaded(messages):
-            if (self.active != chat_id or self.ui_account != account
-                    or getattr(self, '_history_request_token', None) is not request_token):
+            if not current():
                 return  # The user moved on while this chat was loading.
             self._history_loading = None
-            merged = {m.id: m for m in messages + [m for m in self.messages if not cached or m.id > max((c.id for c in messages), default=0)]}
+            merged = {m.id: m for m in messages}
+            merged.update((m.id, m) for m in self.messages if m.id not in cached_ids and m.id not in merged)
             from .telegram_extras import reconcile_history
             self.messages = reconcile_history(merged.values(), self._history_changes, chat_id)[-200:]
+            # Even an empty response supersedes a previously saved tail.
+            cache[account, chat_id] = list(self.messages)
+            from .resources import history_chats
+            while len(cache) > history_chats(40):
+                cache.pop(next(iter(cache)))
             from .offline_store import schedule_save
             schedule_save(self)
             self._history_key, self._history_changes = None, []
             self._read_hold_until = 0
-            self.render_messages()
+            # A user can already be reading the cache by the time the network
+            # returns. Both renderers retain the current message when follow=False.
+            self.render_messages(not cached)
             if not self.messages:
                 from .desktop_greeting import sync_greeting
                 sync_greeting(self, confirmed=True)
-            if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view'):
-                from .transitions import slide_in
-                slide_in(self, self.bubble_view)
+            if not cached:
+                animate_entry()
             # 1.4.1: open at the first unread message, as the official apps do,
             # so unread messages below the viewport are not marked as read.
             chat = next((item for item in getattr(self, 'chats', ()) if item.id == chat_id), None)
@@ -1224,8 +1335,7 @@ class Desktop(DesktopFeatures):
             if first is not None and first != (self.messages[-1].id if self.messages else None):
                 self._read_hold_until = time.monotonic() + 1.0  # Released once the view is in place.
                 def jump():
-                    if (self.active != chat_id or self.ui_account != account
-                            or self._history_request_token is not request_token):
+                    if not current():
                         return
                     open_at_first_unread(self, first)
                     self._read_hold_until = 0
@@ -1233,7 +1343,7 @@ class Desktop(DesktopFeatures):
                     schedule_read(self, 120)
                 try:self.root.after_idle(jump)
                 except (tk.TclError, AttributeError):self._read_hold_until = 0
-            self.refresh_wallpaper()
+            # The header already requested this chat's theme on entry.
             self.compact_conversation = True
             self.adapt_chat_layout()
             self.status.set(tr('Chat abierto. Escribe o adjunta un archivo.'))
@@ -1242,10 +1352,14 @@ class Desktop(DesktopFeatures):
                 schedule_read(self, 300)
             from .desktop_saved import active_browser
             if _resume_peer is None and not active_browser(self):
-                self.editor.focus_set()
+                # The user may already be typing in search or another window.
+                try:
+                    if self.root.focus_get() is self.chat_list:
+                        self.editor.focus_set()
+                except (tk.TclError, KeyError, AttributeError):
+                    pass
         def failed(exc):
-            if (self.active != chat_id or self.ui_account != account
-                    or getattr(self, '_history_request_token', None) is not request_token):
+            if not current():
                 return
             self._history_key, self._history_changes = None, []
             self._read_hold_until = 0
@@ -1275,7 +1389,7 @@ class Desktop(DesktopFeatures):
             self.show_error(exc)
         # Not blocking: another chat can be chosen (the late answer of this
         # one is ignored by its token) and the composer takes text at once.
-        self.call(self.service.backend.history(chat_id), loaded, tr('Cargando mensajes...'), failed, timeout=45, blocking=False)
+        self.call(backend.history(chat_id), loaded, tr('Cargando mensajes...'), failed, timeout=45, blocking=False)
 
     def restore_draft(self):
         manager = getattr(self, 'draft_manager', None)
@@ -1334,13 +1448,12 @@ class Desktop(DesktopFeatures):
             for chat in self.chats:
                 if chat.id == chat_id:
                     chat.unread += 1
-                    if hasattr(self, 'chat_list') and self.chat_list.exists(str(chat.id)):
-                        from .chat_activity import mark as activity_mark
-                        self.render_chats()
-                        previewed = False
-                    break
+                    # The tab counter also includes rows hidden by a search or folder.
+                    if hasattr(self, 'chat_list'):
+                        self.request_chat_list_render()
+                    return
         if previewed and hasattr(self, 'chat_list') and self.chat_list.exists(str(chat_id)):
-            self.render_chats()
+            self.request_chat_list_render()
 
     def chat_list_font(self, k):
         """5.1.1: the chat list's own font, the app's text size times ``k``; returns its line height."""
@@ -1370,18 +1483,21 @@ class Desktop(DesktopFeatures):
         if backend is None or getattr(message, 'service', False) and not getattr(message, 'text', ''):
             return False
         from .chat_list_size import known_previews
-        from .desktop_list_preview import fragment, store
-        previews = known_previews(backend, create=True)
-        if previews is None:
-            return False
+        from .desktop_list_preview import changed_during_fetch, fragment, preview_lock, store
         chat = next((item for item in self.chats if item.id == chat_id), None)
         text, detail = fragment(message, getattr(chat, 'kind', '') == 'group', protected=getattr(chat, 'protected', False))
-        fragments = vars(backend).setdefault('chat_fragments', {})
-        if previews.get(chat_id) == text and fragments.get(chat_id) == detail:
-            return False
-        store(fragments, chat_id, detail)
-        previews[chat_id] = text
-        return True
+        with preview_lock:
+            previews = known_previews(backend, create=True)
+            if previews is None:
+                return False
+            changed_during_fetch(backend, chat_id)
+            fragments = vars(backend).setdefault('chat_fragments', {})
+            vars(backend).setdefault('chat_preview_ids', {})[chat_id] = message.id
+            if previews.get(chat_id) == text and fragments.get(chat_id) == detail:
+                return False
+            store(fragments, chat_id, detail)
+            previews[chat_id] = text
+            return True
 
     def request_message_render(self,follow=False):
         """Collapse bursts of Telegram updates into one frame without dropping data."""
@@ -1524,6 +1640,10 @@ class Desktop(DesktopFeatures):
         # A message that arrived at the bottom a moment ago still follows.
         follow=bool(follow or getattr(self,'_message_render_follow',False))
         self._message_render_follow=False
+        if hasattr(self, '_header_key') and self._header_key != (self.ui_account, self.active):
+            # Resolve local imagery before deciding between a text and a canvas
+            # renderer. The previous chat's wallpaper must not decide for us.
+            self.refresh_wallpaper(opening=True)
         from .interface_background import chat_backdrop
         from .visual_effects import text_effects_enabled
         from .line_breaking import needs_canvas
@@ -1864,27 +1984,65 @@ class Desktop(DesktopFeatures):
             strip.pack(fill='x', pady=(2, 0))
 
     def edit_pending(self, item):
+        from pathlib import Path
         if item.state != 'failed' or self.active != item.peer or item.account != self.ui_account:return
-        self.outbox.remove(item)
-        if not self.editor.get('1.0', 'end-1c').strip():
-            self.editor.delete('1.0', 'end')
-            self.editor.insert('1.0', item.text)
-        else:
-            self.editor.insert('end', '\n' + item.text)
-        if item.paths and self.attachment is None:
-            from pathlib import Path
-            self.attachment = Path(item.paths[0]) if len(item.paths) == 1 else [Path(value) for value in item.paths]
-            self.update_attachment()
+        key = (item.account, item.peer)
+        if item not in self.outbox.items or getattr(item, '_transferring', False):
+            return
+        if self.editor.get('1.0', 'end-1c') or self.attachment or getattr(self, 'reply_drafts', {}).get(key):
+            from .interface_layout import caption
+            self.status.set(caption('Finish your draft before editing the queued message.',
+                                    'Termina el borrador antes de editar el mensaje en cola.'))
+            self.editor.focus_set()
+            return
+        manager = getattr(self, 'draft_manager', None)
+        try:
+            files = [manager.store.adopt_attachment(path) if manager and self.outbox._owned(path)
+                     else Path(path) for path in item.paths]
+        except OSError as exc:
+            self.show_error(exc)
+            return
+        self.editor.delete('1.0', 'end')
+        self.editor.insert('1.0', item.text)
+        self.attachment = files[0] if len(files) == 1 else files or None
+        if item.reply_to:
+            self.__dict__.setdefault('reply_drafts', {})[key] = item.reply_to
+        if hasattr(self, 'rich_drafts'):
+            self.rich_drafts[key] = item.custom_spans
+            self.format_drafts[key] = item.format_spans
+            self.restore_custom_draft()
+        self.update_reply()
+        self.update_attachment()
         self.editor.focus_set()
+        if manager is None or self.demo:
+            self.outbox.remove(item)
+            return
+        # A failed local write must leave the original queue entry recoverable.
+        manager.snapshot()
+        item._transferring = True
+        def committed(_):
+            item._transferring = False
+            if item.state == 'failed':
+                self.outbox.remove(item)
+        def failed(exc):
+            item._transferring = False
+            manager.failed(exc, local=True)
+        self.worker.submit(asyncio.to_thread(manager.store.flush), committed, failed)
 
     def refresh_open_history(self, account, peer):
         if account != self.ui_account or peer != self.active or self.closed:return
         backend = self.service.backend
+        visit = getattr(self, '_history_request_token', None)
+        from .desktop_modern import PendingPage
+        changes = PendingPage(self, account, peer)
         def loaded(messages):
-            if account != self.ui_account or peer != self.active:return
+            if (account != self.ui_account or peer != self.active or self.closed or self.closing
+                    or visit is not getattr(self, '_history_request_token', None)
+                    or backend is not self.service.backend):
+                return
             merged = {m.id: m for m in self.messages}
             merged.update({m.id: m for m in messages})
-            self.messages = sorted(merged.values(), key=lambda m: m.id)[-max(200, len(self.messages)):]
+            self.messages = changes.reconcile(merged.values())[-max(200, len(self.messages)):]
             self.request_message_render(True)
         self.worker.submit(asyncio.wait_for(backend.history(peer), 30), loaded, lambda _: None)
 
@@ -1900,7 +2058,7 @@ class Desktop(DesktopFeatures):
             try:
                 self.draft_manager.capture_close()
                 for view in tuple(getattr(self, '_app_windows', ())):
-                    if not view.closed:
+                    if not view.closed and not getattr(view, 'closing', False):
                         view.draft_manager.capture_close()
             except (OSError, ValueError) as exc:
                 self.show_error(exc)
@@ -1917,6 +2075,7 @@ class Desktop(DesktopFeatures):
         from .preload import stop as stop_preload
         stop_preload(self)
         self._close_started = time.monotonic()
+        self._draft_wait_notice = False
         if getattr(self, 'outbox', None) is not None:
             self.outbox.unsubscribe(self.outbox_changed)
             self.outbox.save()
@@ -1966,16 +2125,20 @@ class Desktop(DesktopFeatures):
         if self.closed or not self.closing:
             return
         manager = getattr(self, 'draft_manager', None)
-        # Windows only (1.4.1): a draft write that never completes must not keep
-        # the app open forever; its atomic local backup is retried at login.
-        stuck = sys.platform == 'win32' and time.monotonic() - getattr(self, '_close_started', time.monotonic()) > 25
-        if not stuck and any(view.draft_manager.close_pending for view in getattr(self, '_app_windows', ())):
-            self.root.after(100, lambda:self.finish_close(None))
-            return
-        if not stuck and manager is not None and manager.close_pending:
-            self.root.after(100, lambda:self.finish_close(None))
-            return
+        # close_pending covers only the local flush. Its source may still
+        # be in media_temps. The timer may bound network shutdown, never
+        # delete an unsaved recording while the disk worker is copying it.
         children = tuple(getattr(self, '_app_windows', ()))
+        if ((manager is not None and manager.close_pending)
+                or any(view.draft_manager.close_pending for view in children)):
+            slow = time.monotonic() - getattr(self, '_close_started', time.monotonic()) > 25
+            if slow and sys.platform == 'win32' and not getattr(self, '_draft_wait_notice', False):
+                from .interface_layout import caption
+                self.status.set(caption('Saving local drafts before closing…',
+                                        'Guardando borradores locales antes de cerrar…'))
+                self._draft_wait_notice = True
+            self.root.after(500 if slow else 100, lambda: self.finish_close(None))
+            return
         child_error = next((view.draft_manager.close_error for view in children
                             if view.draft_manager.close_error is not None), None)
         if child_error is not None:

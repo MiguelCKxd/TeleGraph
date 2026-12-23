@@ -155,9 +155,16 @@ class Recovery:
             except AUTH_ERRORS as exc:
                 self.last_attempt_error=exc;completed=True
                 self.auth_required=True;self.emit('auth');record_failure(self.service.root,'authorization',exc);raise
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
+                if isinstance(exc, asyncio.CancelledError):
+                    # Telethon can cancel a pending RPC during disconnect.
+                    # Only cancellation of our own task should stop watch().
+                    if self.closed or asyncio.current_task().cancelling():
+                        raise
+                    exc = ConnectionError('Transport cancelled the pending recovery request')
                 self.last_attempt_error=exc;completed=True
-                self.failures+=1;self.emit('offline');record_failure(self.service.root,'connection',exc);raise
+                self.failures+=1;self.emit('offline');record_failure(self.service.root,'connection',exc)
+                raise exc
             finally:
                 if completed:self.attempt_generation+=1
     async def watch(self):
@@ -167,7 +174,7 @@ class Recovery:
             if self.closed:return
             client=self.service.client
             if client is None:return
-            if client.is_connected() and asyncio.get_running_loop().time()-self.last_check<HEARTBEAT_INTERVAL:continue
+            if self.state=='online' and client.is_connected() and asyncio.get_running_loop().time()-self.last_check<HEARTBEAT_INTERVAL:continue
             try:await self.ensure()
             except asyncio.CancelledError:raise
             except errors.FloodWaitError as exc:

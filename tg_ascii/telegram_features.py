@@ -345,8 +345,6 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
             # the network entirely (see media_cache.py).
             from . import media_cache
             cache_entry=media_cache.preview_entry(self,media,thumb,target.suffix)
-            if cache_entry is not None and await asyncio.to_thread(media_cache.fetch,cache_entry,target):
-                return target
         from . import fast_download
         parallel = fast_download.eligible(self.client, media, thumb)
         resumable = partial_path is not None and parallel is not None
@@ -432,12 +430,8 @@ class TelegramFeatures(ProfileDetails, FolderFeatures):
                     else:
                         Path(temporary).unlink(missing_ok=True)
         from .flood_control import read_with_flood_wait
-        result=await read_with_flood_wait(self,'download',attempt)
-        if cache_entry is not None:
-            from . import media_cache
-            added=await asyncio.to_thread(media_cache.store,cache_entry,result)
-            await media_cache.prune_once(self,added)
-        return result
+        from .media_cache import read_through
+        return await read_through(self, cache_entry, target, lambda: read_with_flood_wait(self, 'download', attempt))
 
     async def view_story(self, story):
         await self.client(functions.stories.ReadStoriesRequest(story.peer, max_id=story.id))

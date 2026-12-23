@@ -137,7 +137,8 @@ class DesktopCustomization:
             elif sys.platform == 'darwin':
                 subprocess.Popen(['open', path])
             else:
-                subprocess.Popen(['xdg-open', path])
+                from .native_open import launch
+                launch(path)
         except OSError as exc:
             self.show_error(exc)
 

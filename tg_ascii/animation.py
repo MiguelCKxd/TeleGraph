@@ -219,7 +219,19 @@ def decode_frames(path, size, animated=True):
             # output bitmaps: an animated 30 MP image otherwise decodes 2.7 Gpixels.
             count=min(MAX_FRAMES,getattr(source,'n_frames',1),max(1,MAX_DECODE_PIXELS//(source.width*source.height))) if animated else 1
             if count>1:size=(min(128,size[0]),min(128,size[1]))
-            else:source.draft('RGB',size)
+            else:
+                from PIL import ImageOps
+                # A portrait stored sideways must fit the *rotated* bounds.
+                # Downsample before rotation and RGBA expansion on large JPEGs.
+                bounds = size[::-1] if source.getexif().get(274) in (5,6,7,8) else size
+                source.draft('RGB',bounds)
+                if source.mode in ('RGB','RGBA','L'):
+                    source.thumbnail(bounds)
+                frame=source.convert('RGBA')
+                frames.append(frame)
+                ImageOps.exif_transpose(frame, in_place=True)
+                frame.thumbnail(size)
+                return frames,[frame_duration(source.info.get('duration',100))]
             for index in range(count):
                 source.seek(index); frame=source.convert('RGBA');frames.append(frame)
                 frame.thumbnail(size);durations.append(frame_duration(source.info.get('duration',100)))

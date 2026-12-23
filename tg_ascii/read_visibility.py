@@ -171,7 +171,9 @@ def at_bottom(app):
     try:
         canvas_view = getattr(app, '_canvas_chat_view', app.preferences.values.get('bubbles', True))
         view = app.bubble_view if canvas_view and getattr(app, 'bubble_view', None) is not None else app.history
-        return float(view.yview()[1]) >= 0.995
+        # A fixed fraction can hide entire messages in a long conversation.
+        # Only the actual end permits acknowledging beyond the visible tags.
+        return float(view.yview()[1]) >= 1.0
     except (tk.TclError, AttributeError, ValueError, IndexError):
         return False
 

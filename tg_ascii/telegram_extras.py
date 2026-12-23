@@ -167,17 +167,16 @@ class TelegramExtras:
             if photo is None or isinstance(photo, (types.UserProfilePhotoEmpty, types.ChatPhotoEmpty)):
                 return None
             source = entity
-            from . import media_cache
-            entry = media_cache.avatar_entry(self, getattr(photo, 'photo_id', None))
-            if entry is not None and await asyncio.to_thread(media_cache.fetch, entry, destination):
-                return str(destination)
+            from .media_cache import avatar_entry
+            entry = avatar_entry(self, getattr(photo, 'photo_id', None))
         from .flood_control import read_with_flood_wait
-        path = await read_with_flood_wait(self, 'download', lambda: self.client.download_profile_photo(
-            source, file=str(destination), download_big=False))
-        if path and entry is not None:
-            from . import media_cache
-            added = await asyncio.to_thread(media_cache.store, entry, path)
-            await media_cache.prune_once(self, added)
+        from .media_cache import read_through
+
+        async def download():
+            return await read_with_flood_wait(self, 'download', lambda: self.client.download_profile_photo(
+                source, file=str(destination), download_big=False))
+
+        path = await read_through(self, entry, destination, download)
         return str(path) if path else None
 
     async def notification_settings(self):
