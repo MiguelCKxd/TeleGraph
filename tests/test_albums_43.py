@@ -40,6 +40,21 @@ class AlbumSending(IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def test_all_albums_have_one_commit_and_a_failed_commit_enqueues_nothing(self):
+        from unittest.mock import patch
+        from tg_ascii import preferences
+        async def submit():
+            return await self.core.api_send_files(10, self.keys, caption='album', account='first')
+        with patch.object(preferences, 'write_json', side_effect=OSError('full')):
+            with self.assertRaises(OSError):
+                await submit()
+        self.assertEqual(self.core.outbox.items, [])
+        self.assertEqual(Outbox(self.host).items, [])
+        with patch.object(preferences, 'write_json', wraps=preferences.write_json) as write:
+            await submit()
+        self.assertEqual(sum(call.args[0] == self.core.outbox.path for call in write.call_args_list), 1)
+        self.assertEqual([len(item.paths) for item in Outbox(self.host).items], [10, 10, 3])
+
     async def test_more_than_ten_go_as_several_albums(self):
         captions = [''] * PHOTOS
         captions[3] = 'la cuarta'

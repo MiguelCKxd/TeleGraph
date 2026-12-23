@@ -797,6 +797,22 @@ extension TGMessage {
     }
 }
 
+/// Owned by one navigation visit. It survives the live model switching to a
+/// forwarded origin, but is never looked up by peer on a fresh normal visit.
+@MainActor
+final class TGPreviewVisit {
+    let peer: Int64
+    let owner: String
+    let revision: Int
+    var active = true
+
+    init(peer: Int64, owner: String, revision: Int) {
+        self.peer = peer
+        self.owner = owner
+        self.revision = revision
+    }
+}
+
 @available(iOS 17.0, *)
 @MainActor
 public final class TGConversation: ObservableObject {
@@ -826,7 +842,19 @@ public final class TGConversation: ObservableObject {
     /// (the core's `open` with `read: false`) until «Mark as read» or the next normal opening.
     @Published public private(set) var preview = false
     /// The chat the next `open` shows as a preview; the list sets it right before going to the chat.
-    public var previewNext: Int64?
+    private var nextPreview: TGPreviewVisit?
+    private var activePreview: TGPreviewVisit?
+    public var previewNext: Int64? {
+        get {
+            guard let nextPreview, nextPreview.active, !store.locked,
+                  nextPreview.owner == store.account, nextPreview.revision == store.revision else { return nil }
+            return nextPreview.peer
+        }
+        set {
+            guard let newValue, let account = store.account, !store.locked else { nextPreview = nil; return }
+            nextPreview = TGPreviewVisit(peer: newValue, owner: account, revision: store.revision)
+        }
+    }
     /// 4.3: the chat whose «Scheduled messages» rise once it is open (its menu in the chat list).
     public var scheduledNext: Int64?
     /// How long after opening the chat its scheduled messages rise, once the screen has come in.
@@ -849,6 +877,7 @@ public final class TGConversation: ObservableObject {
     /// 5.1: the next page after the newest loaded message, asked for at the bottom of an old stretch (after going to
     /// a reply, a pin or a search result), so the reader reads on instead of jumping to the newest.
     @Published public private(set) var loadingNewer = false
+    private var receivedWhilePaging = false
     /// 5.1: the reader is away from the newest message (the list says so); a newest page that does not meet the
     /// loaded ones then leaves them in place instead of a hole.
     public var readingHistory = false
@@ -1079,9 +1108,11 @@ public final class TGConversation: ObservableObject {
     private func openAtUnread() {
         guard !unreadAsked, let peer else { return }
         unreadAsked = true
-        let account = self.account
+        let account = self.account, session = composeSession, request = navigationRequest
         Task { [weak self] in
-            guard let self, let page = try? await self.api.unread(peer: Self.number(peer), account: account.map(JSONValue.string)),
+            guard let self, session == self.composeSession, request == self.navigationRequest,
+                  let page = try? await self.api.unread(peer: Self.number(peer), account: account.map(JSONValue.string)),
+                  !Task.isCancelled, session == self.composeSession, request == self.navigationRequest,
                   self.current(peer, account), self.topic == nil, self.discussion == nil, !self.unreadPlaced, self.focus == nil
             else { return }
             let rows = Self.ordered(TGMessage.list(page["messages"]))
@@ -1154,7 +1185,13 @@ public final class TGConversation: ObservableObject {
     @Published public private(set) var focus: Int64?
     @Published public private(set) var focusRevision = 0
     /// Showing the messages around one that was gone to, not the newest ones (app.js jumpTo).
-    @Published public private(set) var detached = false
+    // Live events can append a much newer id while reading an older page.
+    // Only advance the cursor through pages actually read from the service.
+    private(set) var newerAfter: Int64?
+    private var navigationRequest = 0
+    @Published public private(set) var detached = false {
+        didSet { newerAfter = detached ? messages.last?.id : nil }
+    }
     /// The files that go with the next message (ten at most), how many are still on their way to the
     /// core, and how its photos are sent: sd, hd or original.
     @Published public private(set) var attachments: [TGAttachment] = []
@@ -1366,7 +1403,7 @@ public final class TGConversation: ObservableObject {
     private var topicValue: JSONValue? { topic.map { Self.number($0.id) } }
 
     /// Comments asked for and not answered yet: `peer` is still the channel's, none of its events count.
-    private var awaitingThread: Bool { discussion != nil && discussion?.root == nil }
+    var awaitingThread: Bool { discussion != nil && discussion?.root == nil }
 
     /// Whether this is what a screen shows: the chat `peer` itself, its `topic`, or the comments of its post `comments`.
     public func shows(_ peer: Int64, topic: TGForumTopic?, comments: Int64?) -> Bool {
@@ -1434,6 +1471,7 @@ public final class TGConversation: ObservableObject {
         historyReady = false
         firstPage = .ready
         preview = false
+        activePreview = nil
         botKeysShown = true
         revealedSpoilers = []
         spentKeyboards = []
@@ -1458,6 +1496,13 @@ public final class TGConversation: ObservableObject {
         earlyPinned = nil
         loading = false
         loadingOlder = false
+        loadingNewer = false
+        receivedWhilePaging = false
+        readingHistory = false
+        justSent = false
+        navigationRequest &+= 1
+        latestTimer?.cancel()
+        latestTimer = nil
         olderFailures = 0
         newerFailures = 0
         deleteAsk = nil
@@ -1553,6 +1598,20 @@ public final class TGConversation: ObservableObject {
         adoptFiles(record)
     }
 
+    /// The same screen can reappear after its model has served another chat.
+    /// A cancelled back swipe never reaches this method (TGConversationHold).
+    func openVisit(_ peer: Int64, topic: TGForumTopic?, returning visit: TGPreviewVisit?) -> TGPreviewVisit? {
+        if let visit {
+            guard !store.locked, visit.owner == store.account, visit.revision == store.revision,
+                  visit.peer == peer, topic == nil else { return visit }
+            if visit.active, self.peer != peer || self.topic != nil || discussion != nil {
+                nextPreview = visit
+            }
+        }
+        open(peer, topic: topic)
+        return activePreview
+    }
+
     /// Opens `peer`: the cached messages at once, the fresh ones by the `history` event.
     public func open(_ peer: Int64, topic: TGForumTopic? = nil) {
         guard self.peer != peer || self.topic?.id != topic?.id || discussion != nil else { return }
@@ -1562,6 +1621,7 @@ public final class TGConversation: ObservableObject {
         self.account = account
         self.topic = topic
         let previewing = topic == nil && previewNext == peer
+        activePreview = previewing ? nextPreview : nil
         previewNext = nil
         preview = previewing
         if topic == nil, scheduledNext == peer {
@@ -1790,10 +1850,23 @@ public final class TGConversation: ObservableObject {
         if let discussion, discussion.source == source, discussion.post == post { return }
         close()
         let account = store.account
-        let spot = Place.comments(source, post)
         peer = source
         self.account = account
         discussion = TGDiscussion(source: source, post: post, channel: channel)
+        loadComments(source, post: post)
+    }
+
+    func retryOpening() {
+        guard awaitingThread, let discussion else { retryFirstPage(); return }
+        guard !loading, firstPage == .retry, let account, current(discussion.source, account),
+              !store.locked, store.stage == .ready else { return }
+        loadComments(discussion.source, post: discussion.post)
+    }
+
+    private func loadComments(_ source: Int64, post: Int64) {
+        let spot = Place.comments(source, post), account = self.account
+        firstPageFailed = false
+        firstPage = .ready
         loading = true
         let openedAt = composerRevision
         let previous = closing[source]?.task
@@ -1808,12 +1881,13 @@ public final class TGConversation: ObservableObject {
             } catch {
                 guard current(source, account, place: spot), !Task.isCancelled else { return }
                 store.toast = store.failureText(error) ?? store.toast
-                loading = false
+                failedLoading()
                 return
             }
             guard current(source, account, place: spot), !Task.isCancelled else { return }
-            guard let group = answer["peer"]?.int, let root = answer["root_id"]?.int else {
-                loading = false
+            guard let group = answer["peer"]?.int, group != 0, let root = answer["root_id"]?.int,
+                  root > 0, answer["messages"]?.array != nil else {
+                failedLoading()
                 return
             }
             peer = group
@@ -1859,6 +1933,8 @@ public final class TGConversation: ObservableObject {
             snapshotOrder.removeAll { $0 == key }
         }
         guard peer == chat, threadRoot == nil else { return }
+        navigationRequest &+= 1
+        wantsLatest = false
         messages = []
         snapshotOnly = []
         snapshotShown = []
@@ -1878,6 +1954,8 @@ public final class TGConversation: ObservableObject {
         do {
             let result = try await api.bound(to: account).read(peer: Self.number(peer))
             if current(peer, account), session == composeSession, result.bool == true || result.object != nil {
+                activePreview?.active = false
+                activePreview = nil
                 preview = false
             }
         } catch {
@@ -1898,7 +1976,7 @@ public final class TGConversation: ObservableObject {
         let text = composerText, reply = replyTo, files = attachments.map(\.key), quality = photoQuality
         let custom = TGDraftEmoji.spans(composerEmoji, in: text)
         let formats = TGDraftFormat.spans(composerFormats, in: text)
-        let unsaved = editing == nil && uploading == 0 && (text != draft || reply != draftReply || files != draftFiles
+        let unsaved = !awaitingThread && editing == nil && uploading == 0 && (text != draft || reply != draftReply || files != draftFiles
                                                            || composerEmoji != draftEmoji || composerFormats != draftFormats
                                                            || (!files.isEmpty && quality != draftQuality))
         let previous = writing, api = api
@@ -1965,7 +2043,8 @@ public final class TGConversation: ObservableObject {
             }
         } catch {
             // 5.1: a request given up (the chat closed) is not a failure to retry.
-            if !(error is CancellationError), session == composeSession, current(peer, account, place: location) {
+            if !(error is CancellationError), !Task.isCancelled, session == composeSession,
+               current(peer, account, place: location), revision == focusRevision {
                 olderFailures += 1
             }
             return
@@ -1992,27 +2071,39 @@ public final class TGConversation: ObservableObject {
     /// 5.1: the page after the last loaded message while reading an old stretch (core `newer`). Once it reaches the
     /// newest message the chat follows live messages again.
     public func newer() async {
-        guard let peer, detached, topic == nil, discussion == nil, !loadingNewer, !loading, let last = messages.last?.id
+        guard let peer, detached, topic == nil, discussion == nil, !loadingNewer, !loading, let last = newerAfter
         else { return }
         let account = self.account, location = place, session = composeSession, revision = focusRevision
         loadingNewer = true
+        receivedWhilePaging = false
         defer { if session == composeSession { loadingNewer = false } }
         let answer: JSONValue
         do {
             answer = try await api.newer(peer: Self.number(peer), after: Self.number(last), account: account.map(JSONValue.string))
         } catch {
-            if !(error is CancellationError), session == composeSession, current(peer, account, place: location) {
+            if !(error is CancellationError), !Task.isCancelled, session == composeSession,
+               current(peer, account, place: location), detached, revision == focusRevision, last == newerAfter {
                 newerFailures += 1
             }
             return
         }
         let page = await Self.readPage(answer["messages"])
-        guard current(peer, account, place: location), session == composeSession, revision == focusRevision, detached else { return }
+        guard !Task.isCancelled, current(peer, account, place: location), session == composeSession,
+              revision == focusRevision, detached, last == newerAfter else { return }
+        let end = page.lazy.map(\.id).max()
+        guard answer["messages"]?.array != nil, answer["more"]?.bool != nil,
+              answer["more"]?.bool != true || (end ?? last) > last else {
+            newerFailures += 1
+            return
+        }
+        if let end { newerAfter = end }
         if newerFailures != 0 { newerFailures = 0 }
         if !page.isEmpty { messages = Self.merge(messages, page) }
         adoptTranslation(answer)
         translatePending()
-        if answer["more"]?.bool != true { detached = false }
+        // An event may have arrived after the server prepared its last page.
+        // Leave the bottom trigger armed for one more request in that case.
+        if answer["more"]?.bool != true && !receivedWhilePaging { detached = false }
     }
 
     // MARK: the composer
@@ -2143,7 +2234,7 @@ public final class TGConversation: ObservableObject {
 
     /// The text changed: «typing…» for the other side (at most every 5 s) and the draft after a pause.
     public func edited(_ text: String) {
-        guard peer != nil, text != composerText else { return }
+        guard peer != nil, !awaitingThread, text != composerText else { return }
         changed(text, emoji: TGDraftEmoji.follow(composerEmoji, from: composerText, to: text))
     }
 
@@ -2184,7 +2275,7 @@ public final class TGConversation: ObservableObject {
     private func saveDraft(_ held: TGComposerWords? = nil) async {
         let session = composeSession
         await write { [weak self] in
-            guard let self, let peer = self.peer, self.composeSession == session, let account = self.account,
+            guard let self, !self.awaitingThread, let peer = self.peer, self.composeSession == session, let account = self.account,
                   held != nil || self.editing == nil else { return }
             let text = held?.text ?? self.composerText, reply = held.map(\.reply) ?? self.replyTo
             let emoji = held?.emoji ?? self.composerEmoji, formats = held?.formats ?? self.composerFormats
@@ -2259,12 +2350,12 @@ public final class TGConversation: ObservableObject {
     @discardableResult
     public func attach(_ file: URL, name: String, asFile: Bool = false) async -> Bool {
         guard let peer, attachmentRoom > 0 else { return false }
-        let session = editSession
+        let session = editSession, composer = composeSession
         if editsSent && !acceptsReplacement(name: name) { store.toast = store.t("No disponible"); return false }
         let account = self.account
         uploading += 1
         let answer = try? await api.upload(file, name: name)
-        guard current(peer, account) else {
+        guard composer == composeSession, current(peer, account) else {
             if let key = answer?["result"]?["key"]?.string { _ = try? await api.discardFiles(keys: [.string(key)]) }
             return false
         }
@@ -2294,18 +2385,19 @@ public final class TGConversation: ObservableObject {
     /// edit of one's own photo).
     public func replaceMedia(_ message: TGMessage, file: URL) async -> Bool {
         guard let peer, !store.locked, message.editable, message.editMedia != nil else { return false }
-        let account = self.account
-        guard let answer = try? await api.upload(file, name: "photo.png"), let key = answer["result"]?["key"]?.string else {
+        let account = self.account, session = composeSession
+        let client = account.map { api.bound(to: $0) } ?? api
+        guard let answer = try? await client.upload(file, name: "photo.png"), let key = answer["result"]?["key"]?.string else {
             store.toast = store.t("Error")
             TGHaptics.error()
             return false
         }
-        guard current(peer, account), !store.locked else {
+        guard session == composeSession, current(peer, account), !store.locked else {
             _ = try? await api.discardFiles(keys: [.string(key)])
             return false
         }
         let done = await run(peer, account) {
-            try await self.api.edit(peer: Self.number(peer), id: Self.number(message.id), media: .string(key))
+            try await client.edit(peer: Self.number(peer), id: Self.number(message.id), media: .string(key))
         }
         if !done { _ = try? await api.discardFiles(keys: [.string(key)]) }
         return done
@@ -2349,7 +2441,7 @@ public final class TGConversation: ObservableObject {
 
     /// The composer has something to send: text or files, and none of them still on its way.
     public var canSubmit: Bool {
-        uploading == 0 && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !awaitingThread && uploading == 0 && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                            || (composesAttachments && !attachments.isEmpty) || editingOriginal?.captionEditable == true)
     }
 
@@ -2469,7 +2561,7 @@ public final class TGConversation: ObservableObject {
     /// sends it without sound; `schedule` («YYYY-MM-DDTHH:MM», local time) sends it then.
     @discardableResult
     public func submit(silent: Bool = false, schedule: String? = nil, reminder: Date? = nil, repeatPeriod: Int = 0) async -> Bool {
-        guard let peer, uploading == 0 else { return false }
+        guard !awaitingThread, let peer, uploading == 0 else { return false }
         let account = self.account
         var text = composerText
         while text.last?.isWhitespace == true { text.removeLast() }
@@ -2486,7 +2578,8 @@ public final class TGConversation: ObservableObject {
         let quality = photoQuality
         let above = offersCaptionPosition && captionAbove
         // 4.3: each photo's own text (from the editor) goes with it; nil when none has one.
-        let own = files.map { photoCaptions[$0.key] ?? "" }
+        let savedCaptions = photoCaptions
+        let own = files.map { savedCaptions[$0.key] ?? "" }
         let captions: JSONValue? = own.contains(where: { !$0.isEmpty }) ? .array(own.map(JSONValue.string)) : nil
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || original?.captionEditable == true else {
             justSent = false
@@ -2533,11 +2626,11 @@ public final class TGConversation: ObservableObject {
             photoCaptions = [:]
             draftFiles = []
         }
-        let thread = thread, topicValue = topicValue
+        let thread = thread, topicValue = topicValue, session = composeSession
         let done = await write { [self] in
             let sent = await run(peer, account) {
                 if let editing {
-                    try await self.api.edit(peer: Self.number(peer), id: Self.number(editing), text: .string(text), custom: custom,
+                    try await (account.map { self.api.bound(to: $0) } ?? self.api).edit(peer: Self.number(peer), id: Self.number(editing), text: .string(text), custom: custom,
                                             media: files.first.map { .string($0.key) }, formats: spans)
                 } else if let reminder, let account, files.isEmpty {
                     try await self.api.noteReminder(account: .string(account), peer: Self.number(peer), text: .string(text),
@@ -2557,13 +2650,15 @@ public final class TGConversation: ObservableObject {
                 }
             }
             // The core clears the draft with the message (a save that was on its way went first).
-            if sent, editing == nil, current(peer, account) {
+            if sent, editing == nil, session == composeSession, current(peer, account) {
                 draft = ""
                 draftReply = nil
                 draftFiles = []
             }
             return sent
         }
+        // A failed send from one topic must never populate another topic's composer.
+        guard session == composeSession, current(peer, account) else { return done }
         if !done { justSent = false }
         // 5.1: only into a composer left as the message left it: what was typed or chosen meanwhile stays.
         let untouched = composerText == left.0 && replyTo == left.1 && self.editing == nil
@@ -2585,6 +2680,8 @@ public final class TGConversation: ObservableObject {
             self.editing = editing
             if editing == nil {
                 attachments = files
+                photoCaptions = savedCaptions
+                photoQuality = quality
             }
             composerEmoji = emoji
             composerFormats = formatting
@@ -2864,6 +2961,7 @@ public final class TGConversation: ObservableObject {
     private func submitScheduled(_ scheduled: TGMessage, text: String, spans: JSONValue?, custom: JSONValue?) async -> Bool {
         guard let peer else { return false }
         let account = self.account, file = attachments.first
+        let session = editSession, words = (composerText, composerEmoji, composerFormats)
         // New words, formatting or custom emoji (the ones it came with are the same words' own).
         let changed = text != (scheduled.words ?? "") || !composerFormats.isEmpty
             || composerEmoji != (scheduled.body == (scheduled.words ?? "") ? scheduled.emoji : [])
@@ -2878,14 +2976,17 @@ public final class TGConversation: ObservableObject {
         draftTask?.cancel()
         let done = await write { [self] in
             await run(peer, account) {
-                try await self.api.scheduledEdit(peer: Self.number(peer), id: Self.number(scheduled.id),
+                try await (account.map { self.api.bound(to: $0) } ?? self.api).scheduledEdit(peer: Self.number(peer), id: Self.number(scheduled.id),
                                                  schedule: .string(Self.keptTime(scheduled)),
                                                  text: changed ? .string(text) : nil, spans: changed ? spans : nil,
                                                  custom: changed ? custom : nil, media: file.map { .string($0.key) })
             }
         }
-        guard done, current(peer, account) else { return false }
-        if file != nil { attachments = [] }  // saved or queued, no longer a staged file to discard
+        guard done, current(peer, account), session == editSession else { return false }
+        if let file { attachments.removeAll { $0.key == file.key } }
+        // The confirmation belongs to the submitted words and file, not later edits.
+        guard (composerText, composerEmoji, composerFormats) == words,
+              attachments.isEmpty, uploading == 0 else { return true }
         cancelEditing()
         TGHaptics.success()
         store.toast = store.t("Saved.")
@@ -2897,7 +2998,7 @@ public final class TGConversation: ObservableObject {
         guard let peer else { return nil }
         let account = self.account
         guard let list = await answer(peer, account, {
-            try await self.api.scheduledEdit(peer: Self.number(peer), id: Self.number(id), schedule: .string(when),
+            try await (account.map { self.api.bound(to: $0) } ?? self.api).scheduledEdit(peer: Self.number(peer), id: Self.number(id), schedule: .string(when),
                                              text: text.map(JSONValue.string))
         }), current(peer, account) else { return nil }
         TGHaptics.success()
@@ -3677,7 +3778,10 @@ public final class TGConversation: ObservableObject {
 
     /// Brings a message into view: the one loaded, or the messages around it (app.js jumpTo).
     public func jump(_ id: Int64) async {
-        guard let peer else { return }
+        guard !Task.isCancelled, !awaitingThread, let peer else { return }
+        navigationRequest &+= 1
+        let request = navigationRequest, session = composeSession
+        wantsLatest = false
         let account = self.account, place = place, topicValue = topicValue, root = discussion?.root, threaded = threadRoot != nil
         // A message only the snapshot shows may be gone from the first page: the messages around it are asked for.
         if message(id) == nil || snapshotOnly.contains(id) {
@@ -3690,10 +3794,10 @@ public final class TGConversation: ObservableObject {
                                                topicId: topicValue)
                 }
             }
-            guard let page, current(peer, account, place: place) else { return }
+            guard let page, !Task.isCancelled, session == composeSession, request == navigationRequest,
+                  current(peer, account, place: place) else { return }
             // A chat answers with the messages; a topic or a post's comments, with them and where the page before starts.
             var around = TGMessage.list(page.array != nil ? page : page["messages"])
-            if threaded { cursor = page["next"] }
             // The post stays above its comments (app.js jumpTo).
             if let post = message(root) { around = Self.merge([post], around) }
             guard around.contains(where: { $0.id == id }) else {
@@ -3701,6 +3805,7 @@ public final class TGConversation: ObservableObject {
                 TGHaptics.error()
                 return
             }
+            if threaded { cursor = page["next"] }
             messages = Self.ordered(around)
             snapshotOnly = []
             snapshotShown = []
@@ -3716,12 +3821,16 @@ public final class TGConversation: ObservableObject {
 
     /// Back to the newest messages after going to an old one.
     public func latest() async {
-        guard let peer, detached else { return }
+        guard !Task.isCancelled, let peer, detached else { return }
+        navigationRequest &+= 1
+        let request = navigationRequest, session = composeSession
         let account = self.account
+        latestTimer?.cancel()
         if let discussion {
             // A post's newest comments come with `comments`' answer again.
             let place = place
             guard let answer = try? await api.comments(peer: Self.number(discussion.source), id: Self.number(discussion.post)),
+                  !Task.isCancelled, session == composeSession, request == navigationRequest,
                   current(peer, account, place: place) else { return }
             messages = Self.merge(TGMessage(answer["root"]).map { [$0] } ?? [], TGMessage.list(answer["messages"]))
             cursor = answer["next"]
@@ -3734,6 +3843,7 @@ public final class TGConversation: ObservableObject {
         if let topic {
             // A topic's newest messages come with `forum_open`'s answer.
             guard let answer = try? await api.forumOpen(peer: Self.number(peer), topicId: Self.number(topic.id), account: account.map(JSONValue.string)),
+                  !Task.isCancelled, session == composeSession, request == navigationRequest,
                   current(peer, account, place: .topic(topic.id)) else { return }
             messages = Self.ordered(TGMessage.list(answer["messages"]))
             cursor = answer["next"]
@@ -3747,10 +3857,11 @@ public final class TGConversation: ObservableObject {
         // `history` then replaces everything. It sends none when those messages already end at the newest.
         wantsLatest = true
         guard (try? await api.open(peer: Self.number(peer), read: preview ? .bool(false) : nil, account: account.map(JSONValue.string))) != nil else {
-            if current(peer, account) { wantsLatest = false }
+            if session == composeSession, request == navigationRequest { wantsLatest = false }
             return
         }
-        guard current(peer, account) else { return }
+        guard session == composeSession, request == navigationRequest, current(peer, account), wantsLatest else { return }
+        if Task.isCancelled { wantsLatest = false; return }
         detached = false
         focus = nil
         focusRevision += 1
@@ -3759,7 +3870,7 @@ public final class TGConversation: ObservableObject {
         latestTimer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard !Task.isCancelled else { return }
-            if self?.current(peer, account) == true { self?.wantsLatest = false }
+            if self?.composeSession == session, self?.navigationRequest == request { self?.wantsLatest = false }
         }
     }
 
@@ -3794,6 +3905,12 @@ public final class TGConversation: ObservableObject {
     }
 
     private func upsert(_ message: TGMessage) {
+        // A live tail is not contiguous with a search result or a long unread
+        // stretch. Only newer() may advance that cursor, or it skips the gap.
+        if detached, threadRoot == nil, let last = messages.last, message.id > last.id {
+            if loadingNewer { receivedWhilePaging = true }
+            return
+        }
         if let last = messages.last, last.id >= message.id {
             let index = TGChatRows.lowerBound(messages, message.id)
             if messages[index].id != message.id { messages.insert(message, at: index) }

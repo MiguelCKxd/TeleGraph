@@ -34,6 +34,8 @@ private struct NewsSource: Decodable {
     let status: String
     let text, media: String?
     let image: Data?
+    var picture: UIImage?
+    private enum CodingKeys: String, CodingKey { case status, text, media, image }
 }
 
 struct WatchNewsView: View {
@@ -79,13 +81,13 @@ struct WatchNewsView: View {
             } else if let selected, let source {
                 Text(selected.channel).font(.headline)
                 if source.status == "ok" {
-                    if let image = source.image, let decoded = UIImage(data: image) {
+                    if let decoded = source.picture {
                         Image(uiImage: decoded).resizable().scaledToFit().accessibilityLabel(L("Miniatura", "Thumbnail"))
                     }
                     Text([source.text, source.media].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
                     Button(L("Abrir canal", "Open channel")) {
                         openChat(ChatItem(id: selected.peer, name: selected.channel, unread: 0, preview: "",
-                                          kind: "channel", account: engine.own ? nil : page?.account))
+                                          kind: "channel", account: page?.account))
                     }
                 } else {
                     Text(L("Publicación no disponible.", "Post unavailable."))
@@ -223,8 +225,9 @@ struct WatchNewsView: View {
                 body["peer"] = selected.peer
                 body["id"] = selected.id
                 body["thumbnail"] = Appearance.shared.look.photo_previews != false
-                let result = try await engine.request(body, as: NewsSource.self)
+                var result = try await engine.request(body, as: NewsSource.self)
                 guard current == revision, !Task.isCancelled else { return }
+                if let data = result.image { result.picture = UIImage(data: data) }
                 source = result
             } else {
                 body["op"] = "news"

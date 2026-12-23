@@ -621,6 +621,7 @@ struct TGModernChatListView: View {
     /// 5.1: the times change at midnight (or with the clock or the time zone) without waiting for news.
     @State private var clockTick = 0
     @StateObject private var peek = TGPeekPresentation()
+    @Environment(\.scenePhase) private var peekPhase
     @AppStorage(TGChatListMenuStyle.preference) private var chatListMenu: TGChatListMenuStyle = .telegraph
     @AppStorage(TGPeekFeedback.preference) private var pressFeedback = false
     private var showPressFeedback: Bool { pressFeedback && chatListMenu == .telegraph && !editingList }
@@ -648,20 +649,19 @@ struct TGModernChatListView: View {
     }
     private var editingList: Bool { !archive && editing.isEditing }
 
-    @State private var archiveQuery = ""
     @State private var searchRevision: Int?
     @StateObject private var history = TGChatHistory()
     @State private var searchPresented = false
     private var scope: String { archive ? "archived" : "chats" }
     private var showingHistory: Bool { searchPresented && query.isEmpty && (archive || !chats.globalFilter.active) }
-    private var query: String { archive ? archiveQuery : chats.query }
+    private var query: String { archive ? chats.archiveQuery : chats.query }
     /// 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is searched or chosen.
     private var showsArchiveRow: Bool {
         !archive && chats.folder == nil && chats.archiveSummary.shown && theme.presentation.archiveRow && chats.selection.isEmpty
             && !searching
     }
     private func search(_ text: String) {
-        if archive { archiveQuery = text } else { chats.search(text) }
+        if archive { chats.archiveQuery = text } else { chats.search(text) }
     }
     private func remember(_ value: String? = nil) {
         guard searchRevision == store.revision else { return }
@@ -798,7 +798,10 @@ struct TGModernChatListView: View {
         .modifier(TGListStoryRefresh(deck: storyDeck, available: !archive, enabled: storyHeader, store: store, picker: $storyPicker) {
             if archive { await chats.loadArchived() } else { await chats.refresh() }
         })
-        .task(id: archive ? nil : chats.folder) { if !archive { await unjoined.load(store, chats: chats) } }
+        .task(id: archive ? nil : TGFolderUnjoinedModel.Key(folder: chats.folder, revision: store.revision,
+            shared: chats.folders.contains { $0.shared && $0.id == chats.folder })) {
+            if !archive { await unjoined.load(store, chats: chats) }
+        }
         .listStyle(.plain)
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
@@ -922,6 +925,9 @@ struct TGModernChatListView: View {
             TGChatPeekOverlay(store: store, chats: chats, presentation: peek, target: target) { chat in
                 menu(chat, nested: true)
             }
+        }
+        .onChange(of: peekPhase) { _, phase in
+            if phase == .background { peek.cancel() }
         }
         .confirmationDialog(menuFallback?.name ?? "",
                             isPresented: Binding(get: { menuFallback != nil }, set: { if !$0 { menuFallback = nil } }),
@@ -1318,8 +1324,11 @@ struct TGModernChatListView: View {
                     }
                 }
             }
-            .onChange(of: chats.folder, initial: true) { _, id in
-                withAnimation(theme.spring) { reader.scrollTo(id ?? -1, anchor: .center) }
+            .onChange(of: chats.folder, initial: true) { previous, id in
+                if folderLens.consumeCentre(id ?? 0) { return }
+                withAnimation(previous == id || theme.reduceMotion ? nil : theme.spring) {
+                    reader.scrollTo(id ?? -1, anchor: .center)
+                }
             }
         }
         .tgFolderTabEditor(store: store, chats: chats, modern: true)
@@ -1330,7 +1339,7 @@ struct TGModernChatListView: View {
         .background {
             if folderMode != .actions {
                 TGFolderPaging(store: store, chats: chats, theme: theme, modern: true, openChat: openChat,
-                               mode: folderMode, rtl: direction == .rightToLeft, enabled: pageEnabled, lens: folderLens)
+                               storyDeck: storyDeck, mode: folderMode, rtl: direction == .rightToLeft, enabled: pageEnabled, lens: folderLens)
             }
         }
         .listRowInsets(EdgeInsets())
@@ -1648,10 +1657,14 @@ struct TGScrollToTop<Value: Equatable>: UIViewRepresentable {
         let collapsed = swipe?.searchInset ?? 0
         swipe?.searchInset = 0
         let animated = animated
-        DispatchQueue.main.async { [weak view] in
-            var node = view?.superview
+        let coordinator = context.coordinator
+        coordinator.request &+= 1
+        let request = coordinator.request
+        DispatchQueue.main.async { [weak view, weak coordinator] in
+            guard coordinator?.request == request, let view, view.window != nil else { return }
+            var node = view.superview
             while let current = node, !(current is UIScrollView) { node = current.superview }
-            guard let scroll = node as? UIScrollView else { return }
+            guard let scroll = node as? UIScrollView, !scroll.isTracking, !scroll.isDragging else { return }
             let top = -scroll.adjustedContentInset.top + collapsed
             if scroll.contentOffset.y > top { scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: top), animated: animated) }
         }
@@ -1659,7 +1672,10 @@ struct TGScrollToTop<Value: Equatable>: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator { var last: Value? }
+    final class Coordinator {
+        var last: Value?
+        var request = 0
+    }
 }
 
 /// A row that dims under the finger, without the chevron of a settings list.

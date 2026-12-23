@@ -54,6 +54,36 @@ data class TGWindowDraft(val text: String = "", val reply: Long? = null, val fil
     }
 }
 
+/** Replay only events that arrived while an auxiliary page was in flight. A newer
+ *  history replaces it, while edits and deletions also apply to rows not loaded yet. */
+internal class TGWindowPage(val topic: Long?) {
+    private val changed = mutableMapOf<Long, TGMessage>()
+    private val added = mutableSetOf<Long>()
+    val deleted = mutableSetOf<Long>()
+    var history = false
+    var readThrough = 0L
+
+    fun change(message: TGMessage, edit: Boolean) {
+        if (message.id in deleted || (topic != null && message.topicId != topic)) return
+        if (!edit) added.add(message.id)
+        changed[message.id] = message
+    }
+
+    fun merge(rows: List<TGMessage>, now: List<TGMessage>): List<TGMessage> {
+        if (history) return now
+        val base = rows.ifEmpty { now }
+        if (changed.isEmpty() && deleted.isEmpty() && readThrough == 0L) return base
+        val result = base.associateByTo(mutableMapOf()) { it.id }
+        for ((key, message) in changed) if (key in result || key in added) result[key] = message
+        for (key in deleted) result.remove(key)
+        return result.values.sortedBy { it.id }.takeLast(200).map {
+            if (it.out && it.id <= readThrough && !it.read) it.copy(read = true) else it
+        }
+    }
+
+    fun changedIds(): Set<Long> = deleted + changed.keys
+}
+
 data class TGWindowRect(val x: Int = 12, val y: Int = 70, val w: Int = 400, val h: Int = 560)
 data class TGWindow(val chat: TGChat, val account: String, val token: Long, val rect: TGWindowRect,
     val system: Boolean = false, val docked: Boolean = false, val minimized: Boolean = false,
@@ -63,7 +93,9 @@ data class TGWindow(val chat: TGChat, val account: String, val token: Long, val 
     val draftUnsupported: Boolean = false,
     val topic: TGForumTopic? = null, val topics: List<TGForumTopic> = emptyList(), val next: Any? = null,
     val language: String? = null, val translations: Map<Long, TGTranslation> = emptyMap(),
-    val busy: Boolean = false, val translationRound: Long = 0) {
+    val busy: Boolean = false, val translationRound: Long = 0,
+    val canSend: Boolean = true, val permissionEpoch: Long = 0L) {
+    val composes get() = canSend && (!forum || topic?.canSend == true)
     val peer get() = chat.id
     val movableCaption get() = chat.kind != "secret" && draft.files.isNotEmpty() && draft.quality != "original" &&
         draft.text.isNotBlank() && draft.files.all { it.isPhoto || it.name.substringAfterLast('.', "").lowercase() in listOf("mp4", "mov", "m4v") }
@@ -127,6 +159,7 @@ class TGWindows(private val store: TGStore) {
     private val echoes = mutableMapOf<Long, MutableList<Pair<Long?, TGWindowDraft>>>()
     private val openingLists = mutableMapOf<Long, TGTopicChanges>()
     private class OpeningDraft(val topic: Long, var latest: JSONObject? = null)
+    private val openingPages = mutableMapOf<Long, TGWindowPage>()
     private val openingDrafts = mutableMapOf<Long, OpeningDraft>()
     private var layoutChange = 0L
     private val sending = mutableMapOf<Long, CompletableDeferred<Unit>>()
@@ -140,6 +173,9 @@ class TGWindows(private val store: TGStore) {
     private fun window(peer: Long) = state.value.items.find { it.peer == peer }
     private fun alive(item: TGWindow) = window(item.peer)?.token == item.token && store.state.value.let {
         it.account == item.account && !it.locked && it.stage == TGStage.READY && it.revision == revision
+    }
+    internal fun liveWindow(item: TGWindow): TGWindow? = window(item.peer)?.takeIf {
+        alive(item) && it.topic?.id == item.topic?.id
     }
     private fun update(peer: Long, change: (TGWindow) -> TGWindow) = mutable.update { state ->
         state.copy(items = state.items.map { if (it.peer == peer) change(it) else it })
@@ -194,6 +230,7 @@ class TGWindows(private val store: TGStore) {
         echoes.clear()
         openingLists.clear()
         openingDrafts.clear()
+        openingPages.clear()
         opening.clear()
         restored = false
         layoutChange++
@@ -278,6 +315,8 @@ class TGWindows(private val store: TGStore) {
         if (item.token in loads) return
         val finished = CompletableDeferred<Unit>()
         loads[item.token] = finished
+        val opening = TGWindowPage(item.topic?.id)
+        openingPages[item.token] = opening
         val connection = store.client.connectionKey
         update(item.peer) { it.copy(busy = !refresh || item.forum, error = null) }
         try {
@@ -286,6 +325,9 @@ class TGWindows(private val store: TGStore) {
                 else api.windowOpen(item.peer, item.account, read)) as JSONObject
             if (!alive(item)) return
             val chat = TGChat.from(result.opt("chat")) ?: item.chat
+            if (result.has("can_send")) update(item.peer) {
+                if (it.permissionEpoch == item.permissionEpoch) it.copy(canSend = result.optBoolean("can_send", false)) else it
+            }
             if (result.optBoolean("forum") || chat.forum) {
                 if (!item.system) api.open(item.peer, read = false, window = true, account = item.account)
                 if (!alive(item)) return
@@ -294,15 +336,20 @@ class TGWindows(private val store: TGStore) {
             } else {
                 val rows = TGMessage.list(result.opt("messages"))
                 val draft = TGWindowDraft.from(result.optJSONObject("draft"))
-                update(item.peer) { now -> now.copy(chat = chat, opened = true, busy = false,
-                    messages = if (now.messages === item.messages && (rows.isNotEmpty() || now.messages.isEmpty())) rows else now.messages,
+                update(item.peer) { now -> now.copy(
+                    chat = if (now.chat == item.chat) chat else now.chat, opened = true, busy = false,
+                    messages = opening.merge(rows, now.messages),
                     draft = if (item.dirty || now.dirty || now.sending || now.draft != item.draft) now.draft else draft,
                     draftUnsupported = false).let {
-                    if (now.language == item.language) it.withTranslation(result, store.translationScope) else it
+                    if (opening.history || now.language != item.language) it
+                    else it.withTranslation(result, store.translationScope).let { enriched ->
+                        enriched.copy(translations = enriched.translations - opening.changedIds())
+                    }
                 } }
             }
         } catch (error: Exception) { val text = problem(error); if (alive(item)) update(item.peer) { it.copy(error = text, busy = false) } }
         finally {
+            if (openingPages[item.token] === opening) openingPages.remove(item.token)
             loads.remove(item.token)
             finished.complete(Unit)
             // A cancelled read must not leave the window busy forever (close waits for it).
@@ -362,6 +409,8 @@ class TGWindows(private val store: TGStore) {
         if (stopping || item.token in closing || !alive(item) || item.busy || item.sending) return
         val opening = OpeningDraft(topic.id)
         openingDrafts[item.token] = opening
+        val page = TGWindowPage(topic.id)
+        openingPages[item.token] = page
         update(peer) { it.copy(busy = true, error = null) }
         try {
             val data = client(item).api.forumOpen(peer, topic.id, account = item.account, windowPeer = peer) as JSONObject
@@ -371,13 +420,14 @@ class TGWindows(private val store: TGStore) {
                 val keepDraft = same && (item.dirty || now.dirty || now.draft != item.draft)
                 val record = opening.latest ?: data.optJSONObject("draft")
                 now.copy(topic = TGForumTopic.from(data.opt("topic")) ?: topic, opened = true,
-                    messages = if (same && now.messages !== item.messages) now.messages else TGMessage.list(data.opt("messages")),
+                    messages = page.merge(TGMessage.list(data.opt("messages")), if (same) now.messages else emptyList()),
                     draft = if (keepDraft) now.draft else TGWindowDraft.from(record),
                     draftUnsupported = record?.optBoolean("unsupported") == true,
                     dirty = keepDraft && now.dirty)
             }
         } catch (error: Exception) { val text = problem(error); if (alive(item)) update(peer) { it.copy(error = text) } }
         finally {
+            openingPages.remove(item.token)
             openingDrafts.remove(item.token)
             if (alive(item)) update(peer) { it.copy(busy = false) }
         }
@@ -385,7 +435,7 @@ class TGWindows(private val store: TGStore) {
 
     private fun editing(peer: Long, change: (TGWindowDraft) -> TGWindowDraft) {
         val item = window(peer) ?: return
-        if (stopping || item.token in closing || !alive(item) || !item.opened || item.busy || item.sending || (item.forum && item.topic?.canSend != true)) return
+        if (stopping || item.token in closing || !alive(item) || !item.opened || item.busy || item.sending || !item.composes) return
         val draft = change(item.draft)
         if (draft == item.draft) return
         update(peer) { it.copy(draft = draft, dirty = true) }
@@ -433,14 +483,14 @@ class TGWindows(private val store: TGStore) {
     suspend fun send(peer: Long) {
         val item = window(peer) ?: return
         val d = item.draft
-        if (stopping || item.token in closing || !alive(item) || !item.opened || item.busy || item.sending || (item.forum && item.topic?.canSend != true) ||
+        if (stopping || item.token in closing || !alive(item) || !item.opened || item.busy || item.sending || !item.composes ||
             (d.text.isBlank() && d.files.isEmpty())) return
         val completed = CompletableDeferred<Unit>()
         sending[item.token] = completed
         val connection = store.client.connectionKey
         update(peer) { it.copy(sending = true, error = null) }
         try {
-            if (!flush(item) || !alive(item)) return
+            if (!flush(item) || liveWindow(item)?.composes != true) return
             val args = params("peer" to peer, "account" to item.account, "reply_to" to d.reply,
                 "spans" to d.spans(), "custom" to d.custom()).toMutableMap()
             val method = when {
@@ -501,7 +551,7 @@ class TGWindows(private val store: TGStore) {
     private suspend fun unregister(item: TGWindow) {
         try {
             val api = client(item).api
-            if (item.system || item.forum) api.close(peer = item.peer, window = true)
+            if (item.system || item.forum) api.close(peer = item.peer, window = true, account = item.account)
             if (!item.system) api.windowClose(item.peer, item.account)
         } catch (error: Exception) { if (error is CancellationException) throw error }
     }
@@ -557,12 +607,14 @@ class TGWindows(private val store: TGStore) {
     }
 
     suspend fun react(item: TGWindow, id: Long, value: String) {
-        if (!alive(item)) return
+        if (liveWindow(item)?.messages?.none { it.id == id } != false) return
         try { client(item).callOnce("react", params("peer" to item.peer, "id" to id, "value" to value)) }
         catch (error: Exception) { val text = problem(error); if (alive(item)) store.showToast(text) }
     }
     suspend fun delete(item: TGWindow, id: Long, everyone: Boolean) {
-        if (!alive(item)) return
+        val current = liveWindow(item) ?: return
+        val message = current.messages.firstOrNull { it.id == id } ?: return
+        if (everyone && !current.chat.deletesForEveryone(message) || !everyone && !current.chat.deletesForMe()) return
         try { client(item).callOnce("delete", params("peer" to item.peer, "id" to id, "everyone" to everyone, "account" to item.account)) }
         catch (error: Exception) { val text = problem(error); if (alive(item)) store.showToast(text) }
     }
@@ -599,9 +651,14 @@ class TGWindows(private val store: TGStore) {
         val item = window(peer) ?: return
         if (!alive(item) || (event.account != null && event.account != item.account)) return
         val topic = item.topic?.id
+        val page = openingPages[item.token]
         when (event.type) {
+            "header" -> if (data.has("can_send")) update(peer) {
+                it.copy(canSend = data.optBoolean("can_send", false), permissionEpoch = it.permissionEpoch + 1)
+            }
             "chat_translation" -> if (topic == null && data.isNull("thread_root")) update(peer) { it.withTranslation(data, store.translationScope) }
             "history" -> if (!item.forum) {
+                page?.history = true
                 val messages = TGMessage.list(data.opt("messages"))
                 update(peer) { old ->
                     val bodies = old.messages.associate { it.id to it.body }
@@ -610,6 +667,7 @@ class TGWindows(private val store: TGStore) {
                 }
             }
             "message", "edit" -> TGMessage.from(data.opt("message"))?.let { msg ->
+                page?.change(msg, event.type == "edit")
                 if ((!item.forum || (topic != null && msg.topicId == topic)) &&
                     (event.type != "edit" || item.messages.any { it.id == msg.id })) update(peer) {
                     it.copy(messages = (it.messages.filterNot { old -> old.id == msg.id } + msg).sortedBy { row -> row.id }.takeLast(200),
@@ -619,10 +677,15 @@ class TGWindows(private val store: TGStore) {
             "delete" -> {
                 val ids = data.optJSONArray("ids") ?: return
                 val gone = (0 until ids.length()).map(ids::optLong).toSet()
-                update(peer) { it.copy(messages = it.messages.filterNot { m -> m.id in gone }) }
+                page?.deleted?.addAll(gone)
+                update(peer) { it.copy(messages = it.messages.filterNot { m -> m.id in gone }, translations = it.translations - gone) }
                 if (item.draft.reply in gone) reply(peer, null)
             }
-            "read" -> update(peer) { it.copy(messages = it.messages.map { m -> if (m.out && m.id <= data.optLong("max_id")) m.copy(read = true) else m }) }
+            "read" -> {
+                val last = data.optLong("max_id")
+                if (page != null) page.readThrough = maxOf(page.readThrough, last)
+                update(peer) { it.copy(messages = it.messages.map { m -> if (m.out && m.id <= last) m.copy(read = true) else m }) }
+            }
             "draft" -> {
                 val root = (data.opt("thread_root") as? Number)?.toLong()
                 val record = data.draftFor(item.account, root) ?: return

@@ -447,13 +447,14 @@ struct TGAccountPortrait: View {
     @ObservedObject var store: TGStore
     let version: Int
     let side: CGFloat
-    @State private var shown: UIImage?
+    @State private var shown: (account: String?, image: UIImage)?
     @Environment(\.displayScale) private var scale
 
     var body: some View {
-        let url = store.client.resource("/account-avatar", ["account": store.account ?? "", "v": String(version)])
+        let account = store.account
+        let url = store.client.resource("/account-avatar", ["account": account ?? "", "v": String(version)])
         Group {
-            if let image = TGPictureCache.cached(url, side: side) ?? shown {
+            if let image = TGPictureCache.cached(url, side: side, scale: scale) ?? (shown?.account == account ? shown?.image : nil) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Image(systemName: "person.fill").resizable().scaledToFit().padding(side * 0.24)
@@ -462,10 +463,10 @@ struct TGAccountPortrait: View {
         }
         .frame(width: side, height: side)
         .clipShape(Circle())
-        .task(id: TGPictureCache.key(url, side: side)) {
+        .task(id: TGPictureCache.Request(url: url, side: side, scale: scale)) {
             let image = await TGPictureCache.load(url, side: side, scale: scale)
             // nil: there is no photo (it was removed), or it could not be read: the silhouette.
-            if !Task.isCancelled { shown = image }
+            if !Task.isCancelled, store.account == account { shown = image.map { (account, $0) } }
         }
         .accessibilityHidden(true)
     }

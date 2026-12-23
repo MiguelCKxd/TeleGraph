@@ -58,6 +58,8 @@ internal val LocalTGFolderSwipe = androidx.compose.runtime.staticCompositionLoca
 private fun swipeArmed(offset: Float, width: Float, distance: Float = 1f) =
     width > 0f && abs(offset) >= width * 0.45f * distance
 
+private fun swipeTravel(offset: Float, dx: Float) = dx.coerceIn(minOf(0f, offset), maxOf(0f, offset))
+
 /** Only a fresh, mainly horizontal fling in the drag direction can finish a short swipe. */
 private fun swipeAction(left: String, right: String, offset: Float, width: Float, released: Boolean,
                         vx: Float, vy: Float, idleMillis: Long, distance: Float = 1f): String? {
@@ -120,9 +122,15 @@ internal fun TGChatSwipe(store: TGStore, chat: TGChat, enabled: Boolean, perform
                     if (width <= 0f) return@awaitEachGesture
                     val min = if (left == "none") 0f else -width
                     val max = if (right == "none") 0f else width
+                    // A second drag can interrupt the return. Pick up its visual offset,
+                    // but do not count the previous gesture towards another action.
+                    val start = offset
+                    var travel = 0f
+                    armed = false
                     fun move(dx: Float) {
-                        offset = dx.coerceIn(min, max)
-                        val crossed = swipeArmed(offset, width, distance)
+                        offset = (start + dx).coerceIn(min, max)
+                        travel = swipeTravel(offset, dx)
+                        val crossed = swipeArmed(travel, width, distance)
                         if (crossed != armed) {
                             armed = crossed
                             if (settings.haptics) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -133,7 +141,8 @@ internal fun TGChatSwipe(store: TGStore, chat: TGChat, enabled: Boolean, perform
                     tracker.addPosition(first.uptimeMillis, first.position)
                     move(first.position.x - down.position.x)
                     val released = drag(first.id) { change ->
-                        single = single && change.id == down.id && currentEvent.changes.size == 1
+                        single = single && change.id == down.id && currentEvent.changes.size == 1 &&
+                            size.width.toFloat() == width && view.hasWindowFocus()
                         trackerTime = change.uptimeMillis
                         tracker.addPosition(change.uptimeMillis, change.position)
                         move(change.position.x - down.position.x)
@@ -142,7 +151,8 @@ internal fun TGChatSwipe(store: TGStore, chat: TGChat, enabled: Boolean, perform
                     val up = currentEvent.changes.singleOrNull()
                     val velocity = tracker.calculateVelocity()
                     if (up != null) {
-                        swipeAction(left, right, offset, width, released && single && !up.pressed,
+                        swipeAction(left, right, travel, width, released && single && !up.pressed &&
+                            up.id == down.id && size.width.toFloat() == width && view.hasWindowFocus(),
                             velocity.x, velocity.y, up.uptimeMillis - trackerTime, distance)?.let(runAction)
                     }
                     if (settings.reduceMotion) {

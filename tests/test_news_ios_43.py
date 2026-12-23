@@ -125,6 +125,7 @@ enum TGStage { case loading, ready }
     var fail = false
     var slowKept = false
     var keptReads = 0
+    var settingsReads = 0
     var suspendFirst = false
     var firstParked = false
     var returnFirst = false
@@ -145,6 +146,7 @@ enum TGStage { case loading, ready }
             if slowKept { try await Task.sleep(for: .seconds(5)) }
             return ["rows": [["peer": -999, "id": 2]]]
         case "news_settings":
+            settingsReads += 1
             if moveToOther {
                 while !firstParked { await Task.yield() }
                 return ["section": "for_you"]
@@ -205,7 +207,9 @@ enum TGStage { case loading, ready }
         precondition(interrupted.client.firstParked && interrupted.client.keptReads == 1 && feed.page.loading)
         await feed.appear()
         await feed.start()
+        await feed.refresh()
         precondition(interrupted.client.pages.count == 1)
+        precondition(interrupted.client.settingsReads == 1)
         interrupted.revision += 1
         await feed.appear()
         precondition(interrupted.client.pages.count == 2 && feed.page.items.count == 4)
@@ -231,6 +235,8 @@ enum TGStage { case loading, ready }
         let store = TGStore(), api = store.client
         let news = TGNews.feed(store)
         await news.start()
+        await news.start()
+        precondition(api.settingsReads == 1 && api.pages.count == 1)
         precondition(news.page.items.map(\.id) == ["-101/6", "adp", "-101/7", "-102/6"])
         precondition(news.page.interestAnchor == nil && news.options.selected == [9])
         await news.search("oth")

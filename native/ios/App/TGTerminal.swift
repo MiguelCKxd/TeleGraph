@@ -686,7 +686,7 @@ private struct TGBackdropPicture: View {
 
     var body: some View {
         Group {
-            if let image = (loadedKey == TGPictureCache.key(url, side: side) ? loaded : nil) ?? TGPictureCache.cached(url, side: side) {
+            if let image = (loadedKey == TGPictureCache.key(url, side: side, scale: scale) ? loaded : nil) ?? TGPictureCache.cached(url, side: side, scale: scale) {
                 ZStack {
                     Image(uiImage: image).resizable().scaledToFill()
                     dim
@@ -696,8 +696,8 @@ private struct TGBackdropPicture: View {
                 }
             }
         }
-        .task(id: url) {
-            let key = TGPictureCache.key(url, side: side)
+        .task(id: TGPictureCache.Request(url: url, side: side, scale: scale)) {
+            let key = TGPictureCache.key(url, side: side, scale: scale)
             guard loadedKey != key, let image = await TGPictureCache.load(url, side: side, scale: scale),
                   !Task.isCancelled else { return }
             loadedKey = key

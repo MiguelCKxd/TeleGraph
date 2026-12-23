@@ -224,6 +224,21 @@ from .native_ui import NativeInterface, legacy_navigation, native_options, qr_ma
 from .peer_style import PeerStyles
 
 
+async def _share_read(pending, key, read):
+    """Deduplicate overlapping reads. Cancelling one view must not cancel the others."""
+    task = pending.get(key)
+    if task is None or task.done():
+        task = pending[key] = asyncio.create_task(read())
+
+        def finished(done):
+            if pending.get(key) is done:
+                pending.pop(key)
+            if not done.cancelled():
+                done.exception()  # the last viewer may already have left
+        task.add_done_callback(finished)
+    return await asyncio.shield(task)
+
+
 class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, MobileChatExports, MobileStories, ChatWallpapers, ProfileGallery, ProfileContent, ForwardOrigins, MobileForums, AccountEditor, FolderEditor, QrCards, StickerEditor, StickerLibrary, Reminders, MiniApps, AIWriter, SavedMessages, AccountTools):
     def __init__(self, data_dir, system, locale=''):
         self.root = Path(data_dir)
@@ -258,6 +273,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self._sticker_downloads = asyncio.Semaphore(4)
         self.open_peer = None
         self.open_revision = 0
+        self._opening_thread = None
+        self._discussion_source = None
+        self._pane_reads = {}
         self.open_discussion = None
         self.discussion_messages = {}
         self.qr_task = None
@@ -402,12 +420,20 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             icons.event(kind)
         if kind in ('stage', 'lock'):
             news = getattr(self, '_watch_news', None)
-            if news and (self.locked or self.stage != 'ready' or self.account != news.owner
-                         or id(getattr(self.backend, 'client', None)) != news.client_id):
+            expired = news and (self.locked or self.stage != 'ready' or self.account != news.owner
+                                or id(getattr(self.backend, 'client', None)) != news.client_id)
+            if expired:
                 self._watch_news = None
+            # A lock or account switch must reach a paired watch even when News was never opened.
+            previous = getattr(self, '_watch_owner', None)
+            changed = previous is not None and (previous != self.account or self.stage not in ('ready', 'loading'))
+            if changed or self.locked:
+                self._watch_owner = None
+            reset = changed or kind == 'lock' or self.locked
+            if expired or reset:
                 invalidate = getattr(self, 'native_invalidate_watch_news', None)
                 if invalidate:
-                    invalidate()
+                    invalidate(reset=reset)
         if kind in ('stage', 'lock', 'chats'):
             self.siri_vocabulary.sync(self)
         if self.locked and kind not in ('stage', 'connection', 'lock'):
@@ -616,7 +642,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 item.state, item.progress, item.retry_at = 'waiting', -1, 0.0
             self.outbox.inflight.clear()
             self.outbox.save()
+        self._reset_history_retries()
         refreshing = (list(self._refreshing.values()) + list(self._history_refreshing.values())
+                      + list(self.__dict__.get('_detail_pending', {}).values())
                       + list(self.draft_jobs.values()) + list(self.draft_pull_jobs.values())
                       + list(self._resume_tasks.values()) + self.peer_styles.reset())
         if self.qr_task is not None:
@@ -657,6 +685,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.window_revisions.clear()
         self.window_peers.clear()
         self.floating_peers.clear()
+        self._pane_reads.clear()
+        self._opening_thread = self._discussion_source = None
         self.make_accounts()
         self.load_snapshot()
         self.loop.create_task(self.connect())
@@ -759,6 +789,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             self.emit('chats', self.visible_chat_rows())
             self.outbox.kick()
             self.loop.create_task(self.refresh_chats())
+            if self.connection == 'online':
+                self.prefetch_news_soon(self.account)
         else:
             self.set_stage(state)
 
@@ -779,6 +811,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     def load_snapshot(self):
         from tg_ascii import offline_store
+        self._reset_history_retries()
         self.forget_fresh_histories()
         self.forget_details()
         self.peer_styles.reset()
@@ -808,10 +841,18 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             self.chats, folders, self.histories = snapshot
             self.folder_records = folders or []
         self.trim_histories()
+        self.previews = {}
         try:
-            self.previews = {int(k): v for k, v in json.loads(self.previews_path().read_text('utf-8')).items()}
-        except (OSError, ValueError, AttributeError):
-            self.previews = {}
+            stored = json.loads(self.previews_path().read_text('utf-8'))
+        except (OSError, ValueError):
+            return
+        if isinstance(stored, dict):
+            for key, row in stored.items():
+                if isinstance(row, dict):
+                    try:
+                        self.previews[int(key)] = row
+                    except ValueError:
+                        continue
 
     def trim_histories(self, peer=None):
         """Keep recently used chats within the existing offline-copy budget.
@@ -1000,7 +1041,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'preview_id': preview.get('id'),
                 'preview_revision': preview.get('preview_revision', ''),
                 'preview_media': preview.get('preview_media') or '',
-                'preview_formats': preview.get('preview_formats') or [],
+                # An older snapshot without formatting metadata is not a verified
+                # spoiler-free preview. The watch suppresses excerpts in that case.
+                'preview_formats': (preview.get('preview_formats') if self.system == 'Wear OS'
+                                    else preview.get('preview_formats') or []),
                 'preview_thumb': bool(preview.get('preview_thumb') and preview.get('id')
                     and not getattr(chat, 'protected', False) and not getattr(chat.entity, 'noforwards', False)
                     and not is_secret_peer(chat.id) and (not self.prefs or self.prefs.values.get('photo_previews',True))),
@@ -1413,7 +1457,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     and self.accounts.services.get(key) is service and service.backend is backend)
 
         def banner_visible():
-            return (not self.in_background and not self.locked and
+            # The standalone Toga watch has no message_notice banner. Sending one
+            # would consume the receipt even for a channel with no Reply action.
+            return (self.system != 'Wear OS' and not self.in_background and not self.locked and
                     any(getattr(q, 'window_account', None) is None for q in self.subscribers))
 
         if not allowed() or (not banner_visible() and self.native_notify is None):
@@ -1425,7 +1471,17 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         delivered = False
         try:
             picture = None
-            if (self.in_background and sender_id and policy['preview'] and self.lock_record() is None
+            sensitive = False
+            if self.system == 'iOS':
+                # The local alert can become a communication intent. Exclude
+                # private content before preparing an avatar or donating text.
+                from tg_ascii.peer_tools import is_secret_peer
+                sensitive = (is_secret_peer(peer) or has_expiry(message)
+                             or getattr(message, 'expires_at', None) or getattr(message, 'protected', False)
+                             or getattr(chat, 'protected', False) or getattr(getattr(chat, 'entity', None), 'noforwards', False)
+                             or getattr(getattr(message, 'media', None), 'spoiler', False)
+                             or any(type(e).__name__ == 'MessageEntitySpoiler' for e in getattr(message, 'entities', None) or ()))
+            if (self.in_background and not sensitive and sender_id and policy['preview'] and self.lock_record() is None
                     and self.notify_pref('notify_preview', key)):
                 # An avatar must belong to the same Telegram account as the message.
                 path = self.root / 'mobile-avatars' / key / f'{int(sender_id)}.jpg'
@@ -1455,6 +1511,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 self.notification_history.record('suppressed', 'live', f'{key}:{peer}:{receipt[2]}')
                 return
             protected = self.lock_record() is not None
+            if self.system == 'iOS' and not banner:
+                protected = protected or self.locked or sensitive
             if protected:
                 title = 'TeleGraph'
             private = protected or not self.notify_pref('notify_preview', key) or not policy['preview']
@@ -1491,6 +1549,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                                                                'conversation': conversation}
                 if self.system == 'iOS' and details and type(receipt[2]) is int:
                     details['message_id'] = receipt[2]
+                    if not eligible or not send_rules.rules(getattr(chat, 'entity', None))['can_send']:
+                        details['can_reply'] = False
                 if reply_user is not None:
                     details.update(reply_user=reply_user, message_id=receipt[2])
                 if audible and tone_file:
@@ -1499,7 +1559,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                                             audible,
                                             **details)
                 if isawaitable(result):
-                    await result
+                    result = await result
+                    if self.system == 'iOS':
+                        if result == 'suppressed':
+                            self.notification_history.record('suppressed', 'live', f'{key}:{peer}:{receipt[2]}')
+                            return
+                        if result == 'redacted':
+                            title, body = 'TeleGraph', tr('New message')
                 self.notification_history.record('submitted', 'push' if self.in_background else 'live',
                                                  f'{key}:{peer}:{receipt[2]}', f'{title}: {body[:120]}')
             delivered = True
@@ -1577,6 +1643,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             self._remember_list_media(peer, message)
 
     def on_change(self, key, kind, payload):
+        queries = self.__dict__.get('_media_queries')
+        if queries and kind in ('edit', 'delete'):
+            queries.invalidate(key, payload[0], [payload[1].id] if kind == 'edit' else payload[1])
         if kind == 'saved_changed':
             if key == self.account and not self.locked:
                 self.emit('saved_changed', {})
@@ -1777,19 +1846,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     async def refresh_chats(self):
         backend = self.backend
         key = (self.account, id(backend))
-        task = self._refreshing.get(key)
-        if task is None or task.done():
-            task = asyncio.create_task(self._refresh_chats(backend))
-            self._refreshing[key] = task
-
-            def finished(result):
-                if self._refreshing.get(key) is result:
-                    self._refreshing.pop(key, None)
-                if not result.cancelled():
-                    result.exception()
-            task.add_done_callback(finished)
-        # HTTP cancellation must not abort the refresh shared by other views.
-        return await asyncio.shield(task)
+        return await _share_read(self._refreshing, key, lambda: self._refresh_chats(backend))
 
     async def _refresh_chats(self, backend=None):
         backend = backend if backend is not None else self.backend
@@ -1797,6 +1854,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return
         client = backend.client
         original = client.iter_dialogs
+        overridden = 'iter_dialogs' in getattr(client, '__dict__', {})
+        account, previews = self.account, self.previews
+        previous = dict(previews)
         # The new dialogs supersede old presence (e.g. after reconnecting), but
         # never overwrite a status update that arrived while fetching the list.
         before = dict(getattr(backend, '_presence', None) or {})
@@ -1849,11 +1909,12 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             self.emit('toast', {'text': error_message(exc), 'kind': 'error'})
             return
         finally:
-            try:
-                del client.iter_dialogs
-            except AttributeError:
-                pass
-        if backend is not self.backend:
+            if getattr(client, 'iter_dialogs', None) is tap:
+                if overridden:
+                    client.iter_dialogs = original
+                else:
+                    del client.iter_dialogs
+        if backend is not self.backend or self.account != account or self.previews is not previews:
             return
         for ident, maximum in inbox.items():
             self.note_read_inbox(ident, maximum, backend)
@@ -1870,6 +1931,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             forum = bool(getattr(chat, 'forum', False) or getattr(getattr(chat, 'entity', None), 'forum', False))
             if forum:
                 self.floating_peers.discard(chat.id)
+                self._pane_reads.pop(('floating', chat.id), None)
             if (self.account, chat.id) in known_forums:
                 known_forums[(self.account, chat.id)] = forum
         if self.prefs and self.prefs.values.get('local_pins') and self.account not in self.local_pins.values:
@@ -1890,9 +1952,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                             'emojis': [[str(ident), alt] for ident, alt in (last.custom_emojis or ())][:30],
                             'date': _timestamp(last.date),
                         }
-        self.previews.update(captured)
-        for peer, item in thumbnails.items():
-            self._remember_list_media(peer,item)
+        # Do not undo a live edit, deletion or new arrival during the dialog fetch.
+        for peer, summary in captured.items():
+            if previews.get(peer) is previous.get(peer):
+                previews[peer] = summary
+                if peer in thumbnails:
+                    self._remember_list_media(peer, thumbnails[peer])
+        self._dialogs_loaded = (account, id(backend), time.monotonic())
         self.emit('chats', self.visible_chat_rows())
         self.schedule_save()
         if self.feature('preload_startup'):
@@ -1955,34 +2021,25 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return
         previous = self.histories.setdefault(peer, [])
         key = (self.account, id(backend), peer, id(previous))
-        task = self._history_refreshing.get(key)
-        if task is None or task.done():
-            task = asyncio.create_task(self._reload_history(peer, backend, previous))
-            self._history_refreshing[key] = task
-
-            def finished(result):
-                if self._history_refreshing.get(key) is result:
-                    self._history_refreshing.pop(key, None)
-                if not result.cancelled():
-                    result.exception()
-            task.add_done_callback(finished)
-        return await asyncio.shield(task)
+        return await _share_read(self._history_refreshing, key, lambda: self._reload_history(peer, backend, previous))
 
     async def _reload_history(self, peer, backend, previous):
         """Returns the error when Telegram could not be read, so a watch can say why instead of
         showing an empty chat; screens waiting for the 'history' event receive 'history_error'."""
         try:
-            messages = await self.history_page(peer, backend.history(peer), include_new=True)
+            # Bound the shared request itself. A timeout on a single viewer
+            # would leave the shielded read in the registry for the next open.
+            async with asyncio.timeout(self.HISTORY_PAGE_TIMEOUT):
+                messages = await self.history_page(peer, backend.history(peer), include_new=True)
         except Exception as error:
-            if backend is self.backend:
+            if backend is self.backend and self.histories.get(peer) is previous:
                 from tg_ascii.auth import error_message
                 self.emit('history_error', {'peer': peer, 'error': error_message(error)})
                 self.retry_history_later(peer)
             return error
         if backend is not self.backend or self.histories.get(peer) is not previous:
             return
-        self.__dict__.setdefault('_history_retries', {}).pop(peer, None)
-        self.__dict__.get('_history_waiting', set()).discard(peer)
+        self._clear_history_retry(peer)
         self.__dict__.setdefault('history_fresh', {})[peer] = time.monotonic()
         self.histories[peer] = messages
         self.trim_histories(peer)
@@ -2044,6 +2101,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             else:
                 chat.forum, chat.entity = True, entity
         self.floating_peers.discard(peer)
+        self._pane_reads.pop(('floating', peer), None)
         descriptor = self.chat_json(chat) if chat else {'id': peer, 'name': str(peer), 'kind': 'group'}
         return {'forum': True, 'chat': {**descriptor, 'forum': True}}
 
@@ -2058,16 +2116,28 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         cached = self.histories.get(peer) or []
         if self.backend is not None:
             self.peer_styles.prepare(self)
-            self.loop.create_task(self.reload_and_read(peer, source='floating') if read else self.refresh_history(peer))
+            if read:
+                revision = self._pane_reads['floating', peer] = object()
+                self.loop.create_task(self.reload_and_read(peer, source='floating', revision=revision))
+            else:
+                self.loop.create_task(self.refresh_history(peer))
+        elif self.stage == 'ready':
+            self.__dict__.setdefault('_history_waiting', set()).add(peer)
         chat = next((item for item in self.chats if item.id == peer), None)
         return {'messages': self.peer_styles.rows(self, peer, cached), 'chat': self.chat_json(chat) if chat else None,
-                'draft': self.draft_record(peer), **self.translation_state(peer, cached)}
+                'draft': self.draft_record(peer), **self.open_send_rules(peer, chat),
+                **self.translation_state(peer, cached)}
 
     async def api_window_send(self, peer, account, text='', keys=(), reply_to=None, spans=(), custom=(), photo_quality=None, caption_above=False):
         peer = int(peer)
         forum = await self.floating_forum(peer, account)
         if forum:
             return forum
+        chat = next((item for item in self.chats if item.id == peer), None)
+        rules = self.open_send_rules(peer, chat)
+        if rules.get('can_send') is False:
+            from tg_ascii.i18n import tr
+            raise PermissionError(tr(rules.get('send_restriction') or send_rules.UNAVAILABLE))
         params = dict(reply_to=reply_to, spans=spans, custom=custom, account=account)
         if keys:
             return await self.api_send_files(peer, keys, caption=text, photo_quality=photo_quality, caption_above=caption_above, **params)
@@ -2077,6 +2147,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if account != self.account:
             raise ValueError('The active account changed.')
         self.floating_peers.discard(int(peer))
+        self._pane_reads.pop(('floating', int(peer)), None)
         self.trim_histories()
         return True
 
@@ -2090,18 +2161,43 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             raise ConnectionError('offline')
         if is_secret_peer(peer):
             return []
-        raw = await asyncio.wait_for(backend.client.get_messages(peer, offset_id=before, limit=25), 20)
-        await backend.resolve_missing_senders(raw)
-        if self.locked or self.account != owner or backend is not self.backend:
-            raise PermissionError('The active account changed.')
+        def check():
+            if self.locked or self.account != owner or backend is not self.backend:
+                raise PermissionError('The active account changed.')
+
+        wear = self.system == 'Wear OS'
+
+        async def fetch():
+            cursor = before
+            while True:
+                raw = await backend.client.get_messages(peer, offset_id=cursor, limit=25)
+                check()
+                # Apple omits service rows. A full invisible batch still advances the raw cursor.
+                if wear or len(raw) < 25 or any(getattr(row, 'action', None) is None and
+                                                not getattr(row, 'service', False) for row in raw):
+                    await backend.resolve_missing_senders(raw)
+                    check()
+                    return [backend.message(item) for item in reversed(raw)]
+                next_cursor = min(item.id for item in raw)
+                if next_cursor <= 0 or next_cursor >= cursor:
+                    raise ConnectionError('Invalid history cursor')
+                cursor = next_cursor
+
+        # Include edits and deletions delivered while resolving senders. One timeout for the whole read.
+        messages = await self.history_page(peer, asyncio.wait_for(fetch(), 20))
+        check()
         maximum = getattr(backend, 'read_max', {}).get(peer, 0)
         rows = []
-        for item in reversed(raw):
-            message = backend.message(item)
-            message.read = message.outgoing and message.id <= maximum
+        for message in messages:
+            message.read = message.outgoing and (message.id <= maximum or message.read)
             data = self.message_json(message)
-            if data and not data.get('service'):
-                rows.append(self.watch_message(data))
+            if data and (wear or not data.get('service')):
+                row = self.watch_message(data)
+                # A page of 25 service messages is not the end of the history. Wear already
+                # displays service messages on its first page. Keep protected rows redacted.
+                if wear and data.get('service'):
+                    row['service'] = True
+                rows.append(row)
         return rows
 
     def watch_message(self, message):
@@ -2268,6 +2364,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return await self._watch_request(request)
         self.check_active_account(request.get('account'))
         owner, backend = self.account, self.backend
+        if getattr(self, 'native_invalidate_watch_news', None):
+            self._watch_owner = owner
         result = await self._watch_request(request)
         self.check_backend_context(owner, backend)
         return result
@@ -2340,14 +2438,26 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             await self.api_move_pin(int(request['peer']), int(request['direction']), self.account)
             return {'ok': True}
         if op == 'chats':
+            owner, backend = self.account, self.backend
+            chats = await self.api_chats()
+            # api_chats starts a background refresh. The watch does not subscribe
+            # to the resulting UI event, so an uninitialised [] would stick.
+            if (not chats and backend is not None and not getattr(backend, 'demo', False)
+                    and (getattr(self, '_dialogs_loaded', None) or ())[:2] != (owner, id(backend))):
+                await asyncio.wait_for(self.refresh_chats(), 20)
+                self.check_backend_context(owner, backend)
+                chats = self.visible_chat_rows()
+                if not chats and (getattr(self, '_dialogs_loaded', None) or ())[:2] != (owner, id(backend)):
+                    raise ConnectionError(tr('Conectando...'))
             return [{'pinned': chat.get('pinned', False), 'id': chat['id'], 'name': chat['name'], 'unread': int(chat.get('unread') or 0),
                      'unread_mark': bool(chat.get('unread_mark')), 'mentions': int(chat.get('mentions') or 0),
                      'is_self': bool(chat.get('self')), 'sender_name': chat.get('sender_name') or '', 'can_send_as': bool(chat.get('can_send_as')),
                      'reactions': int(chat.get('reactions') or 0), 'poll_votes': int(chat.get('poll_votes') or 0),
-                     'preview': chat.get('preview') or '', 'kind': chat.get('kind') or 'user',
+                     'protected': bool(chat.get('protected')), 'forum_as_messages': bool(chat.get('forum_as_messages')),
+                     'preview': '' if chat.get('protected') else chat.get('preview') or '', 'kind': chat.get('kind') or 'user',
                      'bot_active_users': chat.get('bot_active_users') if chat.get('kind') == 'bot' else None,
                      'bot_has_main_app': bool(chat.get('bot_has_main_app')),
-                     'forum': bool(chat.get('forum')), 'has_link': bool(chat.get('has_link')), 'account': self.account} for chat in (await self.api_chats())[:60]]
+                     'forum': bool(chat.get('forum')), 'has_link': bool(chat.get('has_link')), 'account': self.account} for chat in chats[:60]]
         if op == 'linked_discussion':
             self.check_active_account(request.get('account'))
             owner = self.account
@@ -2358,7 +2468,14 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             from .watch_cloud import handle
             return await handle(self, request)
         if op in ('topics', 'messages', 'send'):
-            owner = self.account
+            owner, origin = self.account, self.backend
+            if op == 'send':
+                text = str(request.get('text', ''))
+                if not text.strip() or len(text) > 4096:
+                    raise ValueError(tr('Mensaje no válido.'))
+            before = request.get('before')
+            if before is not None and (op != 'messages' or type(before) is not int or before <= 0):
+                raise ValueError(tr('Mensaje no válido.'))
             self.check_active_account(request.get('account'))
             peer = int(request['peer'])
             topic = request.get('topic_id')
@@ -2368,21 +2485,26 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 if type(topic) is not int or not 0 < topic <= 0x7fffffff:
                     raise ValueError(tr('Mensaje no válido.'))
                 if op == 'send':
-                    await self.forum_call('forum_send', peer, topic, str(request.get('text', ''))[:4096], account=owner)
+                    await self.forum_call('forum_send', peer, topic, text, account=owner)
                     return {'ok': True}
-                page = await self.forum_call('forum_history', peer, topic, limit=25, account=owner)
-                if page:
+                page = await self.forum_call('forum_history', peer, topic, limit=25, before=before or 0, account=owner)
+                self.check_backend_context(owner, origin)
+                if page and before is None:
                     await self.forum_call('forum_mark_read', peer, topic, page[-1].id, account=owner)
+                cursor = before or 0
+                while len(page) == 25 and all(m.service for m in page):
+                    oldest = min(m.id for m in page)
+                    if oldest <= 0 or cursor and oldest >= cursor:
+                        raise ConnectionError('Invalid history cursor')
+                    cursor = oldest
+                    page = await self.forum_call('forum_history', peer, topic, limit=25, before=cursor, account=owner)
+                    self.check_backend_context(owner, origin)
                 return [self.watch_message(self.message_json(m)) for m in page if not m.service]
             if await self.watch_forum(peer):
                 raise ValueError(tr('Selecciona un tema.'))
-            if self.locked or self.account != owner:
-                raise ValueError(tr('Unlock your messages'))
+            self.check_backend_context(owner, origin)
         if op == 'messages':
-            before = request.get('before')
             if before is not None:
-                if type(before) is not int or before <= 0:
-                    raise ValueError(tr('Mensaje no válido.'))
                 return await self.watch_older(peer, before, owner)
             backend = self.backend
             if backend is None:
@@ -2400,7 +2522,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     history = await asyncio.wait_for(self.history_page(peer, backend.history(peer), include_new=True), 20)
                     if self.locked or self.account != owner:
                         raise PermissionError(tr('Unlock your messages'))
-                items = [self.message_json(m) for m in history[-25:]]
+                visible = [m for m in history if not m.service][-25:]
+                if not visible and len(history) >= 25:
+                    return await self.watch_older(peer, history[0].id, owner)
+                items = [self.message_json(m) for m in visible]
             finally:
                 self.companion_peers.discard(peer)
             return [self.watch_message(item) for item in items if item and not item.get('service')]
@@ -2428,7 +2553,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if op == 'approve_login':
             return await self.api_approve_login(request['url'], request.get('key'))
         if op == 'send':
-            await self.api_send(peer, str(request.get('text', ''))[:4096], account=owner)
+            await self.api_send(peer, text, account=owner, preserve_draft=True)
             return {'ok': True}
         if op == 'voice_check':
             # 3.6: before the watch sends the recording (a file transfer, which cannot answer).
@@ -2544,6 +2669,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.__dict__.pop('_media_scans', None)
 
     async def close_media_requests(self):
+        queries = self.__dict__.pop('_media_queries', None)
+        if queries:
+            await queries.close()
         streams = getattr(getattr(self, 'server', None), 'video_ranges', None)
         if streams is not None:
             streams.close()
@@ -2639,6 +2767,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if job is None:
             job = jobs[(folder, stem)] = self.loop.create_task(
                 self._download_media_file(folder, stem, peer, ident, thumbnail, quality, account, backend, message))
+            if not thumbnail and quality == 'original':
+                from tg_ascii.media_cache import media_identity
+                job.original_source = (id(backend), media_identity(getattr(message, 'media', None)))
             def finished(done):
                 if jobs.get((folder, stem)) is done:
                     jobs.pop((folder, stem), None)
@@ -2676,37 +2807,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return path
 
     async def _fetch_message(self, backend, peer, ident):
-        """One Telegram message, asked together with the others requested in the
-        same moment for that chat (a screen of previews is one request, not
-        one per picture: faster and far from Telegram's flood limits)."""
-        batches = self.__dict__.setdefault('message_batches', {})
-        key = (id(backend), int(peer))
-        batch = batches.get(key)
-        if batch is None or len(batch['ids']) >= 100:
-            batch = batches[key] = {'ids': {}, 'task': None}
-
-            async def run(batch=batch):
-                await asyncio.sleep(0.03)
-                if batches.get(key) is batch:
-                    batches.pop(key, None)
-                ids = list(batch['ids'])
-                try:
-                    found = await backend.client.get_messages(int(peer), ids=ids)
-                except Exception as exc:
-                    for future in batch['ids'].values():
-                        if not future.done():
-                            future.set_exception(exc)
-                    return
-                found = found if isinstance(found, list) else [found]
-                by_id = {getattr(item, 'id', None): item for item in found if item is not None}
-                for number, future in batch['ids'].items():
-                    if not future.done():
-                        future.set_result(by_id.get(number))
-            batch['task'] = self.loop.create_task(run())
-        future = batch['ids'].get(int(ident))
-        if future is None:
-            future = batch['ids'][int(ident)] = self.loop.create_future()
-        return await asyncio.shield(future)
+        from .media_queries import MediaQueries
+        queries = self.__dict__.get('_media_queries')
+        if queries is None:
+            queries = self._media_queries = MediaQueries()
+        return await queries.get(self.account, backend, int(peer), int(ident))
 
     async def poll_attachment(self, peer, ident, part, thumbnail=True):
         from telethon.tl import types
@@ -3107,8 +3212,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                            photo_quality=photo_quality, caption_above=caption_above is True,
                            video_quality=(video_quality if photo_quality != 'original' and
                                           any(map(is_video_path, chunk)) else None))
-            self.outbox.add(item, require_persistence=True)
             items.append(item)
+        if len(items) == 1:
+            self.outbox.add(items[0], require_persistence=True)
+        else:
+            self.outbox.add_batch(items, require_persistence=True)
         self.set_draft(int(peer), '', thread_root)
         return {'key': items[0].key, 'keys': [item.key for item in items]}
 
@@ -3262,7 +3370,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         try:
             if self.locked or self.stage != 'ready':
                 raise PermissionError('locked')
-            self.check_active_account(request.get('account'))
+            owner, backend = self.account, self.backend
+            if not request.get('account'):
+                raise ValueError('The active account changed.')
+            self.check_active_account(request['account'])
             peer = int(request['peer'])
             topic = request.get('topic_id')
             if topic is not None and (type(topic) is not int or not 0 < topic <= 0x7fffffff):
@@ -3278,6 +3389,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 seconds = float(request.get('duration') or 0)
             if seconds < 0.5:
                 raise ValueError('The recording is too short.')
+            self.check_backend_context(owner, backend)
+            if self.stage != 'ready':
+                raise PermissionError('locked')
             return await self.api_send_voice(peer, path.name, round(seconds, 1), thread_root=topic,
                                              topic_id=topic, account=request.get('account'))
         except BaseException:
@@ -3421,14 +3535,30 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
         async def run():
             from tg_ascii.auth import error_message
+            task = asyncio.current_task()
+
+            def publish(url):
+                if self.qr_task is not task:
+                    return
+                if self.system == 'Wear OS':
+                    # The watch creates a PNG from the URL and has no web client.
+                    self.emit('qr', {'url': url})
+                else:
+                    self.emit('qr', {'url': url, 'svg': qr_svg(url), 'matrix': qr_matrix(url)})
+
             try:
-                state = await self.accounts.login_qr(lambda url: self.emit('qr', {'url': url, 'svg': qr_svg(url), 'matrix': qr_matrix(url)}))
+                state = await self.accounts.login_qr(publish)
             except asyncio.CancelledError:
                 return
             except Exception as exc:
-                self.emit('toast', {'text': error_message(exc), 'kind': 'error'})
+                if self.qr_task is task:
+                    if self.system == 'Wear OS':
+                        self.emit('qr', {'error': error_message(exc)})
+                    else:
+                        self.emit('toast', {'text': error_message(exc), 'kind': 'error'})
                 return
-            self.after_login(state)
+            if self.qr_task is task:
+                self.after_login(state)
         self.qr_task = self.loop.create_task(run())
         return 'qr'
 
@@ -3465,7 +3595,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     async def api_chats(self):
         if self.stage == 'ready' and self.backend is not None:
-            self.loop.create_task(self.refresh_chats())
+            # Newly mounted views ask for the same list. Explicit refreshes and
+            # reconnection bypass this small window after a successful fetch.
+            stamp = getattr(self, '_dialogs_loaded', None)
+            if not stamp or stamp[:2] != (self.account, id(self.backend)) or time.monotonic() - stamp[2] >= 2:
+                self.loop.create_task(self.refresh_chats())
         return self.visible_chat_rows()
 
     async def api_archived(self):
@@ -3530,8 +3664,11 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if self.backend is not None:
             self.peer_styles.prepare(self)
             AIWriter._prepare_chat_style(self, peer)
+            revision = self.open_revision
+            if window and read:
+                revision = self._pane_reads['window', peer] = object()
             load = self.reload_and_read(peer, source='window' if window else 'main',
-                                        revision=self.open_revision) if read else self.refresh_history(peer)
+                                        revision=revision) if read else self.refresh_history(peer)
             self.loop.create_task(load)
             self.loop.create_task(self.refresh_header(peer))
         elif self.stage == 'ready':
@@ -3687,6 +3824,10 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         def visible():
             if self.locked or backend is None or backend is not self.backend or account != self.account:
                 return False
+            # Closing and restoring the same peer without read permission must
+            # not revive a request that belonged to the previous pane.
+            if source in ('floating', 'window') and revision is not None and self._pane_reads.get((source, peer)) is not revision:
+                return False
             if source == 'floating':
                 return peer in self.floating_peers
             if source == 'window':
@@ -3714,16 +3855,27 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.check_active_account(account)
         if window:
             self.window_peers.discard(peer)
+            self._pane_reads.pop(('window', peer), None)
             self.window_revisions.pop(peer, None)
             self.window_discussions.pop(peer, None)
             self.trim_histories()
             return True
         if self.locked:
             raise PermissionError('locked')
-        closing_thread = self.open_discussion is not None and (peer is None or peer == self.open_discussion[1])
-        if closing_thread or peer is None or peer == self.open_peer:
+        # Until the HTTP answer reaches the view it closes comments by
+        # channel id. Afterwards it closes them by discussion group id.
+        closing_thread = self.open_discussion is not None and peer in (None, self.open_discussion[1], self._discussion_source)
+        pending = self._opening_thread
+        if pending is not None and pending[0] == self.open_revision:
+            # A late close of the previous chat can still clear that chat,
+            # but must not invalidate a different destination loading now.
+            invalidate = peer is None or peer == pending[1]
+        else:
+            invalidate = closing_thread or peer is None or peer == self.open_peer
+        if invalidate:
             self.open_revision += 1
         if closing_thread:
+            self._discussion_source = None
             self.open_discussion = None
             self.discussion_messages.clear()
         if self.open_peer == peer or peer is None:
@@ -4068,6 +4220,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             if (self.account != account or self.backend is not backend or self.locked
                     or requests.get(key) is not token):
                 return
+            # A slow-mode lookup may finish after another visit or account
+            # has taken over. Commit permissions only after both checks.
+            if rules:
+                remembered = self.__dict__.setdefault('_send_rules', {})
+                remembered[key] = {field: rules[field] for field in ('can_send', 'send_restriction', 'slow_mode')}
+                while len(remembered) > 256:
+                    remembered.pop(next(iter(remembered)))
             self.emit('header', {'peer': peer, 'status': self.text(status or ''), 'can_join': can_join, **rules})
         except Exception:
             if (self.account == account and self.backend is backend and not self.locked
@@ -4097,10 +4256,6 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             rules = send_rules.rules(entity, full)
         except Exception:
             return {}
-        remembered = self.__dict__.setdefault('_send_rules', {})
-        remembered[self.account, peer] = {key: rules[key] for key in ('can_send', 'send_restriction', 'slow_mode')}
-        while len(remembered) > 256:
-            remembered.pop(next(iter(remembered)))
         return rules
 
     def open_send_rules(self, peer, chat):
@@ -4541,10 +4696,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         cached = self.cached_detail('contacts')
         if cached is not None:
             return cached
-        account, backend = self.account, self.backend
-        contacts = await self._contacts()
-        self.check_backend_context(account, backend)
-        return self.remember_detail('contacts', contacts)
+        return await self._load_detail('contacts', self._contacts)
 
     async def _contacts(self):
         from telethon import utils
@@ -4593,7 +4745,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         cached = self.cached_detail(('profile', peer))
         if cached is not None:
             return {**cached, 'card': self.local_card()} if 'card' in cached else cached
-        return self.remember_detail(('profile', peer), await self._profile(peer))
+        return await self._load_detail(('profile', peer), lambda: self._profile(peer))
 
     def local_card(self):
         from tg_ascii.contact_appearance import validated_contact
@@ -5344,6 +5496,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             self.lock()
         if was_hidden and self.stage == 'ready' and not self.locked:
             self._refresh_hidden_dialogs()
+            if self.connection == 'online':
+                self.prefetch_news_soon(self.account)
             if self.feature('preload_startup'):
                 self.loop.create_task(self.preload())
         self.siri_vocabulary.sync(self, force=True)
@@ -5353,6 +5507,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return {'locked': self.locked, 'biometric': info['biometric'] and info['biometric_available']}
 
     def _refresh_hidden_dialogs(self):
+        if self.connection == 'online':
+            self.history_when_online()
         pending = self.__dict__.pop('_hidden_dialogs', None)
         if pending == (self.account, id(self.backend)):
             self.loop.create_task(self.refresh_chats())
@@ -6921,13 +7077,19 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
             return active == revision and not self.locked
 
         account, backend = self.account, self.backend
-        found = await asyncio.wait_for(backend.discussion_message(int(peer), int(id)), 30)
-        if not current():
-            raise ValueError('The active conversation changed.')
-        group, root = found['peer'], found['root_id']
-        if window_peer is not None and window_peer not in (int(peer), group):
-            raise ValueError('The chat window is no longer open.')
-        page = await asyncio.wait_for(backend.discussion_history(group, root), 30)
+        if window_peer is None:
+            self._opening_thread = (revision, int(peer))
+        try:
+            found = await asyncio.wait_for(backend.discussion_message(int(peer), int(id)), 30)
+            if not current():
+                raise ValueError('The active conversation changed.')
+            group, root = found['peer'], found['root_id']
+            if window_peer is not None and window_peer not in (int(peer), group):
+                raise ValueError('The chat window is no longer open.')
+            page = await asyncio.wait_for(backend.discussion_history(group, root), 30)
+        finally:
+            if window_peer is None and self._opening_thread == (revision, int(peer)):
+                self._opening_thread = None
         if self.account != account or self.backend is not backend:
             raise ValueError('The active account changed.')
         if not current():
@@ -6936,6 +7098,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         context = (account, group, root)
         messages = {message.id: message for message in discussion}
         if window_peer is None:
+            self._discussion_source = int(peer)
             self.open_discussion, self.discussion_messages = context, messages
             self.open_peer = None
         else:
@@ -6959,7 +7122,7 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 'next': page.next_offset, 'more': page.more, **self.translation_state(peer, page, root_id)}
 
     async def _read_comments(self, backend, peer, root_id, messages):
-        if self.locked or backend is not self.backend or not any(
+        if self.in_background or self.locked or backend is not self.backend or not any(
                 context == (self.account, peer, root_id) for context, _ in self.active_discussions()):
             return
         try:
@@ -7853,7 +8016,19 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         return result
 
     async def api_siri_chats(self, account, peers=None):
-        return self.siri_vocabulary.configure(self, account, peers)
+        result = self.siri_vocabulary.configure(self, account, peers)
+        if peers is None and not self.chats:
+            # Validate the account before joining the initial refresh and again
+            # after it. An empty offline sheet could erase saved selections.
+            backend = self.backend
+            if backend is not None:
+                await asyncio.wait_for(self.refresh_chats(), 10)
+                if self.backend is not backend:
+                    raise PermissionError('Account changed.')
+                result = self.siri_vocabulary.configure(self, account, None)
+            if not self.chats and self.siri_vocabulary.accounts.get(account):
+                raise ConnectionError('Connect to Telegram.')
+        return result
 
     async def api_settings(self, values=None):
         if values:
@@ -7924,6 +8099,25 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if not self.keep_loaded():
             self.forget_details()
 
+    async def _load_detail(self, key, read):
+        """Share only overlapping lookups. A mutation invalidates both stored and outstanding results."""
+        account, backend = self.account, self.backend
+        self.check_backend_context(account, backend)
+        pending = self.__dict__.setdefault('_detail_pending', {})
+        scope = account, id(backend), key
+
+        async def load():
+            self.check_backend_context(account, backend)
+            result = await read()
+            self.check_backend_context(account, backend)
+            if pending.get(scope) is not asyncio.current_task():
+                raise ValueError('The contact changed.')
+            return self.remember_detail(key, result)
+
+        result = await _share_read(pending, scope, load)
+        self.check_backend_context(account, backend)
+        return result
+
     def cached_detail(self, key):
         """A profile or the contact list asked for a few minutes ago (Keep more loaded)."""
         if not self.keep_loaded():
@@ -7943,11 +8137,17 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
 
     def forget_details(self):
         self.__dict__.pop('detail_cache', None)
+        self.__dict__.get('_detail_pending', {}).clear()
 
     def forget_contact(self, account, peer):
         """4.0: a contact added, changed or deleted; the list and its profile are asked again."""
         cache = self.__dict__.get('detail_cache', {})
         cache.pop((account, 'contacts'), None)
+        pending = self.__dict__.get('_detail_pending', {})
+        for scope in tuple(pending):
+            owner, _, detail = scope
+            if owner == account and (detail == 'contacts' or str(detail[1]) == str(peer)):
+                pending.pop(scope, None)
         try:
             cache.pop((account, ('profile', int(peer))), None)
         except (TypeError, ValueError):
@@ -7961,6 +8161,23 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
     # a timeout) stayed empty until a new message came: its 'history_error' had no answer and nothing read
     # it again. It is read again when the connection is back, and a few seconds later if it already was.
     HISTORY_RETRY_DELAYS = (3, 8, 20)
+    HISTORY_PAGE_TIMEOUT = 30
+
+    def _clear_history_retry(self, peer):
+        handle = self.__dict__.get('_history_timers', {}).pop(peer, None)
+        if handle is not None:
+            handle.cancel()
+        self.__dict__.get('_history_retries', {}).pop(peer, None)
+        self.__dict__.get('_history_waiting', set()).discard(peer)
+
+    def _reset_history_retries(self):
+        for handle in self.__dict__.pop('_history_timers', {}).values():
+            handle.cancel()
+        self.__dict__.pop('_history_retries', None)
+        self.__dict__.pop('_history_waiting', None)
+
+    def _history_paused(self, peer):
+        return self.in_background and peer not in self.companion_peers
 
     def _history_still_shown(self, peer):
         return peer in ({self.open_peer} | self.window_peers | self.floating_peers | self.companion_peers)
@@ -7971,8 +8188,9 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if self.locked or self.stage != 'ready' or not self._history_still_shown(peer):
             return
         self.__dict__.setdefault('_history_waiting', set()).add(peer)
-        if self.connection != 'online':
-            return  # history_when_online() reads it as soon as the connection is back
+        timers = self.__dict__.setdefault('_history_timers', {})
+        if self.connection != 'online' or self._history_paused(peer) or peer in timers:
+            return  # foreground / connectivity change will drain pending reads
         retries = self.__dict__.setdefault('_history_retries', {})
         attempt = retries.get(peer, 0)
         if attempt >= len(self.HISTORY_RETRY_DELAYS):
@@ -7981,33 +8199,51 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         account, backend = self.account, self.backend
 
         def again():
-            if (self.account == account and self.backend is backend and backend is not None
-                    and peer in self.__dict__.get('_history_waiting', ())):
-                self._history_waiting.discard(peer)
-                if self._history_still_shown(peer) and not self.locked:
-                    self.loop.create_task(self._read_history_again(peer))
-        self.loop.call_later(self.HISTORY_RETRY_DELAYS[attempt], again)
+            timers.pop(peer, None)
+            if (self.account != account or self.backend is not backend or backend is None
+                    or peer not in self.__dict__.get('_history_waiting', ())):
+                return
+            if not self._history_still_shown(peer):
+                self._clear_history_retry(peer)
+                return
+            if self.locked or self.connection != 'online' or self._history_paused(peer):
+                return
+            self._history_waiting.discard(peer)
+            self.loop.create_task(self._read_history_again(peer, account, backend))
 
-    async def _read_history_again(self, peer):
-        """A retry in the background: a read that fails is reported by _reload_history (history_error and
-        the next retry); anything unexpected ends here instead of as an unretrieved task exception."""
+        timers[peer] = self.loop.call_later(self.HISTORY_RETRY_DELAYS[attempt], again)
+
+    async def _read_history_again(self, peer, account, backend, *, header=False):
+        # The tab or account can change between create_task and its first tick.
+        if (self.account != account or self.backend is not backend or self.stage != 'ready'
+                or not self._history_still_shown(peer)):
+            return
+        if self.locked or self.connection != 'online' or self._history_paused(peer):
+            self.__dict__.setdefault('_history_waiting', set()).add(peer)
+            return
+        if header:
+            if self.open_peer == peer:
+                await self.refresh_header(peer)
+            return
         try:
             await self.refresh_history(peer)
         except Exception:
-            self.retry_history_later(peer)
+            if self.account == account and self.backend is backend:
+                self.retry_history_later(peer)
 
     def history_when_online(self):
         """The connection is back: read again the chats on screen whose last read failed."""
         waiting = self.__dict__.get('_history_waiting')
         if not waiting or self.backend is None or self.locked:
             return
-        peers, self._history_waiting = set(waiting), set()
-        self.__dict__.get('_history_retries', {}).clear()
-        for peer in peers:
+        for peer in tuple(waiting):
+            if self._history_paused(peer):
+                continue
+            self._clear_history_retry(peer)
             if self._history_still_shown(peer):
-                self.loop.create_task(self._read_history_again(peer))
+                self.loop.create_task(self._read_history_again(peer, self.account, self.backend))
                 if peer == self.open_peer:
-                    self.loop.create_task(self.refresh_header(peer))  # 5.1: in place of header_fallback's
+                    self.loop.create_task(self._read_history_again(peer, self.account, self.backend, header=True))
 
     async def refresh_history(self, peer):
         """Keep more loaded: a chat reloaded a few minutes ago, with the
@@ -8028,6 +8264,13 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         if backend is None or not previous:
             return await self.reload_history(peer)
         newest = max(message.id for message in previous)
+        key = self.account, id(backend), peer, id(previous), newest
+        return await _share_read(self._history_refreshing, key,
+                                 lambda: self._reload_newer(peer, backend, previous, newest))
+
+    async def _reload_newer(self, peer, backend, previous, newest):
+        if backend is not self.backend or self.histories.get(peer) is not previous:
+            return
 
         async def request():
             raw = await backend.client.get_messages(peer, min_id=newest, limit=100)
@@ -8040,11 +8283,16 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                 message.read = message.outgoing and message.id <= maximum
             return messages
         try:
-            arrived = await self.history_page(peer, request(), include_new=True)
+            async with asyncio.timeout(self.HISTORY_PAGE_TIMEOUT):
+                arrived = await self.history_page(peer, request(), include_new=True)
         except Exception:
-            return await self.reload_history(peer)
+            # Never turn an old account's timeout into a read on its successor.
+            if backend is self.backend and self.histories.get(peer) is previous and not self.locked:
+                return await self.reload_history(peer)
+            return
         if backend is not self.backend or self.histories.get(peer) is not previous:
             return
+        self._clear_history_retry(peer)
         known = {message.id for message in previous}
         additions = [message for message in arrived if message.id not in known]
         if not additions:
@@ -8092,15 +8340,29 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
                     await asyncio.wait_for(work, 60)
                 except Exception:
                     pass
-        # Profile photos of the list, then the latest messages of the first chats.
+        # One lane for first pages and two for portraits. Never queue 80 avatar
+        # coroutines ahead of a visible chat, or issue reads after an account switch.
+        portraits = iter(chats)
+
+        async def avatars():
+            for chat in portraits:
+                if not current():
+                    return
+                await gently(self.avatar_file(chat.id))
+
+        async def histories():
+            for chat in chats[:12]:
+                if not current():
+                    return
+                if not is_secret_peer(chat.id) and chat.id not in self.__dict__.get('history_fresh', {}):
+                    await gently(self.reload_history(chat.id))
+                    await asyncio.sleep(0.2)
+            await avatars()
+
         previews_enabled = self.prefs.values.get('photo_previews', True)
-        await asyncio.gather(*(gently(self.avatar_file(chat.id)) for chat in chats))
-        for chat in chats[:12]:
-            if not current():
-                return
-            if not is_secret_peer(chat.id) and chat.id not in self.__dict__.get('history_fresh', {}):
-                await gently(self.reload_history(chat.id))
-                await asyncio.sleep(0.2)  # well under Telegram's request limits
+        await asyncio.gather(histories(), avatars(), avatars())
+        if not current():
+            return
         previews = []
         for chat in chats[:12]:
             if is_secret_peer(chat.id):
@@ -8191,6 +8453,8 @@ class Core(NativeInterface, MobileNews, MobileTranscripts, MobileDownloads, Mobi
         self.window_revisions.clear()
         self.window_peers.clear()
         self.floating_peers.clear()
+        self._pane_reads.clear()
+        self._opening_thread = self._discussion_source = None
         self.load_snapshot()
         self.emit('chats', self.visible_chat_rows())
         self.after_login(state)
@@ -9230,7 +9494,7 @@ async def newer_messages(backend, peer, after, limit):
     raw = await read_with_flood_wait(backend, 'history', lambda: backend.client.get_messages(
         peer, limit=limit, min_id=after, reverse=True))
     await backend.resolve_missing_senders(raw)
-    messages = sorted((backend.message(item) for item in raw if isinstance(item, tl.Message)),
+    messages = sorted((backend.message(item) for item in raw if isinstance(item, (tl.Message, tl.MessageService))),
                       key=lambda message: message.id)
     maximum = getattr(backend, 'read_max', {}).get(peer, 0)
     for message in messages:

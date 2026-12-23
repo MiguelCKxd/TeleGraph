@@ -82,9 +82,8 @@ final class TGColourPicker: NSObject, UIColorPickerViewControllerDelegate, UIAda
         updates = TGColourUpdates(save: chosen)
     }
 
-    static func present(title: String, colour: Color, chosen: @escaping (String) async -> Bool) {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        guard var top = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController else { return }
+    static func present(title: String, colour: Color, in window: UIWindow?, chosen: @escaping (String) async -> Bool) {
+        guard let window, !window.isHidden, var top = window.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         // 5.1: a double tap does not stack a second picker, and a screen still sliding in or out is not asked to
         // present (UIKit drops that silently and the helper stayed in memory with its closures).
@@ -148,6 +147,7 @@ struct TGColourEditor: View {
     private let persist: ([String], Bool) async -> Bool
     @State private var animate: Bool
     @Environment(\.dismiss) private var dismiss
+    @State private var origin = TGWindowReference()
     @State private var draft: TGColourStops
     @State private var hex: String
     @State private var edit = UUID()
@@ -270,6 +270,7 @@ struct TGColourEditor: View {
             .disabled(saving)
         }
         .interactiveDismissDisabled(saving)
+        .background { TGWindowAnchor(owner: origin).frame(width: 0, height: 0) }
     }
 
     private func swatch(_ position: Int) -> some View {
@@ -302,7 +303,7 @@ struct TGColourEditor: View {
         let request = UUID()
         edit = request
         let position = draft.index
-        TGColourPicker.present(title: title, colour: Color(hex: draft.colors[position])) { color in
+        TGColourPicker.present(title: title, colour: Color(hex: draft.colors[position]), in: origin.window) { color in
             guard edit == request, !saving else { return false }
             draft.set(color, at: position)
             hex = color
@@ -409,7 +410,7 @@ struct TGSettingsScreen: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .task { if !settings.loaded { await settings.load(TGSettingsTab(rawValue: tab ?? "")) } }
+        .task { await settings.load(TGSettingsTab(rawValue: tab ?? "")) }
         .tgSettingsSheets(store, settings, modern: false) { chat, id in open(chat, id) }
         .onChange(of: settings.route) { _, route in
             guard let route else { return }
@@ -731,7 +732,7 @@ struct TGModernSettingsScreen: View {
         .navigationTitle(store.t("Ajustes"))
         .navigationBarTitleDisplayMode(.inline)
         .tgBarBackground(theme)
-        .task { if !settings.loaded { await settings.load(TGSettingsTab(rawValue: tab ?? "")) } }
+        .task { await settings.load(TGSettingsTab(rawValue: tab ?? "")) }
         .tgSettingsSheets(store, settings, modern: true) { chat, id in
             navigate(.chat(chat))
             Task { await store.conversation.jumpWhenOpen(chat.id, id) }
@@ -1036,10 +1037,12 @@ private struct TGSettingsSheets: ViewModifier {
     @ObservedObject var settings: TGSettings
     let modern: Bool
     let open: (TGChat, Int64) -> Void
+    @State private var origin = TGWindowReference()
     @State private var photo: PhotosPickerItem?
 
     func body(content: Content) -> some View {
         content
+            .background { TGWindowAnchor(owner: origin).frame(width: 0, height: 0) }
             .tgChoiceSheet(store, item: $settings.sheet, modern: modern, onDismiss: settings.sheetGone) { sheet in
                 TGSettingsSheetView(store: store, settings: settings, modern: modern, sheet: sheet, open: open)
             }
@@ -1054,7 +1057,8 @@ private struct TGSettingsSheets: ViewModifier {
             .onChange(of: settings.colouring) { _, row in
                 guard let row, case .colour(_, let label, let value, let fallback) = row else { return }
                 settings.colouring = nil
-                TGColourPicker.present(title: label, colour: tgHex(value) ?? store.theme.named(fallback)) { hex in
+                TGColourPicker.present(title: label, colour: tgHex(value) ?? store.theme.named(fallback),
+                                       in: origin.window) { hex in
                     await settings.colour(row, hex)
                 }
             }

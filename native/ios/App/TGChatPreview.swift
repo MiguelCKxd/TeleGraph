@@ -1,8 +1,22 @@
 // 5.3.2 · The context menu owns its own copy of the tail, never the active TGConversation.
 import SwiftUI
 
+// An old row may outlive a settings update. Invalidate only the preview
+// when permission changes, without observing the whole store in every row.
+private struct TGListPreviewOwner: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+    var tgListPreviewOwner: String? {
+        get { self[TGListPreviewOwner.self] }
+        set { self[TGListPreviewOwner.self] = newValue }
+    }
+}
+
 @available(iOS 17.0, *)
 struct TGChatPreviewLine: View {
+    @Environment(\.tgListPreviewOwner) private var previewOwner
     let store: TGStore
     let chat: TGChat
     let prefix: Text
@@ -12,8 +26,8 @@ struct TGChatPreviewLine: View {
     var body: some View {
         let side = max(12, min(30, (glyphSize ?? theme.em) * 1.14))
         HStack(spacing: 3) {
-            if chat.previewThumb, let id = chat.previewID, !store.locked,
-               let owner = store.account {
+            if chat.previewThumb, let id = chat.previewID, !chat.protected, chat.kind != "secret",
+               let owner = previewOwner, owner == store.account, !store.locked {
                 let url = store.client.bound(to: owner).resource("/media",
                             ["peer": String(chat.id), "id": String(id), "thumb": "1", "v": chat.previewRevision])
                 TGCachedImage(url: url, side: 52) { Color.clear }
@@ -64,7 +78,10 @@ struct TGReadOnlyChatPeek: View {
     // audio rows read this environment object during layout, including lazily loaded pages.
     @State private var previewAudio = TGChatAudio()
     @State private var themeMemo = TGChatThemeMemo()
-    @State private var messages: [TGMessage] = []
+    // Build the album index once per accepted page. A scroll, live list event,
+    // menu transition or progress change can all invalidate the preview body.
+    @State private var rows = TGChatRows(messages: [], pending: [])
+    private var messages: [TGMessage] { rows.messages }
     @State private var pinned: TGMessage?
     @State private var pinText = ""
     @State private var subtitle = ""
@@ -134,7 +151,9 @@ struct TGReadOnlyChatPeek: View {
         .clipped()
         .overlay {
             if loadingFirst && messages.isEmpty && !chat.protected && chat.kind != "secret" {
-                ProgressView().padding(12).background(.regularMaterial, in: Circle())
+                TGDelayedLoading {
+                    ProgressView().padding(12).background(.regularMaterial, in: Circle())
+                }
             }
         }
         .overlay(alignment: .top) {
@@ -245,7 +264,7 @@ struct TGReadOnlyChatPeek: View {
         requestedBefore = nil
         pinned = nil
         pinText = ""
-        messages = []
+        rows = TGChatRows(messages: [], pending: [])
     }
 
     @MainActor private func loadOlder(_ before: Int64) async {
@@ -272,18 +291,24 @@ struct TGReadOnlyChatPeek: View {
         nextBefore = loadingFailed ? before : (cursor > 0 && cursor < before ? cursor : 0)
         // A sparse local page is provisional. Replace it, including any removed or edited rows,
         // with the authoritative result from the SAME cursor before allowing another page.
-        if !partialIDs.isEmpty { messages.removeAll { partialIDs.contains($0.id) } }
-        var known = Set(messages.map(\.id))
+        var page = messages
+        if !partialIDs.isEmpty { page.removeAll { partialIDs.contains($0.id) } }
+        var known = Set(page.map(\.id))
         let earlier = TGMessage.list(result["messages"]).filter { $0.id < before && known.insert($0.id).inserted }
         partialIDs = loadingFailed ? Set(earlier.map(\.id)) : []
         // The bottom anchor keeps the same messages under the finger when a page is prepended.
         // Never chain requests through filtered pages without another explicit gesture.
-        messages.insert(contentsOf: earlier, at: 0)
+        if !earlier.isEmpty || page.count != messages.count {
+            page.insert(contentsOf: earlier, at: 0)
+            rows = TGChatRows(messages: page, pending: [])
+        }
         readingBack = false
     }
 
     private var transcript: some View {
-        let rows = TGChatRows(messages: messages, pending: [])
+        // Old lazy row closures may still run while a new page is landing.
+        // Capture the same immutable index for the collection and its content.
+        let rows = self.rows
         return VStack(spacing: 4) {
             if messages.isEmpty {
                 if !loadingFirst && !loadingFailed && !unavailable && nextBefore == 0 &&
@@ -310,13 +335,13 @@ struct TGReadOnlyChatPeek: View {
 
     @ViewBuilder private func messageRow(_ row: TGChatRows.Row, in rows: TGChatRows) -> some View {
         if case .message(let message) = rows.line(row) {
-            if let day = rows.dayStart(row, fromStart: nextBefore == 0 && (!classic || messages.count < 12)) {
+            if let day = rows.dayStart(row, fromStart: nextBefore == 0 && (!classic || rows.messages.count < 12)) {
                 TGHistoryEdge(text: TGClock.day(day, store), busy: false)
             }
             let run = rows.run(message.id, tails: theme.bubbles && theme.presentation.bubbleTails, saved: chat.isSelf)
             let reply = message.replyTo.flatMap { id -> TGMessage? in
-                let i = TGChatRows.lowerBound(messages, id)
-                return i < messages.count && messages[i].id == id ? messages[i] : nil
+                let i = TGChatRows.lowerBound(rows.messages, id)
+                return i < rows.messages.count && rows.messages[i].id == id ? rows.messages[i] : nil
             }
             TGModernMessageView(store: store, chat: chat, message: message, replied: reply,
                                 look: TGRowLook(store), top: run.top, bottom: run.bottom)
@@ -354,8 +379,8 @@ struct TGReadOnlyChatPeek: View {
             loadingFirst = false
             loadingFailed = true
             loadNotice = store.t("No se pudo completar esta acción. Vuelve a intentarlo.")
-            messages = []
-            pinned = nil
+            // Keep a provisional page visible when a retry fails. Protection,
+            // account changes and unavailable answers still invalidate it.
             return
         }
         guard !Task.isCancelled, store.account == owner, !store.locked else { return }
@@ -363,7 +388,8 @@ struct TGReadOnlyChatPeek: View {
         loadingFirst = false
         loadingFailed = result["partial"]?.bool == true
         pinned = nil
-        messages = TGMessage.list(result["messages"])
+        let messages = TGMessage.list(result["messages"])
+        rows = TGChatRows(messages: messages, pending: [])
         nextBefore = result["next_before"]?.int ?? 0
         guard !classic else { return }
         if let status = result["status"]?.string, !status.isEmpty { subtitle = status }
@@ -371,7 +397,7 @@ struct TGReadOnlyChatPeek: View {
         // Delay the one-row pinned lookup until the preview has actually stayed open.
         guard pinned == nil, !messages.isEmpty, result["check_pin"]?.bool == true else { return }
         try? await Task.sleep(for: .milliseconds(260))
-        guard !Task.isCancelled, store.account == owner, !store.locked else { return }
+        guard !Task.isCancelled, store.account == owner, !store.locked, !unavailable else { return }
         let detail = try? await client.telegramPanel(account: .string(owner), page: "chat_preview_pin",
                                                      peer: .number(Double(chat.id)), args: [:])
         guard !Task.isCancelled, store.account == owner, !store.locked else { return }
@@ -428,11 +454,24 @@ struct TGPeekAnchor: UIViewRepresentable {
     }
 
     private func frame(for peer: Int64) -> CGRect? {
-        rows.allObjects.first { $0.peer == peer && $0.window != nil }.flatMap { row -> CGRect? in
-            guard let window = row.window else { return nil }
+        // During a list diff both the disappearing and incoming marker can
+        // still belong to a window. Prefer the visible, most complete row.
+        var best: CGRect?
+        var bestArea: CGFloat = 0
+        for row in rows.allObjects where row.peer == peer {
+            guard let window = row.window, !row.bounds.isEmpty else { continue }
             let frame = row.convert(row.bounds, to: window)
-            return frame.width > 0 && frame.height > 0 && frame.intersects(window.bounds) ? frame : nil
+            var visible = frame.intersection(window.bounds)
+            var parent = row.superview
+            while let view = parent, !visible.isEmpty {
+                if view.clipsToBounds { visible = visible.intersection(view.convert(view.bounds, to: window)) }
+                parent = view.superview
+            }
+            guard !visible.isEmpty else { continue }
+            let area = visible.width * visible.height
+            if area > bestArea { bestArea = area; best = frame }
         }
+        return best
     }
 
     private func present(_ item: Request?) {
@@ -448,6 +487,14 @@ struct TGPeekAnchor: UIViewRepresentable {
         destination = frame(for: request.chat.id)
         if request.source == nil || destination == nil || UIAccessibility.isReduceMotionEnabled { present(nil) }
         else { closing = true }
+    }
+
+    // The animation may already have cleared request while UIKit is still
+    // dismissing the cover. The command belongs to active until onDismiss.
+    func cancel(_ id: UUID? = nil) {
+        guard let active, id == nil || id == active.id else { return }
+        pending = nil
+        finishClosing(active.id)
     }
 
     func finishClosing(_ id: UUID) {
@@ -572,12 +619,13 @@ struct TGChatPeekOverlay<Actions: View>: View {
         .presentationBackground(.clear)
         .accessibilityAction(.escape) { presentation.close() }
         .onChange(of: current == nil, initial: true) { _, expired in
-            if expired { presentation.finishClosing(target.id) }
+            if expired { presentation.cancel(target.id) }
         }
         .allowsHitTesting(!presentation.closing)
         .onChange(of: presentation.closing) { _, closing in
             guard closing else { return }
-            if reduceMotion || store.theme.reduceMotion || current == nil { presentation.finishClosing(target.id); return }
+            guard current != nil else { presentation.cancel(target.id); return }
+            if reduceMotion || store.theme.reduceMotion { presentation.finishClosing(target.id); return }
             withAnimation(.spring(duration: 0.33, bounce: 0.2), completionCriteria: .logicallyComplete) {
                 returning = true
             } completion: {

@@ -74,6 +74,12 @@ struct TGAlbumGrid: View {
                 TGAlbumTile.pressed = item.id
                 hold()
             })
+            .tgSecondaryClick {
+                // A tile is smaller than the bubble and wins the Mac click.
+                TGAlbumTile.pressed = item.id
+                defer { TGAlbumTile.pressed = nil }
+                hold()
+            }
         } else {
             marked.onTapGesture { if item.viewable { open(item) } }
         }
@@ -248,6 +254,7 @@ struct TGKeyboardDismiss: ViewModifier {
     @State private var hold = TGVoiceHold()
 
     static let side: CGFloat = 30
+    var inlineInset: CGFloat = 6
 
     private var showing: Bool { focused && !TGMac.running && !hold.active }
     private var inline: Bool { height == .compact }
@@ -285,7 +292,7 @@ struct TGKeyboardDismiss: ViewModifier {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                         .padding(.trailing, inline ? 0 : (modern ? 7 : 0))
-                        .padding(.bottom, inline ? 6 : 0)
+                        .padding(.bottom, inline ? inlineInset : 0)
                         .transition(.opacity)
                         .accessibilityLabel(store.t("Hide keyboard"))
                     }

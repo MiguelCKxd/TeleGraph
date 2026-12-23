@@ -5,6 +5,14 @@
 // composer is a round field with a round «send». As native/android/App/TGModernChatView.kt.
 import SwiftUI
 
+/// Forward just the mode, keeping keyboard frame changes local to the composer.
+private struct TGCompactPhoneComposer: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 @available(iOS 17.0, *)
 struct TGModernChatScreen: View {
     @Environment(\.tgWindowWide) private var wideWindows
@@ -54,6 +62,7 @@ struct TGModernChatScreen: View {
     @State private var deleting = false
     /// 5.1: the keyboard's height kept while the sticker panel stands in for it (TGKeyboardHold).
     @State private var keyboardHold: CGFloat = 0
+    @State private var compactComposer = false
     @Namespace private var hero
     /// 5.1 (M23): a chat photo grows into the viewer and the viewer shrinks back into the tile of the page it closes
     /// on (iOS 18 and later; not with Reduce Motion, where the viewer fades as before).
@@ -264,7 +273,7 @@ struct TGModernChatScreen: View {
                 let look = TGRowLook(store)
                 // 5.1: 2 points inside a run of one author's messages, 8 between runs (TGChatRows.run).
                 TGConversationList(conversation: conversation, menuHost: messageMenu, spacing: 2,
-                                   padding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)) { line in
+                                   padding: EdgeInsets(top: 8, leading: 10, bottom: compactComposer ? 2 : 8, trailing: 10)) { line in
                     switch line {
                     case .message(let message):
                         // 5.1: one structure while choosing or not: only the mark's slot comes and goes, and the
@@ -299,6 +308,9 @@ struct TGModernChatScreen: View {
                                     if !selecting {
                                         TGModernRowActions(message: message, chat: chat, choices: conversation.reactionChoices,
                                                            pinned: conversation.isPinned(message.id), language: store.language,
+                                                           canReply: conversation.canReply,
+                                                           canQuote: conversation.editing == nil && conversation.attachments.isEmpty
+                                                               && conversation.discussion == nil && !conversation.preview,
                                                            menuOrder: theme.presentation.menuCSV["menu_message"],
                                                            react: { react(message, $0) }, actions: { actions(message) })
                                             .equatable()
@@ -353,7 +365,9 @@ struct TGModernChatScreen: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Group { if !mine {
+            // A post starts with the channel id until comments resolves
+            // the discussion group. Never compose into that placeholder.
+            Group { if !mine || conversation.awaitingThread {
                 TGComposerShell(store: store, modern: true)
             } else {
                 if conversation.finding {
@@ -367,7 +381,7 @@ struct TGModernChatScreen: View {
                 } else if let reason = conversation.sendBlocked {
                     TGReadOnlyBar(store: store, chats: store.chats, chat: chat, reason: reason, modern: true)
                 } else if conversation.canWrite {
-                    TGModernComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu, hold: $keyboardHold)
+                    TGModernComposer(store: store, chat: chat, conversation: conversation, menu: messageMenu, hold: $keyboardHold, availableWidth: barWidth)
                         .modifier(TGCornerRoom())
                 } else {
                     // forums.js: a closed topic, or one that is gone, cannot be written to.
@@ -388,6 +402,7 @@ struct TGModernChatScreen: View {
         }
         .modifier(TGSavedShelf(store: store, mode: saved, peer: isSaved && mine ? whole.id : nil,
                                modern: true, focusRevision: conversation.focusRevision))
+        .onPreferenceChange(TGCompactPhoneComposer.self) { compactComposer = $0 }
         .tgKeyboardHeld($keyboardHold)
         .onPreferenceChange(TGStickerExpanded.self) { expandedPicker = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
@@ -486,7 +501,7 @@ struct TGModernChatScreen: View {
                     }
                     .menuOrder(layout.custom ? .fixed : .automatic)
                     .foregroundStyle(theme.controlStrongStyle)
-                    .disabled(!mine)
+                    .disabled(!mine || conversation.awaitingThread)
                     .accessibilityLabel(store.t("More options"))
                 }
             }
@@ -705,6 +720,8 @@ private struct TGModernRowActions: View, Equatable {
     let choices: [String]
     let pinned: Bool
     let language: String
+    let canReply: Bool
+    let canQuote: Bool
     let menuOrder: String?
     let react: (String) -> Void
     let actions: () -> [TGMessageAction]
@@ -713,6 +730,8 @@ private struct TGModernRowActions: View, Equatable {
         lhs.message == rhs.message && lhs.choices == rhs.choices && lhs.pinned == rhs.pinned && lhs.language == rhs.language && lhs.menuOrder == rhs.menuOrder
             && lhs.chat.id == rhs.chat.id && lhs.chat.kind == rhs.chat.kind && lhs.chat.deleteLocal == rhs.chat.deleteLocal
             && lhs.chat.deleteReceived == rhs.chat.deleteReceived
+            && lhs.chat.protected == rhs.chat.protected && lhs.chat.isSelf == rhs.chat.isSelf
+            && lhs.canReply == rhs.canReply && lhs.canQuote == rhs.canQuote
     }
 
     var body: some View {
@@ -735,7 +754,7 @@ struct TGModernMessageView: View, Equatable {
     // Only the interactive bubble is equatable. Menu and accessibility actions
     // stay outside, as their availability depends on the conversation as well.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat.drawsMessagesAs(rhs.chat)
+        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat.drawsMessagesAs(rhs.chat) && lhs.chat.isSelf == rhs.chat.isSelf
             && lhs.translation == rhs.translation && lhs.showsOriginal == rhs.showsOriginal && lhs.picked == rhs.picked
             && lhs.look == rhs.look && lhs.top == rhs.top && lhs.bottom == rhs.bottom
     }
@@ -1144,6 +1163,7 @@ struct TGModernComposer: View {
     let menu: TGMessageMenuHost
     /// 5.1: the keyboard's height the screen keeps while the sticker panel stands in for it (TGKeyboardHold).
     @Binding var hold: CGFloat
+    var availableWidth: CGFloat = 0
     @State private var keyboardLift: CGFloat = 0
     @State private var stickerHeight: CGFloat?
     @Environment(\.verticalSizeClass) private var stickerVertical
@@ -1151,6 +1171,11 @@ struct TGModernComposer: View {
     @Environment(\.tgTheme) private var theme
     @State private var text = ""
     @State private var focused = false
+
+    private var compactKeyboard: Bool {
+        stickerVertical == .compact && UIDevice.current.userInterfaceIdiom == .phone
+            && !TGMac.running && keyboardLift > 0 && focused && hold == 0 && stickerHeight == nil
+    }
 
     private var restingAdjustment: CGFloat {
         guard UIDevice.current.userInterfaceIdiom == .phone, stickerVertical == .regular,
@@ -1202,7 +1227,13 @@ struct TGModernComposer: View {
     var body: some View {
         let target = conversation.replyTarget(store)
         let ready = conversation.canSubmit
-        VStack(spacing: 6) {
+        let inset: CGFloat = compactKeyboard ? 0 : 6
+        // Keep the text field (and its first responder) alive across rotation.
+        // On a short, wide phone the quote fits beside the composer.
+        let beside = compactKeyboard && availableWidth >= 620 && !typeSize.isAccessibilitySize
+        let composeLayout = beside ? AnyLayout(HStackLayout(spacing: 8))
+            : AnyLayout(VStackLayout(spacing: compactKeyboard ? 4 : 6))
+        VStack(spacing: compactKeyboard ? 4 : 6) {
             if conversation.composesAttachments { TGModernAttachmentsBar(store: store, conversation: conversation) }
             TGComposerPreview(store: store, conversation: conversation, modern: true).padding(.horizontal, 12)
             TGStickerSuggestions(store: store, conversation: conversation, focused: focused,
@@ -1212,126 +1243,131 @@ struct TGModernComposer: View {
                 TGCloudComposer(store: store, chat: chat, text: text)
             }
             if chat.kind == "bot", conversation.editing == nil { TGMiniAppMenu(store: store, chat: chat) }
-            if let target {
-                HStack(spacing: 10) {
-                    Image(systemName: conversation.editing != nil ? "pencil" : "arrowshape.turn.up.left").foregroundStyle(theme.accentFill(theme.strong))
-                    TGReplyTarget(store: store, chat: chat, target: target, editing: conversation.editing != nil, modern: true)
-                    // 4.0.2: a finger-sized target (the bare 17-point icon was easy to miss, and the touch fell on the
-                    // message under it).
-                    Button {
-                        if conversation.editing != nil { conversation.cancelEditing() } else { conversation.reply(nil) }
-                    } label: {
-                        Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.muted)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(store.t("Cancelar"))
-                }
-                .padding(.leading, 8)
-                .tgGlassIsland(theme)
-                // Only this line springs: animating the whole composer fought the keyboard rising with it.
-                .transition(.move(edge: .bottom).combined(with: .opacity).animation(theme.spring))
-            }
-            if theme.presentation.formatPosition == "above" { formatBar }
-            HStack(alignment: .bottom, spacing: 6) {
-                if conversation.composesAttachments {
-                    Menu {
-                        ForEach(TGAttachKind.offered(store, chat)) { kind in
-                            Button {
-                                // 5.1: at once. A menu is not a presentation, so the sheet can rise as it closes;
-                                // the 350 ms wait made the paperclip feel slow.
-                                attaching = kind
-                            } label: { Label(kind.label(store), systemImage: kind.symbol) }
-                        }
-                    } label: {
-                        Image(systemName: "paperclip").font(.system(size: 19, weight: .medium))
-                            .foregroundStyle(theme.controlStrongStyle)
-                            // 5.1: every control of the bar 44 points wide, so the gaps between them are even.
-                            .frame(width: 44, height: 44)
-                            // 4.0.2: «Modo transparente» and «Translúcido»: a circle of glass, as the microphone's beside it.
-                            .tgGlassCircle(theme)
-                    }
-                    .disabled(conversation.attachmentRoom == 0)
-                    .accessibilityLabel(store.t("Adjuntar"))
-                    .modifier(TGAIWriterAccess(store: store, conversation: conversation, chat: chat, modern: true, visible: showWriter))
-                }
-                HStack(alignment: .bottom, spacing: 0) {
-                    TGComposerSender(store: store, chat: chat, conversation: conversation, anonymousSession: $anonymousSession)
-                    TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret,
-                                    prompt: TGPrompt(conversation.composerPrompt(store.t(anonymousSession == conversation.readingSession ? "Send anonymously" : "Escribe un mensaje")), theme),
-                                    focus: $focused, formatting: formatting, emoji: conversation.visibleEmoji(in: text),
-                                    send: returnSends)
-                        .modifier(TGComposerLineLimit())
-                        .modifier(TGAIWriterMeasure(visible: $showWriter))
-                        .font(theme.font(.body))
-                        .foregroundStyle(theme.textStyle)
-                        .tint(theme.strong)
-                        // 4.3: at least as tall as the buttons beside it and centred in that height, so «Mensaje» and
-                        // what is typed sit in the middle of the pill whatever the font and its size (the row aligns
-                        // at the bottom, and a shorter field used to sink to the pill's lower edge).
-                        .padding(.leading, 16).padding(.vertical, 8)
-                        .frame(minHeight: 44)
-                        .accessibilityLabel(store.t("Escribe un mensaje"))
-                    if chat.isSelf && text.isEmpty && conversation.editing == nil {
-                        Button { conversation.showScheduled(chat) } label: {
-                            Image(systemName: "clock.arrow.circlepath").font(.system(size: 19))
-                                .frame(width: 36, height: 44).foregroundStyle(theme.muted)
-                        }.accessibilityLabel(store.t("Reminders"))
-                    }
-                    TGReplyKeyboardToggle(store: store, conversation: conversation, modern: true, focused: $focused)
-                    // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first).
-                    if conversation.composesAttachments || conversation.editsSent {
+            if beside, theme.presentation.formatPosition == "above" { formatBar }
+            composeLayout {
+                if let target {
+                    HStack(spacing: 10) {
+                        Image(systemName: conversation.editing != nil ? "pencil" : "arrowshape.turn.up.left").foregroundStyle(theme.accentFill(theme.strong))
+                        TGReplyTarget(store: store, chat: chat, target: target, editing: conversation.editing != nil, modern: true)
+                        // 4.0.2: a finger-sized target (the bare 17-point icon was easy to miss, and the touch fell on the
+                        // message under it).
                         Button {
-                            toggleStickers()
+                            if conversation.editing != nil { conversation.cancelEditing() } else { conversation.reply(nil) }
                         } label: {
-                            Image(systemName: stickerHeight == nil ? "face.smiling" : "keyboard").font(.system(size: 20)).foregroundStyle(theme.muted)
-                                .frame(width: 44, height: 44)
+                            Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.muted)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
                         }
-                        .accessibilityLabel(store.t("Custom emoji") + " / " + store.t("Stickers"))
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(store.t("Cancelar"))
                     }
+                    .padding(.leading, 8)
+                    .frame(width: beside ? min(220, availableWidth * 0.29) : nil)
+                    .tgGlassIsland(theme)
+                    // Only this line springs: animating the whole composer fought the keyboard rising with it.
+                    .transition(.move(edge: .bottom).combined(with: .opacity).animation(theme.spring))
                 }
-                .padding(.trailing, conversation.composesAttachments ? 2 : 16)
-                // 4.0.1: «Modo transparente»: the field is an island of glass over the conversation.
-                .tgIsland(theme, fill: theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                let audio = conversation.editing == nil && conversation.attachments.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if audio && stickerHeight != nil {
-                    TGStickerExpandButton(store: store, height: $stickerHeight, lift: keyboardLift)
-                } else if audio {
-                    TGNoteControl(store: store, modern: true, secret: chat.kind == "secret") {
-                        attaching = .voice
-                    }.disabled(conversation.uploading > 0)
-                } else {
-                  TGSlowWait(store: store, conversation: conversation, modern: true) {
-                    // 4.3: a tap sends; holding opens the choices as the button's own menu, where it is: the
-                    // button is not lifted out of the bar and the keyboard stays up (a context menu took both).
-                    Menu { sendMenu } label: {
-                        Image(systemName: conversation.editing != nil ? "checkmark" : "arrow.up")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(theme.accentInk)
-                            .frame(width: 44, height: 44)
-                            .background(theme.accentFill(theme.strong), in: Circle())
-                    } primaryAction: { if ready { Task { await conversation.submit() } } }
-                    // 5.1: ⌘↩ sends from a hardware keyboard (Return adds a line).
-                    .background { TGSendKey { if ready { Task { await conversation.submit() } } } }
-                    .menuIndicator(.hidden)
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .disabled(conversation.uploading > 0)
-                    .opacity(ready ? 1 : 0.4)
-                    .animation(theme.spring, value: ready)
-                    .accessibilityLabel(store.t(conversation.editing == nil ? "Enviar" : "Save"))
-                    .accessibilityActions { sendMenu }
-                  }
+                if !beside, theme.presentation.formatPosition == "above" { formatBar }
+                HStack(alignment: .bottom, spacing: 6) {
+                    if conversation.composesAttachments {
+                        Menu {
+                            ForEach(TGAttachKind.offered(store, chat)) { kind in
+                                Button {
+                                    // 5.1: at once. A menu is not a presentation, so the sheet can rise as it closes;
+                                    // the 350 ms wait made the paperclip feel slow.
+                                    attaching = kind
+                                } label: { Label(kind.label(store), systemImage: kind.symbol) }
+                            }
+                        } label: {
+                            Image(systemName: "paperclip").font(.system(size: 19, weight: .medium))
+                                .foregroundStyle(theme.controlStrongStyle)
+                                // 5.1: every control of the bar 44 points wide, so the gaps between them are even.
+                                .frame(width: 44, height: 44)
+                                // 4.0.2: «Modo transparente» and «Translúcido»: a circle of glass, as the microphone's beside it.
+                                .tgGlassCircle(theme)
+                        }
+                        .disabled(conversation.attachmentRoom == 0)
+                        .accessibilityLabel(store.t("Adjuntar"))
+                        .modifier(TGAIWriterAccess(store: store, conversation: conversation, chat: chat, modern: true, visible: showWriter))
+                    }
+                    HStack(alignment: .bottom, spacing: 0) {
+                        TGComposerSender(store: store, chat: chat, conversation: conversation, anonymousSession: $anonymousSession)
+                        TGComposerField(text: menu.draft($text), choice: $choice, caret: $caret,
+                                        prompt: TGPrompt(conversation.composerPrompt(store.t(anonymousSession == conversation.readingSession ? "Send anonymously" : "Escribe un mensaje")), theme),
+                                        focus: $focused, formatting: formatting, emoji: conversation.visibleEmoji(in: text),
+                                        send: returnSends)
+                            .modifier(TGComposerLineLimit())
+                            .modifier(TGAIWriterMeasure(visible: $showWriter))
+                            .font(theme.font(.body))
+                            .foregroundStyle(theme.textStyle)
+                            .tint(theme.strong)
+                            // 4.3: at least as tall as the buttons beside it and centred in that height, so «Mensaje» and
+                            // what is typed sit in the middle of the pill whatever the font and its size (the row aligns
+                            // at the bottom, and a shorter field used to sink to the pill's lower edge).
+                            .padding(.leading, 16).padding(.vertical, 8)
+                            .frame(minHeight: 44)
+                            .accessibilityLabel(store.t("Escribe un mensaje"))
+                        if chat.isSelf && text.isEmpty && conversation.editing == nil {
+                            Button { conversation.showScheduled(chat) } label: {
+                                Image(systemName: "clock.arrow.circlepath").font(.system(size: 19))
+                                    .frame(width: 36, height: 44).foregroundStyle(theme.muted)
+                            }.accessibilityLabel(store.t("Reminders"))
+                        }
+                        TGReplyKeyboardToggle(store: store, conversation: conversation, modern: true, focused: $focused)
+                        // Phase 3h: stickers and custom emoji (app.js stickerPicker, custom emoji first).
+                        if conversation.composesAttachments || conversation.editsSent {
+                            Button {
+                                toggleStickers()
+                            } label: {
+                                Image(systemName: stickerHeight == nil ? "face.smiling" : "keyboard").font(.system(size: 20)).foregroundStyle(theme.muted)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel(store.t("Custom emoji") + " / " + store.t("Stickers"))
+                        }
+                    }
+                    .padding(.trailing, conversation.composesAttachments ? 2 : 16)
+                    // 4.0.1: «Modo transparente»: the field is an island of glass over the conversation.
+                    .tgIsland(theme, fill: theme.fill(theme.panel), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    let audio = conversation.editing == nil && conversation.attachments.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if audio && stickerHeight != nil {
+                        TGStickerExpandButton(store: store, height: $stickerHeight, lift: keyboardLift)
+                    } else if audio {
+                        TGNoteControl(store: store, modern: true, secret: chat.kind == "secret") {
+                            attaching = .voice
+                        }.disabled(conversation.uploading > 0)
+                    } else {
+                      TGSlowWait(store: store, conversation: conversation, modern: true) {
+                        // 4.3: a tap sends; holding opens the choices as the button's own menu, where it is: the
+                        // button is not lifted out of the bar and the keyboard stays up (a context menu took both).
+                        Menu { sendMenu } label: {
+                            Image(systemName: conversation.editing != nil ? "checkmark" : "arrow.up")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(theme.accentInk)
+                                .frame(width: 44, height: 44)
+                                .background(theme.accentFill(theme.strong), in: Circle())
+                        } primaryAction: { if ready { Task { await conversation.submit() } } }
+                        // 5.1: ⌘↩ sends from a hardware keyboard (Return adds a line).
+                        .background { TGSendKey { if ready { Task { await conversation.submit() } } } }
+                        .menuIndicator(.hidden)
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .disabled(conversation.uploading > 0)
+                        .opacity(ready ? 1 : 0.4)
+                        .animation(theme.spring, value: ready)
+                        .accessibilityLabel(store.t(conversation.editing == nil ? "Enviar" : "Save"))
+                        .accessibilityActions { sendMenu }
+                      }
+                    }
                 }
             }
             if theme.presentation.formatPosition == "below" { formatBar }
             TGReplyKeyboardPanel(store: store, conversation: conversation, modern: true)
         }
         .modifier(TGReplyKeyboardFollow(conversation: conversation, focused: $focused))
-        .padding(.horizontal, 8).padding(.vertical, 6)
+        .padding(.horizontal, 8).padding(.vertical, inset)
+        .preference(key: TGCompactPhoneComposer.self, value: compactKeyboard)
         .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.barFill)
         .modifier(TGComposerText(conversation: conversation, text: $text, focus: $focused))
-        .modifier(TGKeyboardDismiss(store: store, focused: $focused, peer: chat.id, modern: true))
+        .modifier(TGKeyboardDismiss(store: store, focused: $focused, peer: chat.id, modern: true, inlineInset: inset))
         .modifier(TGKeyboardHold(toolOpen: conversation.tool != nil, lift: $keyboardLift, hold: $hold))
         .modifier(TGStickerDock(store: store, conversation: conversation, modern: true,
                                 height: $stickerHeight, focused: $focused, lift: keyboardLift))

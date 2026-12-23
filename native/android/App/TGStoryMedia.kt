@@ -24,6 +24,18 @@ internal data class TGStorySource(val file: File, val duration: Long = 0L, val f
     val pieces = tgStoryParts(until - from).map { (it.first + from)..(it.last + from) }
 }
 
+/** The dispatcher can discard an already-produced result on cancellation. Until the
+ * calling screen receives it, the temporary file still belongs to this operation. */
+internal suspend fun tgStoryOutput(work: suspend () -> TGStorySource): TGStorySource {
+    var pending: TGStorySource? = null
+    try {
+        return withContext(Dispatchers.IO) { work().also { pending = it } }
+    } catch (error: Throwable) {
+        pending?.file?.delete()
+        throw error
+    }
+}
+
 internal fun Context.storyTemp(ext: String): File {
     val dir = File(cacheDir, "story-capture").apply { mkdirs() }
     return File.createTempFile("capture-", ".$ext", dir)

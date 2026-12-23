@@ -540,23 +540,23 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                                 if (theme.haptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         }
-                        follow(x)
-                        while (true) {
-                            val change = awaitPointerEvent(PointerEventPass.Initial).changes
-                                .firstOrNull { it.id == down.id }
-                            if (change == null) {
-                                finger = null
-                                over = null
-                                return@awaitEachGesture
+                        try {
+                            follow(x)
+                            while (true) {
+                                val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                                    .singleOrNull() ?: return@awaitEachGesture
+                                if (change.id != down.id || change.isConsumed) return@awaitEachGesture
+                                change.consume()
+                                if (!change.pressed) {
+                                    over?.let { if (it != chosen) choose(it) }
+                                    return@awaitEachGesture
+                                }
+                                follow(change.position.x)
                             }
-                            change.consume()
-                            if (!change.pressed) {
-                                over?.let { if (it != chosen) choose(it) }
-                                finger = null
-                                over = null
-                                return@awaitEachGesture
-                            }
-                            follow(change.position.x)
+                        } finally {
+                            // A tab change or pointer cancellation can end input without an UP.
+                            finger = null
+                            over = null
                         }
                     }
                 },
@@ -615,7 +615,9 @@ fun TGTabBar(store: TGStore, tabs: List<TGTab>, chosen: TGTab, unread: Int, mode
                 Modifier
                     .offset {
                         val left = ((finger ?: 0f) - dropWidth / 2).coerceIn(-spill, width - dropWidth + spill)
-                        IntOffset((inset + left).roundToInt(), (inset + (height - dropHeight) / 2).roundToInt())
+                        // Pointer X is physical, whereas offset() counts from the start edge.
+                        val start = if (rtl) width - left - dropWidth else left
+                        IntOffset((inset + start).roundToInt(), (inset + (height - dropHeight) / 2).roundToInt())
                     }
                     .size(with(density) { dropWidth.toDp() }, with(density) { dropHeight.toDp() })
                     // Clear glass: the tab under it shows through, with a bright rim and a faint sheen.

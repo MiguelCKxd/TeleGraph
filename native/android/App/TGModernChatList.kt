@@ -232,7 +232,7 @@ private class TGModernLayer(val id: Int, val route: TGModernRoute, val from: Rec
 private val RowHeight = 76.dp
 
 // Moderno with the person's Personalization: their corners when set, its own round ones otherwise.
-private val TGTheme.modernButtonShape get() = RoundedCornerShape(if (buttonRadius > 0) buttonRadius.dp else 14.dp)
+internal val TGTheme.modernButtonShape get() = RoundedCornerShape(if (buttonRadius > 0) buttonRadius.dp else 14.dp)
 internal val TGTheme.modernFieldShape get() = RoundedCornerShape(if (menuRadius > 0) menuRadius.dp else 12.dp)
 internal val TGTheme.modernSheetShape: Shape @Composable
     get() = if (menuRadius > 0) RoundedCornerShape(topStart = menuRadius.dp, topEnd = menuRadius.dp) else BottomSheetDefaults.ExpandedShape
@@ -240,6 +240,13 @@ internal val TGTheme.modernBubbleShape get() = RoundedCornerShape(if (bubbleRadi
 /** The list title: «List title» or the app's name. */
 /** Badges: «Badge colour», or the accent. */
 internal val TGTheme.modernBadge get() = presentation.badgeColor ?: strong
+@Composable
+private fun TGTheme.badgeInk(fill: Color, active: Boolean = true): Color {
+    val stops = if (active) stops("p:badge_color") else emptyList()
+    return remember(background, fill, stops) {
+        if (stops.isEmpty()) tgReadable(background, fill) else TGTheme.gradientInk(stops)
+    }
+}
 /** A row's height: «Row height» when taller, and room for «Preview lines». 5.0.1.1: «Lista de chats compacta»
  *  has the height of the picker's compact rows and a single line of preview. */
 internal val TGTheme.modernRowHeight: Dp
@@ -283,7 +290,7 @@ fun TGModernHome(store: TGStore, state: TGState) {
     val shownTab = if (tab in tabs) tab else TGTab.Chats
     SideEffect { store.homeTab = shownTab.name }
     val keyboard = tgKeyboardUp()
-    val unread = chats.chats.count { it.hasUnread && !it.muted }
+    val unread = remember(chats.chats) { chats.chats.count { it.hasUnread && !it.muted } }
     val heroes = remember { TGHero() }
     val hero = heroes.takeIf { !wide && !theme.reduceMotion }
     // A screen from the list's side; [fromMain] from the conversation's side, where a chat goes over the
@@ -446,6 +453,7 @@ fun TGModernHome(store: TGStore, state: TGState) {
                         layerContent(layer.id)(layer, go, shut, covered)
                     }
                 }
+                TGPaneTransitionShield(paneTop)
             }
         val list: @Composable () -> Unit = {
             TGModernChatListScreen(store, state, chats, archive = false, open = openBase, close = null,
@@ -1055,12 +1063,17 @@ private fun TGModernChatRows(
     var refreshing by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf<Long?>(null) }
     var offset by remember { mutableFloatStateOf(0f) }
-    val searching = chats.query.isNotBlank() || chats.filters.active
+    val searching = if (archive) chats.archiveQuery.isNotBlank() else chats.query.isNotBlank() || chats.filters.active
     val pinned = rows.indexOfFirst { !it.pinned }.let { if (it < 0) rows.size else it }
     val from = dragging?.let { peer -> rows.indexOfFirst { it.id == peer } } ?: -1
-    val steps = if (from < 0) 0 else (offset / rowPx).roundToInt().coerceIn(-from, max(0, pinned - 1 - from))
-    // While a pinned chat is carried, the others make room for it at once.
-    val shown = if (dragging != null && from >= 0) TGChats.reordered(rows, dragging!!, steps) else rows
+    // Position changes every frame. Rebuild the list only when crossing a row boundary.
+    val steps by remember(from, rowPx, pinned) {
+        derivedStateOf { if (from < 0) 0 else (offset / rowPx).roundToInt().coerceIn(-from, max(0, pinned - 1 - from)) }
+    }
+    val shown = remember(rows, dragging, steps) {
+        val peer = dragging
+        if (peer != null && steps != 0) TGChats.reordered(rows, peer, steps) else rows
+    }
     val latestPinned by rememberUpdatedState(pinned)
     // The list keeps its place by key: when the first rows change order (a pin carried down, a new
     // message on top) it would follow the old first row down. At the top, the top stays in view.
@@ -1127,7 +1140,7 @@ private fun TGModernChatRows(
                 items(shown, key = { it.id }, contentType = { "chat" }) { chat ->
                     val carried = chat.id == dragging
                     val selecting = selection.active
-                    val canDrag = chat.pinned && !searching && !selecting
+                    val canDrag = chat.pinned && !searching && !selecting && (archive || !chats.unreadOnly)
                     val latestChat by rememberUpdatedState(chat)
                     Box(
                         (if (carried) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null,
@@ -1140,7 +1153,7 @@ private fun TGModernChatRows(
                             showMainApp = !selecting && chat.mainApp,
                                 lifted = carried, selected = chat.id in selection.ids || pressed == chat.id,
                                 modifier = Modifier
-                                    .graphicsLayer { if (carried) translationY = offset - steps * rowPx }
+                                    .graphicsLayer { translationY = if (carried) offset - steps * rowPx else 0f }
                                     .semantics(mergeDescendants = true) {
                                         if (!selecting) customActions = buildList {
                                             fun action(label: String, run: () -> Unit) {
@@ -1199,11 +1212,18 @@ private fun TGModernChatRows(
                                                 dragging = chat.id
                                                 offset = 0f
                                                 var moved = 0f
-                                                drag(down.id) { change ->
+                                                var single = true
+                                                val released = drag(down.id) { change ->
+                                                    single = single && change.id == down.id && currentEvent.changes.size == 1
                                                     val delta = change.positionChange().y
                                                     offset += delta
                                                     moved = max(moved, abs(offset))
                                                     change.consume()
+                                                }
+                                                if (!released || !single) {
+                                                    dragging = null
+                                                    offset = 0f
+                                                    return@awaitEachGesture
                                                 }
                                                 val index = latestRows.indexOfFirst { it.id == chat.id }
                                                 val count = if (index < 0) 0 else (offset / step).roundToInt()
@@ -1427,7 +1447,7 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                     Box(Modifier.size(badge).clip(CircleShape).tgBadge(theme, theme.modernBadge)
                         .clearAndSetSemantics { contentDescription = store.t("Unread poll votes") + " · " + chat.pollVotes },
                         contentAlignment = Alignment.Center) {
-                        Icon(TGModernIcons.Poll, null, tint = theme.background, modifier = Modifier.size(14.dp * k))
+                        Icon(TGModernIcons.Poll, null, tint = theme.badgeInk(theme.modernBadge), modifier = Modifier.size(14.dp * k))
                     }
                     Spacer(Modifier.size(4.dp))
                 }
@@ -1435,26 +1455,27 @@ fun TGModernChatRowView(store: TGStore, chat: TGChat, typing: Boolean, modifier:
                     // The theme's red, with the background's colour on it as every other badge.
                     Box(Modifier.size(badge).clip(CircleShape).background(theme.danger)
                         .clearAndSetSemantics { contentDescription = store.t("Unread reactions") }, contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Favorite, null, tint = theme.background, modifier = Modifier.size(13.dp * k))
+                        Icon(Icons.Filled.Favorite, null, tint = theme.badgeInk(theme.danger, false), modifier = Modifier.size(13.dp * k))
                     }
                     Spacer(Modifier.size(4.dp))
                 }
                 if (look.listBadges && chat.mentions > 0) {
                     Box(Modifier.size(badge).clip(CircleShape).tgBadge(theme, theme.modernBadge)
                         .clearAndSetSemantics { contentDescription = store.t("Unread mentions") }, contentAlignment = Alignment.Center) {
-                        Icon(TGModernIcons.At, null, tint = theme.background, modifier = Modifier.size(14.dp * k))
+                        Icon(TGModernIcons.At, null, tint = theme.badgeInk(theme.modernBadge), modifier = Modifier.size(14.dp * k))
                     }
                     Spacer(Modifier.size(4.dp))
                 }
                 if (look.listBadges) when {
                     chat.hasUnread -> Box(
-                        Modifier.height(badge).widthIn(min = badge).clip(CircleShape)
+                        Modifier.heightIn(min = badge).widthIn(min = badge).clip(CircleShape)
                             .tgBadge(theme, if (chat.muted) theme.muted else theme.modernBadge, !chat.muted).padding(horizontal = 7.dp)
                             .clearAndSetSemantics { contentDescription = tgUnreadLabel(chat, store::t) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(if (chat.unread > 0) (if (chat.unread > 999) "999+" else chat.unread.toString()) else "",
-                            style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.background))
+                            maxLines = 1, style = theme.style(TGTextStyle.CAPTION, bold = true,
+                                color = theme.badgeInk(if (chat.muted) theme.muted else theme.modernBadge, !chat.muted)))
                     }
                     chat.pinned -> Icon(TGModernIcons.Pin, null, tint = theme.muted, modifier = Modifier.size(17.dp * k).rotate(45f))
                 }
@@ -1517,13 +1538,14 @@ private fun TGModernArchiveRow(store: TGStore, summary: TGArchiveSummary, modifi
         Text(store.t("Archivados"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.strong), maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (summary.chats > 0) Box(
-            Modifier.height(22.dp).widthIn(min = 22.dp).clip(CircleShape)
+            Modifier.heightIn(min = 22.dp).widthIn(min = 22.dp).clip(CircleShape)
                 .tgBadge(theme, if (summary.unmuted) theme.modernBadge else theme.muted, summary.unmuted).padding(horizontal = 7.dp)
                 .clearAndSetSemantics { contentDescription = spoken },
             contentAlignment = Alignment.Center,
         ) {
             Text(if (summary.chats > 999) "999+" else summary.chats.toString(),
-                style = theme.style(TGTextStyle.CAPTION, bold = true, color = theme.background))
+                maxLines = 1, style = theme.style(TGTextStyle.CAPTION, bold = true,
+                    color = theme.badgeInk(if (summary.unmuted) theme.modernBadge else theme.muted, summary.unmuted)))
         }
     }
 }
@@ -1582,13 +1604,33 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var muting by remember { mutableStateOf(false) }
-    fun afterDismiss(action: () -> Unit) {
-        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); action() }
+    // A cancelled hide (including disposal on account switch) must never launch a call or export.
+    val owner = remember(store, chat.id) { store.chats.state.value.account }
+    val visit = remember(store, chat.id) { store.state.value.revision }
+    var dismissing by remember(store, chat.id) { mutableStateOf(false) }
+    fun current() = store.state.value.let {
+        owner != null && it.account == owner && it.revision == visit && !it.locked && !it.verifying && it.stage == TGStage.READY
     }
-    // 5.1: the work ran in the sheet's own scope and was cancelled with it once the sheet had gone; it runs in the store's.
+    fun afterDismiss(action: () -> Unit) {
+        if (dismissing || !current()) return
+        dismissing = true
+        scope.launch {
+            try {
+                sheet.hide()
+                onDismiss()
+                if (current()) action()
+            } finally { dismissing = false }
+        }
+    }
+    // Immediate operations must survive removal of their own row.
     val finish: (suspend () -> Unit) -> Unit = { work ->
-        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
-        store.launch(work)
+        if (!dismissing && current()) {
+            dismissing = true
+            scope.launch {
+                try { sheet.hide(); onDismiss() } finally { dismissing = false }
+            }
+            store.launch { if (current()) work() }
+        }
     }
     fun actions(durations: Boolean) = TGMenuEntries().apply {
         if (durations) {
@@ -1604,13 +1646,17 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
                 row("open").item(store.t("Abrir chat"), Icons.AutoMirrored.Filled.ArrowForward) { finish { open(TGModernRoute.Chat(chat)) } }
                 // 4.3: Web's «Vista previa»: the chat opens without marking it as read.
                 row("preview").item(store.t("Preview"), TGModernIcons.Eye) {
-                    store.conversation.previewNext = chat.id
-                    finish { open(TGModernRoute.Chat(chat)) }
+                    finish {
+                        store.conversation.previewNext = chat.id
+                        open(TGModernRoute.Chat(chat))
+                    }
                 }
                 // 4.3: the chat's messages for later, over the chat once it is open.
                 if (chat.kind != "secret") row("scheduled").item(store.t("Scheduled messages"), TGModernIcons.Calendar) {
-                    store.conversation.scheduledNext = chat.id
-                    finish { open(TGModernRoute.Chat(chat)) }
+                    finish {
+                        store.conversation.scheduledNext = chat.id
+                        open(TGModernRoute.Chat(chat))
+                    }
                 }
                 row("read").item(store.t(if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido"),
                     if (chat.hasUnread) TGModernIcons.Read else Icons.Filled.Email) {
@@ -1635,7 +1681,7 @@ private fun TGModernChatMenu(store: TGStore, chat: TGChat, archive: Boolean, onD
                 divider()
                 store.chatTools(chat) { open(TGModernRoute.Chat(it)) }.forEach { tool ->
                     row(tool.menuId(chat)).item(tool.title(modern = true), tool.icon(), checked = true.takeIf { tool.checked }) {
-                        afterDismiss { store.launch(tool.work) }
+                        afterDismiss { store.launch { if (current()) tool.work() } }
                     }
                 }
                 // Phase 3j: «Clear history», «Leave» or «Delete chat»: the question comes once this sheet has gone.
@@ -1811,83 +1857,9 @@ private fun TGModernNewChatSheet(store: TGStore, onDismiss: () -> Unit, open: (T
 @Composable
 private fun TGModernFloatingButton(icon: ImageVector, label: String, moveLabel: String, visible: Boolean, action: () -> Unit) {
     val theme = LocalTGTheme.current
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("tg_native", Context.MODE_PRIVATE) }
-    // 0 top start, 1 top end, 2 bottom start, 3 bottom end.
-    var corner by remember { mutableIntStateOf(prefs.getInt("floating_corner", 3)) }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val density = LocalDensity.current
-        val size = 58.dp
-        val margin = 18.dp
-        fun place(which: Int): Offset = with(density) {
-            val x = if (which % 2 == 0) margin.toPx() else (maxWidth - margin - size).toPx()
-            val y = if (which < 2) 120.dp.toPx() else (maxHeight - margin - size).toPx()
-            Offset(x, y)
-        }
-        val position = remember { Animatable(place(corner), Offset.VectorConverter) }
-        LaunchedEffect(maxWidth, maxHeight) { position.snapTo(place(corner)) }
-        var lifted by remember { mutableStateOf(false) }
-        val grow by animateFloatAsState(if (lifted) 1.12f else 1f, theme.spring(), label = "lift")
-        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-        // It shrinks into its own corner while a screen covers the list or the search is open.
-        val shown by animateFloatAsState(if (visible) 1f else 0f, theme.spring(), label = "shown")
-        if (shown == 0f && !visible) return@BoxWithConstraints
-        Box(
-            Modifier
-                .offset { IntOffset(position.value.x.roundToInt(), position.value.y.roundToInt()) }
-                .size(size)
-                .graphicsLayer {
-                    val scale = grow * (0.5f + 0.5f * shown)
-                    scaleX = scale
-                    scaleY = scale
-                    alpha = shown
-                }
-                .shadow(if (lifted) 16.dp else 8.dp, CircleShape)
-                .tgButtonEffects(theme, CircleShape)
-                .clip(CircleShape)
-                .tgAccentFill(theme, theme.controlStrong)
-                .clickable(enabled = visible, role = Role.Button, onClickLabel = label) { action() }
-                // 5.1: the corners are counted from the start side and the button is placed mirrored in right-to-left
-                // layouts, so it moved against the finger there; the finger's sideways move is mirrored too.
-                .pointerInput(rtl) {
-                    var velocity = Offset.Zero
-                    detectDragGestures(
-                        onDragStart = { lifted = true; haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
-                        onDragEnd = {
-                            lifted = false
-                            val end = position.value + velocity * 0.12f
-                            val nearest = (0..3).minBy { (place(it) - end).let { d -> hypot(d.x, d.y) } }
-                            corner = nearest
-                            prefs.edit().putInt("floating_corner", nearest).apply()
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { position.animateTo(place(nearest), theme.spring()) }
-                        },
-                        onDragCancel = {
-                            lifted = false
-                            scope.launch { position.animateTo(place(corner), theme.spring()) }
-                        },
-                    ) { change, drag ->
-                        change.consume()
-                        val amount = if (rtl) Offset(-drag.x, drag.y) else drag
-                        velocity = amount / (1f / 60f)
-                        scope.launch { position.snapTo(position.value + amount) }
-                    }
-                }
-                .semantics {
-                    contentDescription = label
-                    customActions = listOf(CustomAccessibilityAction(moveLabel) {
-                        corner = (corner + 1) % 4
-                        prefs.edit().putInt("floating_corner", corner).apply()
-                        scope.launch { position.animateTo(place(corner), theme.spring()) }
-                        true
-                    })
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = theme.accentInk, modifier = Modifier.size(24.dp))
-        }
+    TGMovableComposeButton(label, moveLabel, visible, action, 58.dp, 120.dp,
+        CircleShape, Modifier.tgAccentFill(theme, theme.controlStrong)) {
+        Icon(icon, null, tint = theme.accentInk, modifier = Modifier.size(24.dp))
     }
 }
 

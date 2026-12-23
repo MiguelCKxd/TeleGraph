@@ -1437,16 +1437,52 @@ class TgAsciiMobile(toga.App):
             return
         core = self.core
 
+        def history_json(rows):
+            # Leave room for the WCSession envelope. The watch can ask for
+            # preceding rows with before=first.id. Never split a message.
+            page, size = [], 2
+            for row in reversed(rows):
+                item = json.dumps(row, ensure_ascii=False, default=str, separators=(',', ':'))
+                cost = max(len(item.encode()), len(item.encode('utf-16-le'))) + 1
+                if page and size + cost > 48 * 1024:
+                    break
+                page.append(item)
+                size += cost
+            return '[' + ','.join(reversed(page)) + ']'
+
         def answer(session, message):
+            request = {}
+            owner = getattr(core, 'account', None)
+            backend = getattr(core, 'backend', None)
             try:
-                request = json.loads(str(message.objectForKey_('json')))
+                body = json.loads(str(message.objectForKey_('json')))
+                if not isinstance(body, dict):
+                    raise ValueError('Invalid request')
+                request = body
+                if request.get('op') in ('send', 'voice_check', 'story_reply', 'story_react') and not request.get('account'):
+                    raise ValueError('The active account changed.')
                 future = asyncio.run_coroutine_threadsafe(core.watch_request(request), core.loop)
-                result = future.result(timeout=28)
+                try:
+                    result = future.result(timeout=28)
+                except TimeoutError:
+                    # Do not let a timed-out lookup enqueue a reply after the caller retries.
+                    future.cancel()
+                    raise
             except Exception as exc:
                 from tg_ascii.auth import error_message
                 result = {'error': error_message(exc)}
-            if isinstance(result, dict) and 'error' in result and getattr(core, 'locked', False):
-                result['code'] = 'locked'  # 3.6: the watch clears what it keeps of the messages
+            if getattr(core, 'locked', False) and request.get('op') not in ('config', 'appearance'):
+                # The lock can land between the coroutine returning and this delegate replying.
+                if not isinstance(result, dict) or 'error' not in result:
+                    from tg_ascii.i18n import tr
+                    result = {'error': tr('Unlock your messages')}
+                result['code'] = 'locked'
+            elif request.get('op') not in ('config', 'appearance') and (
+                    owner != getattr(core, 'account', None) or backend is not getattr(core, 'backend', None)):
+                result = {'error': 'The active account changed.'}
+            elif (request.get('op') == 'messages' and isinstance(result, list)
+                  and type(request.get('peer')) is int and request['peer'] >= -2_000_000_000_000):
+                return history_json(result)
             return json.dumps(result, ensure_ascii=False, default=str)
 
         def receive_file(file):
@@ -1501,11 +1537,20 @@ class TgAsciiMobile(toga.App):
         session.delegate = self._watch_bridge
         session.activateSession()
 
-        def invalidate_news():
+        last_reset = None
+
+        def invalidate_news(*, reset=True):
+            nonlocal last_reset
             import uuid
             try:
-                # Only a revision crosses in the background. The watch fetches content on demand.
-                session.updateApplicationContext_error_({'newsRevision': uuid.uuid4().hex}, None)
+                # Application context replaces earlier updates. A News-only refresh
+                # must retain any pending reset without invalidating the cache again.
+                context = {'newsRevision': uuid.uuid4().hex}
+                if reset:
+                    last_reset = context['newsRevision']
+                if last_reset:
+                    context['watchReset'] = last_reset
+                session.updateApplicationContext_error_(context, None)
             except Exception:
                 pass  # The watch also revalidates the account on every foreground request.
         self.core.native_invalidate_watch_news = invalidate_news

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -36,8 +35,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.animation.core.animateFloatAsState
-
-private val ButtonShape = RoundedCornerShape(14.dp)
 
 /** The app's main button: full width, the accent colour, a press that shrinks it slightly. */
 @Composable
@@ -69,7 +66,7 @@ private fun TGModernButtonFrame(onClick: () -> Unit, modifier: Modifier, enabled
             .fillMaxWidth()
             .scale(scale)
             .alpha(if (pressed) pressedAlpha else 1f)
-            .clip(ButtonShape)
+            .clip(theme.modernButtonShape)
             .then(if (primary && theme.accentPaint != null) Modifier.tgBrush(theme.accentPaint.brush, alpha = fill.alpha)
                 else Modifier.background(fill))
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button,

@@ -29,7 +29,7 @@ html[dir=rtl] [data-ui-icon="<"] .control-icon svg { transform: scaleX(-1); }
 /* Optional local fills remain separate from the wallpaper and Telegram palette. */
 html[data-accent-gradient] .btn.primary:not(.danger),
 html[data-accent-gradient] .library-option .library-badge,
-html[data-accent-gradient] #chatlist .row-open-app {
+html[data-accent-gradient] :is(#chatlist, .folder-peek) .row-open-app {
   background: var(--accent-gradient);
   color: var(--accent-gradient-ink);
 }
@@ -49,13 +49,13 @@ html[data-plain-headings] .sheet h3::before, html[data-plain-headings] .sheet h3
 html[data-plain-headings] .sheet .item::before { content: none; }
 .bar, .search, .app-navigation { background-color: var(--ui-panel, var(--panel)); }
 .row .preview, .row .when, .bar .sub, .status { color: var(--ui-secondary, var(--muted)); }
-#chatlist .row { min-height: var(--ui-row-height, 0); border-bottom: 0; position: relative; }
-#chatlist .row::after { content: ''; position: absolute; bottom: 0; inset-inline-start: var(--ui-separator-inset, var(--list-text-start)); inset-inline-end: 0;
+:is(#chatlist, .folder-peek) .row { min-height: var(--ui-row-height, 0); border-bottom: 0; position: relative; }
+:is(#chatlist, .folder-peek) .row::after { content: ''; position: absolute; bottom: 0; inset-inline-start: var(--ui-separator-inset, var(--list-text-start)); inset-inline-end: 0;
   border-bottom: 1px dotted var(--chat-separator-color, var(--chat-separator-base));
   opacity: var(--chat-separator-opacity, .1); pointer-events: none; }
-html[data-separators=solid] #chatlist .row::after { border-bottom-style: solid; }
-html[data-separators=none] #chatlist .row::after { display: none; }
-#chatlist .row .avatar { width: var(--ui-avatar-size, 2.6em); height: var(--ui-avatar-size, 2.6em); }
+html[data-separators=solid] :is(#chatlist, .folder-peek) .row::after { border-bottom-style: solid; }
+html[data-separators=none] :is(#chatlist, .folder-peek) .row::after { display: none; }
+:is(#chatlist, .folder-peek) .row .avatar { width: var(--ui-avatar-size, 2.6em); height: var(--ui-avatar-size, 2.6em); }
 .row .badge:not(.muted) { background-color: var(--ui-badge, var(--text)); }
 html[data-header-alignment=center] .bar .title { text-align: center; }
 html[data-header-alignment=center] .bar .title.with-avatar { justify-content: center; }
@@ -89,26 +89,26 @@ html[data-message-gap] .bubbles .msg:not(.service) { margin-block: 0; }
 html[data-controls=icons] .btn[role=switch] { block-size: var(--ui-button-height, 44px); min-block-size: var(--ui-button-height, 44px); }
 html[data-controls=icons] .btn[role=switch]::before { inset-block-start: calc((var(--ui-button-height, 44px) - 32px) / 2); }
 html[data-controls=icons] .btn[role=switch]::after { inset-block-start: calc((var(--ui-button-height, 44px) - 26px) / 2); }
-html[data-hide-list-avatars] :is(#chatlist, .presentation-preview-list) .chat-avatar-button,
-html[data-hide-list-avatars] :is(#chatlist, .presentation-preview-list) .row > .avatar,
-html[data-hide-list-times] :is(#chatlist, .presentation-preview-list) .row .when,
-html[data-hide-list-badges] :is(#chatlist, .presentation-preview-list) .row .badge { display: none; }
+html[data-hide-list-avatars] :is(#chatlist, .folder-peek, .presentation-preview-list) .chat-avatar-button,
+html[data-hide-list-avatars] :is(#chatlist, .folder-peek, .presentation-preview-list) .row > .avatar,
+html[data-hide-list-times] :is(#chatlist, .folder-peek, .presentation-preview-list) .row .when,
+html[data-hide-list-badges] :is(#chatlist, .folder-peek, .presentation-preview-list) .row .badge { display: none; }
 /* 5.1.1: «Tamaño de los chats» and «Líneas de previsualización» (presentation.js sets --list-text, --list-pad,
    --list-avatar and --ui-preview-lines): the row's text fits the lines chosen; the photo and the room around it
    follow the size. Every row of a list reserves the same lines, so all of them are equally tall. */
-:is(#chatlist, .presentation-preview-list) .row { font-size: calc(1em * var(--list-text, 1)); padding-block:.12em;
+:is(#chatlist, .folder-peek, .presentation-preview-list) .row { font-size: calc(1em * var(--list-text, 1)); padding-block:.12em;
   min-height:max(var(--ui-row-height, 0px), var(--list-row, 56px)); }
-:is(#chatlist, .presentation-preview-list) .row .body { gap:.08em; }
-:is(#chatlist, .presentation-preview-list) .row :is(.top .name, .preview) { line-height:1.25; }
-:is(#chatlist, .presentation-preview-list) .row .avatar { width: var(--ui-avatar-size, var(--list-avatar, 2.3em)); height: var(--ui-avatar-size, var(--list-avatar, 2.3em)); flex: none; }
-:is(#chatlist, .presentation-preview-list) .preview {
+:is(#chatlist, .folder-peek, .presentation-preview-list) .row .body { gap:.08em; }
+:is(#chatlist, .folder-peek, .presentation-preview-list) .row :is(.top .name, .preview) { line-height:1.25; }
+:is(#chatlist, .folder-peek, .presentation-preview-list) .row .avatar { width: var(--ui-avatar-size, var(--list-avatar, 2.3em)); height: var(--ui-avatar-size, var(--list-avatar, 2.3em)); flex: none; }
+:is(#chatlist, .folder-peek, .presentation-preview-list) .preview {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--ui-preview-lines, 2);
   white-space: normal; overflow-wrap: anywhere; overflow: hidden;
   min-block-size: calc(var(--ui-preview-lines, 2) * 1.25em);
 }
 /* 5.1.1 (2): the «Archivados» row over the list: the archive's box in the muted colour, as tall as a chat's row. */
-#chatlist .archive-row { cursor: pointer; }
-#chatlist .archive-row .archive-avatar { background: var(--muted); color: var(--bg); }
+:is(#chatlist, .folder-peek) .archive-row { cursor: pointer; }
+:is(#chatlist, .folder-peek) .archive-row .archive-avatar { background: var(--muted); color: var(--bg); }
 html[data-bubble-alignment=start] .bubbles .msg:not(.service) { align-self: flex-start; }
 html[data-bubble-alignment=end] .bubbles .msg:not(.service) { align-self: flex-end; }
 html[data-bubble-alignment=center] .bubbles .msg:not(.service) { align-self: center; }
@@ -135,13 +135,13 @@ html[data-outgoing-metadata] .msg.out:not(.service):not(.pending):not(.failed) :
 }
 
 /* 5.2. A missing photo still occupies exactly the same space. */
-#chatlist .row {
+:is(#chatlist, .folder-peek) .row {
   --list-text-start: calc(var(--inset) + var(--ui-avatar-size, var(--list-avatar, 2.3em)) + .7em);
 }
-html[data-hide-list-avatars] #chatlist .row { --list-text-start:var(--inset); }
-#chatlist .saved-avatar { background:linear-gradient(#72d5fd,#2a9ef1); }
+html[data-hide-list-avatars] :is(#chatlist, .folder-peek) .row { --list-text-start:var(--inset); }
+:is(#chatlist, .folder-peek) .saved-avatar { background:linear-gradient(#72d5fd,#2a9ef1); }
 .saved-mark { width:36%; height:43%; border-radius:10%; background:white; clip-path:polygon(0 0,100% 0,100% 100%,50% 72%,0 100%); }
-#chatlist .row-open-app { position:relative; z-index:1; align-self:center; padding:.45em .8em; min-height:36px;
+:is(#chatlist, .folder-peek) .row-open-app { position:relative; z-index:1; align-self:center; padding:.45em .8em; min-height:36px;
   max-width:32%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:0; border-radius:999px;
   background:var(--accent, var(--strong)); color:var(--bg); font-size:.85em; font-weight:600; }
 .verification-icon, .verified-icon, .warning-icon { flex:none; display:inline-grid; place-items:center; }
@@ -150,36 +150,36 @@ html[data-hide-list-avatars] #chatlist .row { --list-text-start:var(--inset); }
 .folder-tags { display:flex; flex-wrap:nowrap; gap:.3em; font-size:.8em; overflow:hidden; }
 .folder-tag { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.1em .45em; border-radius:.35em;
   font-weight:600; color:var(--strong); background:var(--selected); background:color-mix(in srgb,currentColor 14%,transparent); }
-html[data-folder-tags] #chatlist .preview { --ui-preview-lines:var(--ui-message-lines-with-tags); }
+html[data-folder-tags] :is(#chatlist, .folder-peek) .preview { --ui-preview-lines:var(--ui-message-lines-with-tags); }
 /* The name already has a whole-row hit target (.peer-open::after). A 44px
    minimum on the first line made touch rows taller even with no title. */
-#chatlist .row .peer-open { min-height:0; min-width:0; }
-#chatlist .row .emoji-status { height:1.25em; min-height:0; }
-#chatlist .row .preview .custom-emoji { width:1em; height:1em; vertical-align:-.14em; }
+:is(#chatlist, .folder-peek) .row .peer-open { min-height:0; min-width:0; }
+:is(#chatlist, .folder-peek) .row .emoji-status { height:1.25em; min-height:0; }
+:is(#chatlist, .folder-peek) .row .preview .custom-emoji { width:1em; height:1em; vertical-align:-.14em; }
 @media (pointer:coarse) {
-  #chatlist .row .name.with-status { overflow:visible; }
-  #chatlist .row .emoji-status::after { content:''; position:absolute; inset-inline:0; top:0;
+  :is(#chatlist, .folder-peek) .row .name.with-status { overflow:visible; }
+  :is(#chatlist, .folder-peek) .row .emoji-status::after { content:''; position:absolute; inset-inline:0; top:0;
     height:min(44px, calc(var(--list-row, 56px) - 6px)); }
 }
-#chatlist .folder-tags { font-size:.75em; line-height:1.2; height:1.4em; }
-#chatlist .folder-tag .custom-emoji { font-size:inherit; width:1em; height:1em; margin:0; vertical-align:-.14em; }
+:is(#chatlist, .folder-peek) .folder-tags { font-size:.75em; line-height:1.2; height:1.4em; }
+:is(#chatlist, .folder-peek) .folder-tag .custom-emoji { font-size:inherit; width:1em; height:1em; margin:0; vertical-align:-.14em; }
 .chat-list-scroll { overscroll-behavior-y:none; overflow-x:hidden; }
 .chat-list-scroll > #chatlist { overflow:visible; }
 .chat-list-scroll > .tabs { position:sticky; top:0; z-index:4; background-color:var(--bg); }
-.chat-list-scroll > .tabs:not(:empty) + #chatlist .row { scroll-margin-block-start:calc(var(--control) + .65em); }
+.chat-list-scroll > .tabs:not(:empty) ~ #chatlist .row { scroll-margin-block-start:calc(var(--control) + .65em); }
 :root { --pin-rgb:28,28,29; }
 html[data-theme=light] { --pin-rgb:247,247,247; }
-#chatlist .tg-pinned:not(.on):not(.selected):not(:active) { background-color:rgb(var(--pin-rgb)); }
+:is(#chatlist, .folder-peek) .tg-pinned:not(.on):not(.selected):not(:active) { background-color:rgb(var(--pin-rgb)); }
 .chat-list-header { background-image:linear-gradient(rgba(var(--pin-rgb),var(--pin-coverage,0)),rgba(var(--pin-rgb),var(--pin-coverage,0))); }
 html[data-chat-gradient] .bar.conversation-header {
   background:linear-gradient(var(--ui-panel, var(--panel)), transparent); }
-html[data-list-gradient] #chatlist::before, html[data-list-blur] #chatlist::before {
+html[data-list-gradient] .chat-list-edge, html[data-list-blur] .chat-list-edge {
   content:''; display:block; position:sticky; top:0; z-index:3; height:.85em; margin-bottom:-.85em;
   pointer-events:none; mask-image:linear-gradient(black,transparent); -webkit-mask-image:linear-gradient(black,transparent); }
-html[data-list-blur] #chatlist::before { backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
-html[data-list-gradient] #chatlist::before { background:var(--ui-panel, var(--panel)); }
+html[data-list-blur] .chat-list-edge { backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+html[data-list-gradient] .chat-list-edge { background:var(--ui-panel, var(--panel)); }
 @media (prefers-reduced-transparency:reduce) {
-  html[data-list-blur] #chatlist::before { backdrop-filter:none; -webkit-backdrop-filter:none; background:var(--panel); }
+  html[data-list-blur] .chat-list-edge { backdrop-filter:none; -webkit-backdrop-filter:none; background:var(--panel); }
 }
 .tab-strip { flex:1; min-width:0; display:flex; align-items:center; justify-content:space-around; gap:.25em; }
 .app-navigation .tab-strip button { min-width:0; align-content:center; padding-inline:.25em; }
@@ -246,7 +246,7 @@ html[data-list-gradient] #chatlist::before { background:var(--ui-panel, var(--pa
 .tool-body > .custom-emoji {width:min(50vw,10em);height:auto;display:block;margin:auto}
 @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
   @media (prefers-reduced-transparency:no-preference) {
-    html[data-list-blur] #chatlist::before {
+    html[data-list-blur] .chat-list-edge {
       height:2.75em;margin-bottom:-2.75em;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
       background:color-mix(in srgb,var(--panel) 22%, transparent);
     }
@@ -276,8 +276,8 @@ html[data-ramp-panel] :is(.bar,.search,.app-navigation) { background-image:var(-
 html[data-ramp-badge] .row .badge:not(.muted) { background-image:var(--ramp-badge); }
 html[data-ramp-button-border] .btn { border-image:var(--ramp-button-border) 1; }
 html[data-ramp-menu-border] :is(.sheet,.composer textarea,.search input) { border-image:var(--ramp-menu-border) 1; }
-html[data-ramp-separator] #chatlist .row::after { border:0; height:1px; background:var(--ramp-separator); }
-html[data-ramp-separator][data-separators=dashed] #chatlist .row::after {
+html[data-ramp-separator] :is(#chatlist, .folder-peek) .row::after { border:0; height:1px; background:var(--ramp-separator); }
+html[data-ramp-separator][data-separators=dashed] :is(#chatlist, .folder-peek) .row::after {
   -webkit-mask:repeating-linear-gradient(90deg,black 0 1px,transparent 1px 3px);
   mask:repeating-linear-gradient(90deg,black 0 1px,transparent 1px 3px);
 }
@@ -403,8 +403,8 @@ html[data-ramp-separator][data-separators=dashed] #chatlist .row::after {
 html[data-story-alignment="center"] .chat-story-strip { justify-content:safe center; }
 html[data-story-alignment="left"] .chat-story-strip { justify-content:safe left; }
 html[data-story-alignment="right"] .chat-story-strip { justify-content:safe right; }
-#chatlist .row .top .name { text-align:var(--align-list-name, start); justify-content:var(--align-list-name, normal); }
-#chatlist .row .preview { text-align:var(--align-list-preview, start); }
+:is(#chatlist, .folder-peek) .row .top .name { text-align:var(--align-list-name, start); justify-content:var(--align-list-name, normal); }
+:is(#chatlist, .folder-peek) .row .preview { text-align:var(--align-list-preview, start); }
 .msg .text { text-align:var(--align-message, inherit); }
 .composer :is(textarea, .composer-prompt) { text-align:var(--align-composer, start); }
 html[data-aligned-chat-title] .conversation-header .names { flex:1; text-align:var(--align-chat-header); }

@@ -94,6 +94,7 @@ struct WatchStoriesView: View {
                     }
                 }
                 .listRowBackground(Theme.panel)
+                .disabled(loading)
             }
         }
         .navigationTitle(L("Historias", "Stories"))
@@ -126,8 +127,18 @@ struct WatchStoriesView: View {
 struct WatchStoryView: View {
     @Binding var groups: [StoryGroup]
     let account: String?
-    @State var groupIndex: Int
-    @State var storyIndex: Int
+    @State private var groupIndex: Int
+    @State private var storyIndex: Int
+    @State private var reacting = false
+    @State private var replying = false
+    @State private var visit = UUID()
+
+    init(groups: Binding<[StoryGroup]>, account: String?, groupIndex: Int, storyIndex: Int) {
+        _groups = groups
+        self.account = account
+        _groupIndex = State(initialValue: groupIndex)
+        _storyIndex = State(initialValue: storyIndex)
+    }
     @EnvironmentObject private var engine: Engine
     @Environment(\.dismiss) private var dismiss
     @State private var preview: StoryPreview?
@@ -170,9 +181,10 @@ struct WatchStoryView: View {
                     Text(L("{count} visualizaciones", "{count} views", count: views)).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                 }
                 if !group.own {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4), spacing: 2) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 42), spacing: 2)], spacing: 2) {
                         ForEach(quickReactions, id: \.self) { emoji in
-                            Button(emoji) { Task { await react(emoji) } }
+                            Button(emoji) { react(emoji) }
+                                .disabled(reacting)
                                 .buttonStyle(.bordered)
                                 .tint(story.reaction == emoji ? Theme.strong : nil)
                                 .accessibilityAddTraits(story.reaction == emoji ? .isSelected : [])
@@ -180,11 +192,12 @@ struct WatchStoryView: View {
                     }
                     .listRowBackground(Color.clear)
                     if story.reaction != nil {
-                        Button(L("Quitar reacción", "Remove reaction")) { Task { await react(nil) } }
+                        Button(L("Quitar reacción", "Remove reaction")) { react(nil) }.disabled(reacting)
                     }
                     if group.kind == "user" {
                         TextField(L("Responder en privado…", "Reply privately…"), text: $reply)
-                            .onSubmit { Task { await sendReply() } }
+                            .disabled(replying)
+                            .onSubmit { sendReply() }
                     }
                 }
                 if let notice {
@@ -207,12 +220,18 @@ struct WatchStoryView: View {
                 .listRowBackground(Color.clear)
             }
         }
+        .privacySensitive()
         .navigationTitle(L("Historia", "Story"))
         .task(id: "\(groupIndex)/\(storyIndex)") { await show() }
     }
 
     private func move(_ step: Int) {
         guard groups.indices.contains(groupIndex) else { dismiss(); return }
+        visit = UUID()
+        notice = nil
+        reply = ""
+        preview = nil
+        loading = true
         let next = storyIndex + step
         if groups[groupIndex].stories.indices.contains(next) {
             storyIndex = next
@@ -236,11 +255,15 @@ struct WatchStoryView: View {
         reply = ""
         loading = true
         if !group.own && story.id > group.read_max {
-            groups[groupIndex].read_max = story.id
-            groups[groupIndex].unread = !groups[groupIndex].fresh.isEmpty
             // 5.1: marked as seen alongside, not before the picture (it used to wait for that answer first).
             let seen = storyRequest("story_seen", group, story, account)
-            Task { _ = try? await engine.request(seen, as: [String: Bool].self) }
+            Task {
+                guard let answer = try? await engine.request(seen, as: [String: Bool].self), answer["ok"] == true,
+                      let index = groups.firstIndex(where: { $0.peer == group.peer }),
+                      groups[index].read_max < story.id else { return }
+                groups[index].read_max = story.id
+                groups[index].unread = !groups[index].fresh.isEmpty
+            }
         }
         var answer = try? await engine.request(storyRequest("story_preview", group, story, account), as: StoryPreview.self)
         guard let (now, shown) = current, now.peer == group.peer, shown.id == story.id, !Task.isCancelled else { return }
@@ -250,30 +273,43 @@ struct WatchStoryView: View {
         loading = false
     }
 
-    private func react(_ emoji: String?) async {
-        guard let (group, story) = current else { return }
+    private func react(_ emoji: String?) {
+        guard !reacting, let (group, story) = current else { return }
+        reacting = true
+        let target = visit
         let extra: [String: Any] = emoji.map { ["emoji": $0] } ?? [:]
-        do {
-            let result = try await engine.request(storyRequest("story_react", group, story, account, extra), as: StoryReaction.self)
-            if let index = groups.firstIndex(where: { $0.peer == group.peer }),
-               let item = groups[index].stories.firstIndex(where: { $0.id == story.id }) {
-                groups[index].stories[item].reaction = result.reaction
+        Task {
+            defer { reacting = false }
+            do {
+                let result = try await engine.request(storyRequest("story_react", group, story, account, extra), as: StoryReaction.self)
+                if let index = groups.firstIndex(where: { $0.peer == group.peer }),
+                   let item = groups[index].stories.firstIndex(where: { $0.id == story.id }) {
+                    groups[index].stories[item].reaction = result.reaction
+                }
+                guard visit == target else { return }
+                notice = emoji == nil ? L("Reacción quitada.", "Reaction removed.") : L("Reacción enviada.", "Reaction sent.")
+            } catch {
+                if visit == target { notice = error.localizedDescription }
             }
-            notice = emoji == nil ? L("Reacción quitada.", "Reaction removed.") : L("Reacción enviada.", "Reaction sent.")
-        } catch {
-            notice = error.localizedDescription
         }
     }
 
-    private func sendReply() async {
+    private func sendReply() {
         let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let (group, story) = current else { return }
-        do {
-            _ = try await engine.request(storyRequest("story_reply", group, story, account, ["text": text]), as: [String: Bool].self)
-            if reply.trimmingCharacters(in: .whitespacesAndNewlines) == text { reply = "" }
-            notice = L("Respuesta enviada.", "Reply sent.")
-        } catch {
-            notice = error.localizedDescription
+        guard !replying, !text.isEmpty, let (group, story) = current else { return }
+        let target = visit
+        replying = true
+        Task {
+            defer { replying = false }
+            do {
+                let request = storyRequest("story_reply", group, story, account, ["text": text])
+                let answer = try await engine.request(request, as: [String: Bool].self)
+                guard visit == target, answer["ok"] == true else { return }
+                if reply.trimmingCharacters(in: .whitespacesAndNewlines) == text { reply = "" }
+                notice = L("Respuesta enviada.", "Reply sent.")
+            } catch {
+                if visit == target { notice = error.localizedDescription }
+            }
         }
     }
 }

@@ -261,7 +261,8 @@ class NewsAtOnce(unittest.TestCase):
         self.assertIn('TGNews.feed(store)', read(ANDROID / 'TGNewsViews.kt'))
 
     def test_the_tab_bar_warms_the_feed_and_posts_show_their_blurred_preview(self):
-        self.assertIn('await TGNews.warm(store)', read(IOS / 'TGWide.swift'))
+        self.assertIn('await TGNews.prefetch(store)', read(IOS / 'TGWide.swift'))
+        self.assertIn('await warm(store)', read(IOS / 'TGNews.swift'))
         self.assertIn('TGNews.warm(store)', read(ANDROID / 'TGTabs.kt'))
         self.assertIn('.blur(radius: 6)', read(IOS / 'TGNewsViews.swift'))
         self.assertIn('.blur(6.dp)', read(ANDROID / 'TGNewsViews.kt'))
@@ -355,7 +356,10 @@ class ListSmoothness(unittest.TestCase):
                       'image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0) }', rows)
         self.assertIn('cache.totalCostLimit = ProcessInfo.processInfo.physicalMemory', rows)
         # Two rows asking for one photo at the same time share one download.
-        self.assertIn('if let running = loading[name] { return await running.value }', rows)
+        self.assertIn('await loading.value(for: Request(url: url, side: side, scale: scale))', rows)
+        pool = read(IOS / 'TGMedia.swift')
+        self.assertIn('if let existing = running[key]?.task', pool)
+        self.assertIn('running[key]?.readers.insert(reader)', pool)
 
     def test_android_lists_name_their_row_types(self):
         for name in ('TGChatList.kt', 'TGModernChatList.kt'):

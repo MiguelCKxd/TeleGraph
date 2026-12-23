@@ -135,6 +135,11 @@ public final class TGStore: ObservableObject {
     public var home: Bool { !locked && account != nil && (stage == .ready || cachedStart) }
     @Published public private(set) var coreError = ""
     @Published public private(set) var settings: JSONValue = [:]
+    var listPreviewOwner: String? {
+        !locked && settings["photo_previews"]?.bool != false ? account : nil
+    }
+    // Resource and cache keys must distinguish identical Telegram IDs in different accounts.
+    var mediaClient: TGClient { client.bound(to: account ?? "") }
     /// 4.0.2: the bottom tabs hidden with «Hide tab» (held on the tab, as Telegram), on this device.
     @Published public var hiddenTabs = Set(UserDefaults.standard.stringArray(forKey: "tg.hiddenTabs") ?? []) {
         didSet { UserDefaults.standard.set(hiddenTabs.sorted(), forKey: "tg.hiddenTabs") }
@@ -317,6 +322,8 @@ public final class TGStore: ObservableObject {
         loadingCheck?.cancel()
         loadingCheck = nil
         client.move(port: port, token: token)
+        // The visible gallery can still have outstanding local requests.
+        wallpapers.objectWillChange.send()
         guard events != nil else { start(); return }
         // The stream was waiting on the old port: ask the new one now rather than at its next retry.
         events?.cancel()
@@ -418,7 +425,8 @@ public final class TGStore: ObservableObject {
             miniApp = nil
         }
         if newLocked || newAccount != account {
-            notices.clear(); peerPalette = TGPeerPalette(); TGTabModels.forget()
+            notices.clear(); peerPalette = TGPeerPalette()
+            if newLocked { TGTabModels.forget() } else { TGTabModels.forget(self) }
             // 5.1: a folder link asked about by one account is not left over the lock or another account's screens.
             if folderLink != nil { folderLink = nil }
         }
@@ -497,6 +505,7 @@ public final class TGStore: ObservableObject {
             let list = event.data.array?.map(TGAccount.init) ?? []
             if list != accounts { accounts = list }
         case "settings":
+            guard event.account == nil || event.account == account else { return }
             if settings != event.data { settings = event.data }
             chats.follow()
             conversation.follow()

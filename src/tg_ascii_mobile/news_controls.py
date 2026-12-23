@@ -51,6 +51,7 @@ class Reader:
         self.settings_task = None
         self.inflight = {}
         self.heads = {}
+        self.prepared = {}  # at most one speculative page per section
 
     async def shared(self, key, read):
         """One read per page and session. A closed window only cancels its own subscription."""
@@ -234,6 +235,8 @@ class Reader:
         elif action == 'show_channel':
             self.hidden_peers.discard(peer)
             self.hidden_choices.discard(peer)
+        if action in ('less', 'more', 'hide_channel', 'show_channel', 'read_all'):
+            self.prepared.clear()
         if action in ('less', 'hide_channel', 'read_all'):
             # A hidden row must not reappear from yesterday's cache after a cold start.
             for tab in ('for_you', 'added'):

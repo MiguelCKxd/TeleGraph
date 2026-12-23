@@ -233,8 +233,9 @@ const server = http.createServer(async (req, res) => {
     await page.evaluate(() => forumTopicMenu(state.open.chat, state.open.topic));
     await page.getByRole('button', {name: 'Compartir con Apple TV', exact: true}).click();
     await Promise.all([page.waitForResponse(res => new URL(res.url()).pathname === '/api/tv_share'),
-      page.getByRole('button', {name: 'Confirm', exact: true}).click()]);
-    assert(calls.some(row => row.name === 'tv_share' && row.peer === forum.id && row.topic_id === 1 && row.account === account));
+      page.getByRole('button', {name: 'Compartir', exact: true}).click()]);
+    assert(calls.some(row => row.name === 'tv_share' && row.peer === forum.id && row.topic_id === 1 && row.account === account &&
+      row.allow_replies === false && row.include_contact_card === false));
     passed.push({case: 'Compartir sólo el tema elegido con Apple TV en iOS'});
     await shared(group, 0);
     await jump.click();

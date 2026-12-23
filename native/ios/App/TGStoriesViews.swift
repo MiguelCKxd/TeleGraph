@@ -622,10 +622,13 @@ struct TGStoryViewer: View {
     /// 5.0: the photo's clock and the video's time move 20 times a second; only the bars read them (`TGStoryBar`),
     /// so the rest of the viewer (both faces of the cube) no longer redraws with every step.
     @State private var clock = TGStoryClock()
-    @State private var ready = false
+    @State private var readyKey: String?
+    private var ready: Bool { readyKey == key && !key.isEmpty }
     @State private var shown = false
     @State private var drag: CGSize = .zero
     @State private var holdTask: Task<Void, Never>?
+    @GestureState private var touching = false
+    @Environment(\.scenePhase) private var phase
     @State private var menu = false
     @State private var reply = ""
     /// 5.1: a reply on its way: a second tap (or Return then Send) does not send it twice.
@@ -645,8 +648,12 @@ struct TGStoryViewer: View {
     /// 5.1: with VoiceOver a photo does not move on every few seconds while it is being read; Next and Previous do.
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
+    private var visible: Bool {
+        phase == .active && shown && !leaving && stories.viewing && !store.locked && store.account == stories.account
+    }
+
     private var stopped: Bool {
-        paused || holding || typing || menu || axis != .none || stories.sheet != nil || stories.question != nil || !shown
+        !visible || paused || holding || typing || menu || axis != .none || stories.sheet != nil || stories.question != nil
     }
 
     /// The story showing, as «peer/id»: what restarts the bars and the photo's clock.
@@ -734,6 +741,9 @@ struct TGStoryViewer: View {
         .onAppear { withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) { shown = true } }
         // 5.1: closing on its own (end of the stories, Share, Open chat, Hide…) fades as the viewer's own close does.
         .onChange(of: stories.closeRequest) { leave() }
+        .onChange(of: touching) { _, down in if !down { cancelTouch() } }
+        .onChange(of: phase) { _, state in if state != .active { cancelTouch() } }
+        .onDisappear { cancelTouch() }
         .onChange(of: stories.leaving) { _, now in
             guard let now else { return }
             // 5.1: after a swipe the cube goes on from where the finger left it, in the time that is left.
@@ -749,8 +759,12 @@ struct TGStoryViewer: View {
         }
         .onChange(of: key, initial: true) {
             clock.progress = 0
-            ready = false
+            if readyKey != key { readyKey = nil }
             reply = ""
+        }
+        .onChange(of: visible && ready ? key : nil, initial: true) { _, value in
+            guard let value, value == key, let group = stories.currentGroup, let story = stories.currentStory else { return }
+            stories.read(group, story)
         }
         .task(id: "\(key)|\(stopped)|\(ready)|\(voiceOver)") { await tick() }
     }
@@ -837,9 +851,8 @@ struct TGStoryViewer: View {
                      address: { stories.url(group, story, view: $0) }, video: story.video,
                      active: active, stopped: stopped || !active, modern: modern,
                      ready: {
-                         guard active else { return }
-                         ready = true
-                         stories.read(group, story)
+                         guard active, stories.currentGroup?.peer == group.peer, stories.currentStory?.id == story.id else { return }
+                         readyKey = "\(group.peer)/\(story.id)"
                      },
                      progress: { value in if active { clock.progress = value } },
                      ended: { if active { stories.move(1) } })
@@ -868,6 +881,7 @@ struct TGStoryViewer: View {
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .updating($touching) { _, down, _ in down = true }
                         .onChanged { value in
                             if holdTask == nil {
                                 holdTask = Task {
@@ -921,6 +935,19 @@ struct TGStoryViewer: View {
                 )
         }
         .accessibilityHidden(true)
+    }
+
+    // A cancelled gesture never reaches onEnded. A completed one has
+    // already released holdTask and must keep its closing/turn animation.
+    private func cancelTouch() {
+        guard let holdTask else { return }
+        holdTask.cancel()
+        self.holdTask = nil
+        holding = false
+        axis = .none
+        swipe = 0
+        peek = 0
+        if !leaving { drag = .zero }
     }
 
     /// A sideways drag let go: on to that person when it went far or fast enough, else the cube turns back.
@@ -1157,15 +1184,15 @@ struct TGStoryViewer: View {
     }
 
     private func send() {
-        let text = reply
-        guard !replying, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let text = reply, target = key
+        guard !replying, !target.isEmpty, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         replying = true
-        Task {
-            if await stories.reply(text) {
-                reply = ""
-                typing = false
-            }
-            replying = false
+        Task { @MainActor in
+            defer { replying = false }
+            guard visible, key == target, await stories.reply(text),
+                  key == target, reply == text else { return }
+            reply = ""
+            typing = false
         }
     }
 
@@ -1237,7 +1264,7 @@ private struct TGStoryMedia: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { if video { begin() } }
+        .onAppear { if video && active { begin() } }
         .onDisappear { stop() }
         .onChange(of: stopped) { _, now in
             guard let player else { return }
@@ -1247,7 +1274,9 @@ private struct TGStoryMedia: View {
             guard let item = player?.currentItem, note.object as? AVPlayerItem === item, !stopped else { return }
             ended()
         }
-        .task(id: player.map(ObjectIdentifier.init)) { await watch() }
+        .task(id: stopped ? nil : player.map(ObjectIdentifier.init)) {
+            if !stopped { await watch() }
+        }
         .task(id: key) {
             guard !video else { return }
             if let known = TGLargePictures.cached(key) {

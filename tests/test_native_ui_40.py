@@ -304,7 +304,12 @@ class NativeAccessibility(TestCase):
             source = (NATIVE / ('ios' if ios else 'android') / 'App' / name).read_text()
             for label in ('Move pin up', 'Move pin down', 'Marcar como leido', 'Desarchivar', 'Activar sonido'):
                 self.assertIn(label, source)
-            self.assertIn('accessibilityAdjustableAction' if ios else 'CustomAccessibilityAction(moveLabel)', source)
+            if ios:
+                self.assertIn('accessibilityAdjustableAction', source)
+            else:
+                self.assertIn('TGMovableComposeButton(label, moveLabel, visible, action,', source)
+                common = (NATIVE / 'android/App/TGChatList.kt').read_text().split('internal fun TGMovableComposeButton(', 1)[1]
+                self.assertIn('CustomAccessibilityAction(moveLabel)', common)
             self.assertIn('typeSize.isAccessibilitySize' if ios else 'fontScale', source)
 
 class NativeLargeText(TestCase):

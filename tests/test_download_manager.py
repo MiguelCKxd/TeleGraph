@@ -235,6 +235,13 @@ class DownloadTests(IsolatedAsyncioTestCase):
         self.assertIn(second.id, self.manager.jobs)
         self.assertTrue(second.path.exists())
 
+    async def test_late_action_cannot_export_a_new_attempt(self):
+        job = await self.done(self.start())
+        with self.assertRaises(ValueError):
+            await self.manager.open(job.id, 'save_gallery', 'a', job.attempt - 1)
+        self.assertEqual(job.state, 'ready')
+        self.assertNotIn(job.id, self.manager.opening)
+
     async def test_protection_or_ttl_prevents_transfer_and_open(self):
         self.message.ttl_period = 60
         job = await self.done(self.start())
@@ -391,6 +398,34 @@ class DownloadTests(IsolatedAsyncioTestCase):
         self.assertFalse(result['opened'])
         self.assertEqual(job.state, 'failed')
         self.core.open_file_with_system.assert_not_awaited()
+
+    async def test_late_delete_does_not_remove_resumed_download(self):
+        result = self.start()
+        ident = result['id']
+        paused = await self.manager.pause(ident, 'a', attempt=1)
+        self.assertEqual(paused['state'], 'paused')
+        self.manager.resume(ident, 'a', attempt=1)
+        job = await self.done(result)
+        self.assertEqual((job.state, job.attempt), ('ready', 2))
+        path = job.path
+        with self.assertRaises(ValueError):
+            await self.manager.delete_file(ident, 'a', attempt=1)
+        self.assertIs(self.manager.get(ident, 'a'), job)
+        self.assertEqual(path.read_bytes(), b'original')
+        self.assertTrue((await self.manager.delete_file(ident, 'a', attempt=2))['deleted'])
+        self.assertFalse(path.exists())
+
+    async def test_late_dismiss_does_not_hide_retried_download(self):
+        result = self.start()
+        ident = result['id']
+        await self.manager.cancel(ident, 'a', attempt=1)
+        self.manager.retry(ident, 'a', attempt=1)
+        job = await self.done(result)
+        self.assertEqual((job.state, job.attempt), ('ready', 2))
+        with self.assertRaises(ValueError):
+            self.manager.dismiss(ident, 'a', attempt=1)
+        self.assertIs(self.manager.get(ident, 'a'), job)
+        self.assertTrue(self.manager.dismiss(ident, 'a', attempt=2)['removed'])
 
     async def test_late_cancel_does_not_cancel_the_new_attempt(self):
         result = self.start()

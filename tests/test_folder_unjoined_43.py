@@ -84,14 +84,17 @@ class FolderUnjoinedApps(TestCase):
     def test_iphone_lists_join_and_open(self):
         view = self.read('native/ios/App/TGFolderUnjoined.swift')
         self.assertIn('store.client.folderUnjoined(folder:', view)
-        self.assertIn('store.client.join(peer:', view)
+        self.assertIn('store.client.bound(to: account).join(peer:', view)
         self.assertIn('await chats.refresh()', view)
         self.assertIn('Text(store.t("Chats you haven\'t joined"))', view)
-        self.assertIn('guard folder == shared.id, store.account == account else { return }', view)
+        self.assertIn('ticket == request, matches(store, chats: chats)', view)
         for name in ('native/ios/App/TGModern.swift', 'native/ios/App/TGChatListView.swift'):
             source = self.read(name)
             self.assertIn('TGFolderUnjoined(store: store, chats: chats, model: unjoined', source)
-            self.assertIn('.task(id: archive ? nil : chats.folder)', source)
+            if name.endswith('TGModern.swift'):
+                self.assertIn('TGFolderUnjoinedModel.Key(folder: chats.folder, revision: store.revision', source)
+            else:
+                self.assertIn('.task(id: archive ? nil : chats.folder)', source)
         self.assertIn("'TGFolderUnjoined.swift'", self.read('tools/configure_glass.py'))
 
     def test_android_lists_join_and_open(self):

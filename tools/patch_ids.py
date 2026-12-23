@@ -521,6 +521,8 @@ if platform == 'android':
     from fold_config import keep_running_on_fold
     text = keep_running_on_fold(text)
     if WATCH:
+        (launcher_java.parent / 'WatchBack.java').write_bytes(
+            (Path(__file__).parent / 'android/WatchBack.java').read_bytes())
         from prune_wear_web import prune_wear_web
         prune_wear_web(gradle.parent)
         # A standalone Wear OS app (works without a phone app).

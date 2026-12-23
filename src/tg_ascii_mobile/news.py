@@ -33,7 +33,8 @@ class MobileNews:
     # (they are a separate read that was often the slower one), and the first page of each section is read in
     # the background soon after connecting, so «Noticias» opens on recent posts.
     NEWS_ADS_GRACE = .35
-    NEWS_PREFETCH_DELAY = 8
+    NEWS_PREFETCH_DELAY = 2
+    NEWS_HANDOFF_AGE = 30
     NEWS_PREFETCH_AGE = 600
 
     def _news_kept(self, account, section):
@@ -152,6 +153,7 @@ class MobileNews:
         # A second For You page has no cursor either. It must not replace the first page on disk.
         head = first and not query and cursor is None
         if head and refresh:
+            reader.prepared.pop(section, None)
             reader.heads[section] = object()
         edition = reader.edition(section)
         key = (token, section, limit, edition)
@@ -164,12 +166,25 @@ class MobileNews:
                                                         lambda: _sponsored(reader.client, feed, section)))
 
         async def read():
-            return await self._read_news(reader, token, section, cursor, limit, refresh, query, head, edition)
+            # Hand a just-prepared first page to the first real viewer, including
+            # its cursor and interests. Searches, explicit refreshes and ads stay live.
+            if head and not prefetch:
+                ready = reader.prepared.pop(section, None)
+                if ready and ready[0] == key and time.monotonic() - ready[1] < self.NEWS_HANDOFF_AGE:
+                    reader.check_page(token, section, edition)
+                    return ready[2]
+            page = await self._read_news(reader, token, section, cursor, limit, refresh, query, head, edition)
+            if prefetch and head and page.get('status') == 'ok' and page.get('rows'):
+                reader.prepared[section] = (key, time.monotonic(), page)
+            return page
 
         try:
             if head:
                 try:
                     result = await reader.shared(key, read)
+                    # A viewer can also have joined the prefetch while it was in flight.
+                    if not prefetch and reader.prepared.get(section, (None,))[0] == key:
+                        reader.prepared.pop(section, None)
                 except PermissionError:
                     # Changed account, feed edition or visibility is never an offline hit.
                     raise
@@ -271,6 +286,10 @@ class MobileNews:
         """Read the first page of each section a little after connecting, unless it was kept recently."""
         if self.in_background or self.locked:
             return
+        # A burst of foreground notifications must not multiply failed reads.
+        if getattr(self, '_news_attempt', None) == (account, id(self.backend)) and (
+                time.monotonic() - self._news_attempt_time < 60):
+            return
         pending = getattr(self, '_news_prefetch', None)
         if pending is not None and not pending.done():
             if self._news_prefetch_account == account:
@@ -280,7 +299,13 @@ class MobileNews:
         self._news_prefetch = self.loop.create_task(self._prefetch_news(account))
 
     async def _prefetch_news(self, account):
+        backend = self.backend
         await asyncio.sleep(self.NEWS_PREFETCH_DELAY)
+        if (backend is None or self.backend is not backend or account != self.account or self.locked
+                or self.in_background or self.stage != 'ready' or getattr(self, 'connection', 'online') != 'online'):
+            return
+        self._news_attempt = (account, id(backend))
+        self._news_attempt_time = time.monotonic()
 
         async def prefetch(section):
             try:
@@ -288,7 +313,7 @@ class MobileNews:
             except (OSError, ValueError):
                 kept = 0
             try:
-                if (time.time() - kept < self.NEWS_PREFETCH_AGE
+                if (0 <= time.time() - kept < self.NEWS_PREFETCH_AGE
                         and (await self.api_news_kept(account, section))['rows']):
                     return
                 await self._news_page(account, section, None, 20, True, False, '', prefetch=True)

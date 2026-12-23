@@ -66,6 +66,12 @@ object TGWindowsHost {
                     onDispose { session.close() }
                 }
                 CompositionLocalProvider(
+                    LocalTGResourceKey provides state.resourceKey,
+                    LocalTGSeconds provides state.showSeconds,
+                    LocalTGAvatarOwner provides state.account?.takeUnless { state.locked },
+                    LocalTGPreviewOwner provides state.account?.takeIf { !state.locked && state.inlineMedia },
+                    LocalTGMediaShell provides state.mediaShell(),
+                    LocalTGStickerMotion provides (state.animatedEmoji && !state.locked && !theme.reduceMotion && !rememberTGSaving().battery),
                     LocalTGTheme provides theme,
                     androidx.compose.ui.platform.LocalViewConfiguration provides theme.presentation.gestureConfiguration(),
                     LocalLayoutDirection provides if (state.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,

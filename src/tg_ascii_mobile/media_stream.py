@@ -50,7 +50,10 @@ class VideoRanges:
         self.pending = {}
         self.waiters = {}
         self.slots = asyncio.Semaphore(4)
-        self.source_lock = asyncio.Lock()
+        # Keep duplicate ranges for one viewer together. A delayed video
+        # must not block opening another chat's player.
+        self.opening = {}
+        self.source_slots = asyncio.Semaphore(MAX_VIEWS)
         self.expiry = None
 
     def current(self, source):
@@ -75,6 +78,9 @@ class VideoRanges:
                 del self.pending[key]
 
     def revoke(self, account, peer, identifiers):
+        for key in list(self.opening):
+            if key[0] == account and (peer is None or key[2] == peer) and key[3] in identifiers:
+                self.opening.pop(key)
         for source in list(self.views.values()):
             if source.account == account and (peer is None or source.peer == peer) and source.ident in identifiers:
                 self.drop(source)
@@ -95,6 +101,7 @@ class VideoRanges:
             self.expiry = asyncio.get_running_loop().call_later(IDLE_SECONDS, self.prune)
 
     def close(self):
+        self.opening.clear()
         if self.expiry:
             self.expiry.cancel()
             self.expiry = None
@@ -102,10 +109,25 @@ class VideoRanges:
             self.drop(source)
 
     async def source(self, peer, ident, view):
-        async with self.source_lock:
-            return await self.find_source(peer, ident, view)
+        key = (self.core.account, id(self.core.backend), peer, ident, view)
+        gate = self.opening.get(key)
+        if gate is None:
+            if len(self.opening) >= MAX_PENDING:
+                raise ConnectionError('Too many active viewers')
+            gate = self.opening[key] = asyncio.Lock()
+            gate.readers = 0
+        gate.readers += 1
+        try:
+            async with gate, self.source_slots:
+                if self.opening.get(key) is not gate or key[:2] != (self.core.account, id(self.core.backend)):
+                    raise PermissionError('The viewer closed.')
+                return await self.find_source(peer, ident, view, gate)
+        finally:
+            gate.readers -= 1
+            if not gate.readers and self.opening.get(key) is gate:
+                del self.opening[key]
 
-    async def find_source(self, peer, ident, view):
+    async def find_source(self, peer, ident, view, gate):
         account, backend = self.core.account, self.core.backend
         if self.core.locked or backend is None:
             raise PermissionError('The active account changed.')
@@ -131,6 +153,8 @@ class VideoRanges:
                 classify(peer, ident, account, backend, fresh=True), 30)
         if self.core.locked or self.core.account != account or self.core.backend is not backend:
             raise PermissionError('The active account changed.')
+        if self.opening.get(key) is not gate:
+            raise PermissionError('The viewer closed.')
         media = getattr(raw, 'media', None)
         document = getattr(media, 'document', None)
         if (not isinstance(document, types.Document) or document.size <= 0
@@ -212,7 +236,7 @@ class VideoRanges:
                     if len(payload) != expected:
                         raise ConnectionError('Incomplete Telegram video block')
                     return payload
-            except (ConnectionError, StopAsyncIteration, errors.TimedOutError, errors.ServerError) as error:
+            except (ConnectionError, TimeoutError, StopAsyncIteration, errors.TimedOutError, errors.ServerError) as error:
                 # The request is idempotent. Repair a dropped/short range once
                 # without holding a slot or restarting the entire video.
                 if attempt:

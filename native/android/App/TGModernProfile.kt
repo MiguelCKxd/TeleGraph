@@ -467,6 +467,15 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, ta
     var viewer by remember { mutableStateOf<TGViewerRequest?>(null) }
     val name = if (chat.isSelf) store.t("Saved Messages") else chat.name
     LaunchedEffect(model) { if (model.items == null) model.select(model.kind) }
+    // The last item's effect won't run again while it stays on screen after a failed page.
+    @Composable fun nextPage() {
+        Box(Modifier.fillMaxWidth().padding(12.dp), Alignment.Center) {
+            if (model.loading) CircularProgressIndicator(color = theme.muted, modifier = Modifier.size(28.dp))
+            else TextButton({ scope.launch { model.more() } }) {
+                Text(store.t("Reintentar"), style = theme.style(TGTextStyle.BODY, bold = true, color = theme.controlStrong))
+            }
+        }
+    }
     viewer?.let { request -> TGViewer(store, request, modern = true) { viewer = null } }
     val selected = tabs.indexOfFirst { (it.first == model.kind) || (it.first == "photos" && model.visual) }.coerceAtLeast(0)
     TGModernMaterial {
@@ -531,24 +540,18 @@ internal fun TGModernSharedScreen(store: TGStore, chat: TGChat, kind: String, ta
                     model.grid -> LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-                            if (index == items.lastIndex) LaunchedEffect(item.id) { model.more() }
+                            if (index == items.lastIndex && !model.failed) LaunchedEffect(item.id) { model.more() }
                             TGSharedCell(store, chat.id, item, modern = true,
                                 Modifier.clickable(enabled = item.viewable, role = Role.Button) { viewer = model.viewer(item, name) })
                         }
-                        if (model.loading) item(span = { GridItemSpan(maxLineSpan) }) {
-                            Box(Modifier.padding(12.dp), Alignment.Center) { CircularProgressIndicator(color = theme.muted, modifier = Modifier.size(28.dp)) }
-                        }
+                        if (model.loading || model.failed) item(span = { GridItemSpan(maxLineSpan) }) { nextPage() }
                     }
                     else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 6.dp)) {
                         itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-                            if (index == items.lastIndex) LaunchedEffect(item.id) { model.more() }
+                            if (index == items.lastIndex && !model.failed) LaunchedEffect(item.id) { model.more() }
                             TGModernSharedRow(model.kind, item, open = if (item.fileBox) { { scope.launch { model.open(item) } } } else null)
                         }
-                        if (model.loading) item {
-                            Box(Modifier.fillMaxWidth().padding(12.dp), Alignment.Center) {
-                                CircularProgressIndicator(color = theme.muted, modifier = Modifier.size(28.dp))
-                            }
-                        }
+                        if (model.loading || model.failed) item { nextPage() }
                     }
                 }
             }

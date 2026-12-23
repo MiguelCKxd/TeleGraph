@@ -128,6 +128,7 @@ class WearHistoryScreenTests(IsolatedAsyncioTestCase):
     def app(self, messages=()):
         from tg_ascii_watch.app import TgAsciiWatch
         app = SimpleNamespace(active_account='a', screen='chat', open_peer=7, topic=None, navigation=1,
+                              core=SimpleNamespace(locked=False),
                               messages=list(messages), show_chat=Mock(), toast=Mock(), history_loaded=False,
                               chat_error='', loading_older=False, no_older=False)
         app.on_event = lambda event: TgAsciiWatch.on_event(app, event)
@@ -175,3 +176,36 @@ class WearHistoryScreenTests(IsolatedAsyncioTestCase):
         await tasks[-1]
         app.toast.assert_called_once()
         self.assertFalse(app.loading_older)
+
+    async def test_late_page_does_not_reopen_an_inactive_chat(self):
+        for state in ('hidden', 'locked', 'profile', 'other_account'):
+            with self.subTest(state=state):
+                app = self.app([{'id': 5}])
+                tasks = []
+                started, release = asyncio.Event(), asyncio.Event()
+
+                async def fetch(*args, **kwargs):
+                    started.set()
+                    await release.wait()
+                    return [{'id': 4}]
+
+                app.call = fetch
+                app.loop = SimpleNamespace(create_task=lambda coro: tasks.append(asyncio.create_task(coro)))
+                app.load_older()
+                await asyncio.wait_for(started.wait(), 2)
+                app.show_chat.reset_mock()
+                if state == 'other_account':
+                    app.active_account = 'b'
+                elif state == 'profile':
+                    app.screen = 'profile'
+                elif state == 'locked':
+                    app.core.locked = True
+                else:
+                    app._hidden = True
+                release.set()
+                await tasks[-1]
+                app.show_chat.assert_not_called()
+                if state == 'hidden':
+                    self.assertEqual(app._pending_redraw, (app.navigation, False))
+                elif state == 'other_account':
+                    self.assertEqual(app.messages, [{'id': 5}])
