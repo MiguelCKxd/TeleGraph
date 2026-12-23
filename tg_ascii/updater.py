@@ -172,10 +172,34 @@ def extract_archive(archive, destination):
     return destination / root
 
 
+def _check_windows_directory(current):
+    """The ZIP swap owns only a standalone portable release directory."""
+    if sys.platform != 'win32':
+        return
+    from .interface_layout import caption
+    from .preferences import data_root
+
+    entries = {item.name.casefold() for item in current.iterdir()}
+    if any(name.startswith('unins') and name.endswith(('.exe', '.dat')) for name in entries):
+        raise ValueError(caption(
+            'Update this installation with the TeleGraph Setup installer to keep its uninstaller.',
+            'Actualiza esta instalación con el instalador Setup de TeleGraph para conservar el desinstalador.'))
+    launchers = {release_executable('windows', name).casefold() for name in RELEASE_NAMES}
+    if not entries.intersection(launchers):
+        raise OSError(caption('Invalid local update plan', 'La carpeta de actualización no es válida.'))
+    if (entries - launchers - {'_internal', 'release.json', 'read-me.txt'}
+            or data_root().resolve().is_relative_to(current)):
+        raise ValueError(caption(
+            'This folder also contains other files or app data. Extract the portable ZIP into a separate folder.',
+            'Esta carpeta contiene otros archivos o datos. Extrae el ZIP portátil en una carpeta independiente.'))
+
+
 def application_directory():
     if not getattr(sys, 'frozen', False): raise ValueError(tr('Updates can be installed in the packaged app, not in source mode.'))
     executable = Path(sys.executable).resolve()
-    return executable.parents[2] if sys.platform == 'darwin' else executable.parent
+    current = executable.parents[2] if sys.platform == 'darwin' else executable.parent
+    _check_windows_directory(current)
+    return current
 
 
 def prepare_install(archive):
@@ -222,6 +246,7 @@ def apply_update(plan_path):
         if not process_alive(plan['pid']): break
         time.sleep(1)
     else: raise RuntimeError('The previous application is still running')
+    _check_windows_directory(current)  # Files may have appeared since the confirmation.
     moved = False
     try:
         current.rename(backup)

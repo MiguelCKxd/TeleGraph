@@ -255,7 +255,8 @@ class DesktopPlus(DesktopModern):
             return epoch==self.preview_generation and self.history.winfo_exists() and mark in self.history.mark_names() and mark not in self.preview_images
         def loaded(photo):
             self.preview_images[mark]=photo
-            follow=self.history.yview()[1]>=.98
+            from .scrolling import near_bottom
+            follow = near_bottom(self.history)
             self.history.configure(state='normal')
             self.history.image_create(mark,image=photo,padx=8,pady=8)
             self.history.configure(state='disabled')
@@ -703,7 +704,7 @@ class DesktopPlus(DesktopModern):
         if owner is not None:
             return owner.notify_message(account, peer, message, source=source)
         key = (account, peer, message.id)
-        if peer in getattr(self, '_suppressed_thread_peers', ()):
+        if (account, peer) in getattr(self, '_suppressed_thread_peers', ()):
             record_notice(self, 'suppressed', source, key)
             return
         record_notice(self,'received',source,key)
@@ -751,7 +752,12 @@ class DesktopPlus(DesktopModern):
                 record_notice(self,'duplicate',source,key);return
             if getattr(self, 'closed', False) or getattr(self, 'closing', False):
                 release();return
-            if account not in self.service.entries:
+            # A policy lookup can outlive logout or replacement of its backend.
+            if account not in self.service.entries or account in getattr(self, '_logging_out_accounts', ()):
+                release();return
+            services = getattr(self.service, 'services', None)
+            current = services.get(account) if isinstance(services, dict) else self.service.service(account)
+            if current is None or current.backend is not backend:
                 release();return
             if not policy['enabled'] or not self.preferences.values['notifications']:
                 record_notice(self,'suppressed',source,key);commit();return
@@ -867,9 +873,9 @@ class DesktopPlus(DesktopModern):
                              state_root=None if self.demo else self.preferences.path.parent)
                 if sys.platform.startswith('linux') and not self.demo and not getattr(self, '_linked_owner', None):
                     from .saved_windows import is_independent
-                    from .linux_runtime import sync_launcher_icon
+                    from .linux_runtime import schedule_launcher_icon
                     if not is_independent(self.preferences.path.parent):
-                        sync_launcher_icon(asset, launcher_name)
+                        schedule_launcher_icon(self, asset, launcher_name)
                 self._icon_theme = icon_key
                 if getattr(self, 'background', None): self.background.update_icon(asset)
             except (OSError, AttributeError, tk.TclError): pass
@@ -925,6 +931,8 @@ class DesktopPlus(DesktopModern):
             self.emoji_at(document_id,mark,self.preview_generation)
 
     def acknowledge_visible(self):
+        from .app_lock import is_locked
+        if is_locked(self): return
         if self.stage != 'ready' or self.active is None or not self.messages or self.demo or getattr(self, '_preview_only', False): return
         if not self.chat_visible(): return
         import time as _time
@@ -988,7 +996,8 @@ class DesktopPlus(DesktopModern):
         stale = object()
         def current():
             return (account == self.ui_account and peer == self.active
-                    and backend is self.service.backend and not getattr(self, '_app_locked', False)
+                    and backend is self.service.backend and not is_locked(self)
+                    and not getattr(self, 'closed', False) and not getattr(self, 'closing', False)
                     and getattr(self, '_history_request_token', None) is token)
         def done(result):
             self._read_pending.discard(key)
@@ -1119,8 +1128,43 @@ class DesktopPlus(DesktopModern):
             if account == self.ui_account and payload == self.active and self.stage == 'ready':
                 self.load_chat_header(payload)
             return
-        if kind in ('edit', 'advanced_media', 'delete') and getattr(self, '_history_key', None) == (account, self.active):
-            self._history_changes.append((kind, payload))
+        if kind in ('edit', 'advanced_media', 'delete'):
+            if getattr(self, '_history_key', None) == (account, self.active):
+                self._history_changes.append((kind, payload))
+            for page in tuple(getattr(self, '_pending_pages', {}).values()):
+                if account == page.account and (payload[0] is None or payload[0] == page.peer):
+                    page.append((kind, payload))
+            # Also retire obsolete messages in inactive chats used by Peek and
+            # the offline snapshot. Peerless deletions exclude channels.
+            from .desktop_list_preview import reconcile_preview
+            reconcile_preview(self, account, kind, payload)
+            cache = getattr(self, '_history_cache', {})
+            peer, value = payload
+            keys = ((account, peer),) if peer is not None else tuple(cache)
+            gone = set(value) if kind == 'delete' else None
+            changed = False
+            for key in keys:
+                if key[0] != account or key not in cache:
+                    continue
+                rows = cache[key]
+                if gone is not None:
+                    if peer is None:
+                        from telethon.utils import resolve_id
+                        from .secret_chats import is_secret_peer
+                        if is_secret_peer(key[1]) or resolve_id(key[1])[1] is types.PeerChannel:
+                            continue
+                    updated = [row for row in rows if row.id not in gone]
+                    if len(updated) == len(rows):
+                        continue
+                else:
+                    if peer != key[1] or not any(row.id == value.id for row in rows):
+                        continue
+                    updated = [value if row.id == value.id else row for row in rows]
+                cache[key] = updated
+                changed = True
+            if changed and account == self.ui_account:
+                from .offline_store import schedule_save
+                schedule_save(self)
         if kind == 'dialogs':
             if getattr(self, '_chat_only', False):
                 return

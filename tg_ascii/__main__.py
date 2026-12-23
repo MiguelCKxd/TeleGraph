@@ -13,7 +13,10 @@ def main():
     if sys.platform == 'win32' and '-Embedding' in sys.argv[1:]:
         # 3.5: Windows started TeleGraph through its notification activator (a reply typed after quitting).
         sys.argv = [value for value in sys.argv if value != '-Embedding']
-    if not (len(sys.argv) > 1 and sys.argv[1] in ('--group-calls-worker', '--calls-worker')):
+    # Updater helpers and smoke tests never drain the notification reply queue.
+    auxiliary = sys.platform == 'win32' and any(
+        arg.split('=', 1)[0] in ('--self-test', '--apply-update') for arg in sys.argv[1:])
+    if not auxiliary and not (len(sys.argv) > 1 and sys.argv[1] in ('--group-calls-worker', '--calls-worker')):
         from .notifications import install_early
         install_early()  # 3.5: macOS hands a cold reply only to a delegate set before launch ends.
     from .linux_runtime import prepare as prepare_linux

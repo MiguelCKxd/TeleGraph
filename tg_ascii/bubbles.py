@@ -280,6 +280,7 @@ class BubbleView(tk.Canvas):
         self._swipe_offset=0
     def destroy(self):
         if getattr(self,'_swipe_motion',None):self._swipe_motion.cancel()
+        if getattr(self,'_tg_slide',None):self._tg_slide.cancel()
         for job in (self._job,self._click,self._hold):
             if job:
                 try: self.after_cancel(job)
@@ -314,6 +315,12 @@ class BubbleView(tk.Canvas):
         previous=getattr(self,'_swipe_motion',None)
         if previous:previous.cancel()
         tag=f'message:{message.id}'
+        old_tag = getattr(self, '_swipe_tag', None)
+        if old_tag and old_tag != tag and self._swipe_offset:
+            # A second swipe can begin while the first row is springing back.
+            self.move(old_tag, -self._swipe_offset, 0)
+            self._swipe_offset = 0
+        self._swipe_tag = tag
         if not event['enabled']:
             self.move(tag,-getattr(self,'_swipe_offset',0),0);self._swipe_offset=0
             self.delete('swipe_hint');self._swipe_photo=None;return
@@ -331,8 +338,13 @@ class BubbleView(tk.Canvas):
         start=getattr(self,'_swipe_offset',0);epoch=self.generation
         def update(target):
             self.move(tag,target-self._swipe_offset,0);self._swipe_offset=target
-        def finish():self.delete('swipe_hint');self._swipe_photo=None
-        if start:self._swipe_motion=ReturnMotion(self,start,update,finish,event,lambda:self.generation==epoch)
+        def finish():
+            self.delete('swipe_hint')
+            self._swipe_photo = self._swipe_tag = None
+        if start:
+            self._swipe_motion = ReturnMotion(self, start, update, finish, event, lambda:self.generation==epoch)
+        else:
+            finish()
 
     def rounded(self,x,y,w,h,color,tag,tail=0):
         from .appearance import rounded_points, tail_outline
@@ -408,15 +420,12 @@ class BubbleView(tk.Canvas):
         from .translated_view import presentation, toggle_original
         from .animated_emojis import animated_content
         from .message_media import large_emoji, media_bounds, effect_trigger
-        if getattr(self,'_swipe_motion',None):self._swipe_motion.cancel()
-        force=bool(getattr(self,'_swipe_offset',0))
-        self._swipe_photo=None
         if self._job is not None:self.after_cancel(self._job)
         self._job=None;previous=self.yview()[0]
         anchor=None if follow else self.reading_anchor()
         if not isinstance(anchor,tuple):anchor=None
         self.messages=list(messages)
-        self.locations={};self._swipe_offset=0
+        self.locations={}
         from .customization_sync import palette_for_chat
         c=palette_for_chat(self.app,app_palette(self.app.preferences.values))
         if self.cget('bg')!=c['bg']:self.configure(bg=c['bg'])
@@ -447,7 +456,22 @@ class BubbleView(tk.Canvas):
         context=(self.app.ui_account,self.app.active,width,tuple(sorted(self.app.preferences.values.items())),
                  tuple(sorted(c.items())),family,getattr(self.app,'selection_kind',None),
                  adaptive,layer,incoming_color,use_original)
-        if force or context!=getattr(self,'_render_context',None):
+        previous_context = getattr(self, '_render_context', None)
+        context_changed = context != previous_context
+        swipe_tag = vars(self).get('_swipe_tag')
+        if swipe_tag and (context_changed or not any(f'message:{m.id}' == swipe_tag for m in messages)):
+            if getattr(self, '_swipe_motion', None):
+                self._swipe_motion.cancel()
+            self._swipe_tag = self._swipe_photo = None
+            self._swipe_offset = 0
+            self.delete('swipe_hint')
+        if context_changed:
+            slide = vars(self).get('_tg_slide')
+            # The first layout often settles while the chat is entering.
+            # Continue the same transition across a relayout, never across peers.
+            if slide is not None and (previous_context is None or previous_context[:2] != context[:2]):
+                slide.cancel()
+                slide.finish()
             for ident in list(self._nodes):self.discard_node(ident)
             from .gradient_motion import reset_canvas
             reset_canvas(self)
@@ -522,16 +546,24 @@ class BubbleView(tk.Canvas):
             quote_accent=self.app.message_accent(original) if original else accent
             selected=getattr(self.app,'message_selected',lambda _:False)(m.id)
             labels = tag_titles(self.app, m)
-            signature=(message_signature(m, self.app),message_signature(content, self.app),translation_key,translation_label,
+            source_signature = message_signature(m, self.app)
+            rendered_signature = source_signature if content is m else message_signature(content, self.app)
+            signature=(source_signature,rendered_signature,translation_key,translation_label,
                        message_signature(original, self.app),tuple(accent),tuple(quote_accent),selected,quote_controls,day_header,
                        authors,first,last,labels,tail,alignment)
             node=self._nodes.get(m.id)
             if node is not None and node['signature']==signature:
                 delta=y-node['start']
-                if delta:self.move(f'message:{m.id}',0,delta)
+                if delta:
+                    self.move(f'message:{m.id}', 0, delta)
+                    if swipe_tag == f'message:{m.id}':
+                        self.move('swipe_hint', 0, delta)
                 node['start']=y;self.locations[m.id]=y;y+=node['height']
                 continue
-            if node is not None:self.discard_node(m.id)
+            if node is not None:
+                if swipe_tag == f'message:{m.id}' and y != node['start']:
+                    self.move('swipe_hint', 0, y - node['start'])
+                self.discard_node(m.id)
             self._bindings=[]
             plain=content.raw_text if content.raw_text is not None else content.text
             large=large_emoji(content) if values.get('large_emoji', True) and not values.get('ascii_text') else None
@@ -723,6 +755,11 @@ class BubbleView(tk.Canvas):
                 from .desktop_bot_buttons import paint_buttons
                 y=paint_buttons(self,self.app,m,x,y+4,bw,tag,self.interactive)
             y+=self.app.preferences.values.get('bubble_gap',14)
+            slide = vars(self).get('_tg_slide')
+            if slide is not None:
+                slide.join(f'message:{m.id}')
+            if vars(self).get('_swipe_tag') == f'message:{m.id}' and self._swipe_offset:
+                self.move(self._swipe_tag, self._swipe_offset, 0)
             self._nodes[m.id]={'signature':signature,'start':start,'height':y-start,
                               'bindings':self._bindings,'photos':[]}
             if tail:
@@ -747,7 +784,8 @@ class BubbleView(tk.Canvas):
         """(id, offset) of the message at the top; (None, 0) at the very end."""
         try:
             if not self.locations:return None
-            if float(self.yview()[1])>=.999 and float(self.yview()[0])>0:return (None,0)
+            first, last = self.yview()
+            if float(last) >= 1.0 and float(first) > 0:return (None,0)
             top=self.canvasy(0)
             ident=max((ident for ident,start in self.locations.items() if start<=top+1),
                       key=lambda ident:self.locations[ident],default=None)

@@ -3,14 +3,13 @@
 Startup takes longer, in exchange for a smoother session afterwards: once the
 chat list is loaded, TG-ASCII prepares in the background, in order,
 
-1. the profile photo of *every* chat in the list (not only the visible rows),
-   downloaded into the persistent cache and decoded at list size;
-2. the latest messages of the first chats, kept in memory so opening them is
-   instant (and works offline);
-3. the custom emoji and stickers those messages use.
+1. the profile photos and latest messages of the first chats, interleaved
+   to avoid waiting for every avatar before warming the first conversation;
+2. the custom emoji and stickers those messages use;
+3. the remaining profile photos, decoded at list size.
 
 A progress bar with "Skip" is shown at the top. Requests are sequential and
-spaced, a FLOOD_WAIT stops the step that caused it, and switching account or
+spaced, a FLOOD_WAIT stops preparation, and switching account or
 closing the app cancels the rest. Nothing is sent or marked as read.
 """
 import asyncio
@@ -74,10 +73,20 @@ class Preloader:
         except tk.TclError:
             frame.pack(fill='x')
         self.label = ttk.Label(frame, text=tr('Preparing TG-ASCII for a smoother experience...'))
-        self.label.pack(side='left')
-        ttk.Button(frame, text=tr('Skip'), command=self.cancel).pack(side='right')
-        self.bar = ttk.Progressbar(frame, length=180, mode='determinate', maximum=100)
-        self.bar.pack(side='right', padx=8)
+        # Reserve the action first. Long translations and larger fonts used
+        # to consume the entire row before Tk could place the Skip button.
+        frame.columnconfigure(0, weight=1)
+        self.label.grid(row=0, column=0, sticky='ew')
+        skip = ttk.Button(frame, text=tr('Skip'), command=self.cancel, width=-1)
+        skip.grid(row=0, column=1, rowspan=2, sticky='e', padx=(8, 0))
+        self.bar = ttk.Progressbar(frame, length=100, mode='determinate', maximum=100)
+        self.bar.grid(row=1, column=0, sticky='ew')
+        def fit(event):
+            wrap = max(60, event.width - skip.winfo_reqwidth() - 32)
+            if wrap != getattr(self, '_label_wrap', None):
+                self._label_wrap = wrap
+                self.label.configure(wraplength=wrap)
+        frame.bind('<Configure>', fit, add='+')
         self.frame = frame
 
     def progress(self, _=None):
@@ -122,50 +131,57 @@ class Preloader:
         app, account, backend = self.app, self.account, self.backend
         player = getattr(app, 'animation_player', None)
         enabled = animated_emoji_enabled(app.preferences.values)
-        # 1. Avatars of every chat.
-        for chat in chats:
-            if not self.valid():
-                return
+        async def avatar(chat):
             key = (account, chat.id, 'avatar')
+            if key in getattr(app, '_avatar_pending', ()):
+                return  # The foreground loader already owns this file.
             path = app.preview_dir / f'{account}-{chat.id}-avatar.jpg'
-            try:
-                if key not in app.preview_cache or not path.is_file():
-                    result = await asyncio.wait_for(backend.avatar(chat.id, path, entity=chat.entity), 20)
-                else:
-                    result = path
-                if result and player is not None and self.valid():
-                    px = getattr(app, '_avatar_px', None) or 30
-                    await asyncio.to_thread(player.prepare, result, (px, px), enabled)
-                if result:
-                    app.worker.events.put((lambda value, key=key: self.cache_avatar(key, value), result))
-            except errors.FloodWaitError:
-                break
-            except Exception:
-                pass
-            self.tick()
-            await asyncio.sleep(SPACING / 4)
-        # 2. Recent messages of the first chats, 3. their custom emoji.
-        emoji_ids = []
-        for chat in chats[:HISTORY_CHATS]:
-            if not self.valid():
+            if key not in app.preview_cache or not path.is_file():
+                result = await asyncio.wait_for(backend.avatar(chat.id, path, entity=chat.entity), 20)
+            else:
+                result = path
+            if result and player is not None and self.valid():
+                px = getattr(app, '_avatar_px', None) or 30
+                await asyncio.to_thread(player.prepare, result, (px, px), enabled)
+            if result and self.valid():
+                app.worker.events.put((lambda value: self.cache_avatar(key, value), result))
+
+        async def history(chat):
+            key = account, chat.id
+            if chat.id == app.active or getattr(app, '_history_loading', None) == key:
                 return
-            try:
+            messages = getattr(app, '_history_cache', {}).get(key)
+            if messages is None:
                 messages = await asyncio.wait_for(backend.history(chat.id), 20)
-                app.worker.events.put((self.cache_history, (chat.id, messages)))
+                if self.valid():
+                    app.worker.events.put((self.cache_history, (chat.id, messages)))
+            if self.valid():
                 for message in messages:
                     for document_id, _ in getattr(message, 'custom_emojis', ()) or ():
-                        if document_id not in emoji_ids:
-                            emoji_ids.append(document_id)
-            except errors.FloodWaitError:
-                break
-            except Exception:
-                pass
-            self.tick()
-            await asyncio.sleep(SPACING)
-        if emoji_ids and self.valid():
-            app.worker.events.put((self.warm_emoji, emoji_ids[:200]))
-        while self.done < self.total and self.valid():
-            self.tick()
+                        if len(emoji_ids) >= 200:
+                            return
+                        emoji_ids.setdefault(document_id, None)
+
+        emoji_ids = {}
+        for index, chat in enumerate(chats):
+            tasks = (avatar, history) if index < HISTORY_CHATS else (avatar,)
+            for prepare in tasks:
+                if not self.valid():
+                    return
+                try:
+                    await prepare(chat)
+                except errors.FloodWaitError:
+                    # Do not continue another preparation step during a server wait.
+                    return
+                except Exception:
+                    pass
+                self.tick()
+                await asyncio.sleep(SPACING if prepare is history else SPACING / 4)
+            if index + 1 == min(len(chats), HISTORY_CHATS) and self.valid():
+                if emoji_ids:
+                    app.worker.events.put((self.warm_emoji, list(emoji_ids)))
+                self.done += index + 1
+                self.app.worker.events.put((self.progress, None))
 
     def cache_avatar(self, key, value):
         if not self.valid():
@@ -183,7 +199,13 @@ class Preloader:
         if peer == self.app.active:
             return  # The open chat already has fresher state.
         cache = self.app.__dict__.setdefault('_history_cache', {})
-        cache[(self.account, peer)] = list(messages)[-200:]
+        key = self.account, peer
+        if key in cache:
+            return  # An empty foreground result also supersedes this preload.
+        from .resources import history_chats
+        limit = history_chats(40)
+        if len(cache) < limit and messages:
+            cache[key] = list(messages)[-200:]
 
     def warm_emoji(self, ids):
         if not self.valid():

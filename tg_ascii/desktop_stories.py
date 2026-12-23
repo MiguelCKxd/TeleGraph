@@ -455,8 +455,7 @@ class StoriesTab:
         row = self.selected()
         if not row:
             return
-        backend = self.app.service.backend
-        self.app.call(backend.resolve_chat(row[0]['peer']), self.app.open_resolved, tr('Cargando...'))
+        self.app.resolve_and_open(row[0]['peer'])
 
     def toggle_hidden(self):
         row, client = self.selected(), self.client()

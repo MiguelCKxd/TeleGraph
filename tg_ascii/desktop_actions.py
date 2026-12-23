@@ -2,7 +2,6 @@ from .action_menus import action_text, arrange
 from .appearance import app_palette
 """Clickable logo gallery, contact photographs and peer-scoped chat actions."""
 from pathlib import Path
-import shutil
 import tkinter as tk
 from tkinter import ttk
 from .scrolling import FlowFrame
@@ -398,6 +397,11 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
                     if not chat_capabilities(self,peer).allows_message('forward',message):return
                     self.add_profile_audio(account, backend, peer, message.id, document.id)
                 entries.append((action_text('profile'),add_music))
+        if latest is not None:
+            from .desktop_composition import guard_row
+            entries = guard_row(entries, self, message,
+                                lambda: (account, peer) == (self.ui_account, self.active)
+                                and backend is self.service.backend)
         self.show_message_menu(message,entries,caps,backend,account,peer)
 
     def show_message_menu(self,message,entries,caps,backend,account,peer):
@@ -685,6 +689,7 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
 
     def full_profile_photo(self, path, name):
         from .media_viewer import show_image
+        account, backend = self.ui_account, self.service.backend
         if __import__('tg_ascii.menu_style',fromlist=['x']).uses_system('image_viewer'):
             from .native_open import open_with_system
             open_with_system(path,name or 'profile',on_error=lambda error:self.worker.events.put((self.show_error,error)))
@@ -695,9 +700,8 @@ class DesktopActions(DesktopAdvancedMixin, DesktopProfile, DesktopTools):
             self.popups.append(window)
             def save():
                 destination = filedialog.asksaveasfilename(parent=window, initialfile='profile.jpg', defaultextension='.jpg', filetypes=[('JPEG','*.jpg'),('All files','*')])
-                if destination:
-                    try: shutil.copyfile(path, destination)
-                    except OSError as exc: self.show_error(exc)
+                from .desktop_downloads import save_export
+                save_export(self, window, path, destination, account, backend)
             ttk.Button(window, text=tr('Guardar archivo como...'), command=save).pack(pady=10)
         except (ImportError, OSError, ValueError) as exc: self.show_error(exc)
 

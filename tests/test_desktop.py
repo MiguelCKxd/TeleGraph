@@ -262,6 +262,18 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ui.drafts[3][0], 'typed while loading')
         ui.show_error.assert_called_once()
 
+    async def test_refresh_of_cached_chat_does_not_force_scroll_to_bottom(self):
+        ui = self.make_ui()
+        ui._history_cache = {('account', 2): [SimpleNamespace(id=20)]}
+        fresh = SimpleNamespace(id=20, text='corrected')
+        ui.service.backend.history.return_value = [fresh, SimpleNamespace(id=21)]
+        ui.choose_chat()
+        self.assertEqual([m.id for m in ui.messages], [20])
+        operation, done, _ = ui.pending.pop()
+        done(await operation)
+        self.assertIs(ui.messages[0], fresh)
+        ui.render_messages.assert_called_with(False)
+
     async def test_old_failure_does_not_clear_new_chat_reconciliation(self):
         ui = self.make_ui()
         ui.choose_chat()

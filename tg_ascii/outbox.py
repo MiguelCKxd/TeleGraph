@@ -13,7 +13,7 @@ Only transport problems (no connection, reset, timeout) are retried
 automatically. Telegram refusals (no permission, too long, ...) mark the
 message as not sent, with Retry / Edit / Delete, and are never retried alone.
 The queue is saved to ``outbox.json`` (0600) so pending messages survive a
-restart; attachments are referenced by path, never copied.
+restart. App-owned attachments are retained separately from private drafts.
 """
 import asyncio
 import contextvars
@@ -157,8 +157,8 @@ class Pending:
 
 def transient(error):
     """Retry alone only what says nothing about the message itself."""
-    if isinstance(error, PermissionError):
-        return False  # Permission revocation cannot be repaired by reconnecting.
+    if isinstance(error, (PermissionError, FileNotFoundError, IsADirectoryError, NotADirectoryError)):
+        return False  # A missing or unreadable local attachment cannot be repaired by reconnecting.
     if isinstance(error, errors.FloodWaitError):
         return True
     if isinstance(error, errors.RPCError):
@@ -258,14 +258,76 @@ class Outbox:
             record_failure(self.app.service.root, 'outbox', exc)
             if require_persistence:
                 raise
+            return False
 
     # -- queue -------------------------------------------------------------
+    def _owned(self, path):
+        if self.path is None:
+            return False
+        path = Path(path)
+        key = path.parent.name
+        return (path.parent.parent == self.path.parent/'outbox-assets'
+                and len(key) == 32 and all(ch in '0123456789abcdef' for ch in key)
+                and not path.parent.is_symlink() and not path.parent.parent.is_symlink())
+
+    def _release_files(self, paths):
+        for path in paths:
+            if not self._owned(path) or any(str(path) in other.paths for other in self.items):
+                continue
+            try:
+                Path(path).unlink(missing_ok=True)
+                Path(path).parent.rmdir()
+            except OSError:
+                pass  # An open Windows handle can temporarily retain a file.
+
+    def _retain_files(self, paths):
+        """Own temporary sources before clearing a draft or reporting acceptance."""
+        if self.path is None or not paths:
+            return paths
+        import uuid
+        from .drafts import DraftStore
+        windows = (self.app, *getattr(self.app, '_app_windows', ()))
+        roots = [Path(folder.name).resolve() for view in windows
+                 for folder in getattr(view, 'media_temps', ())]
+        drafts = {self.path.parent/'draft-assets'}
+        for view in windows:
+            store = getattr(getattr(view, 'draft_manager', None), 'store', None)
+            if store is not None and store.path is not None:
+                drafts.add(store.path.parent/'draft-assets')
+        result, owned = [], []
+        try:
+            for path in paths:
+                source = Path(path).resolve()
+                if source.parent not in drafts and not any(source.is_relative_to(root) for root in roots):
+                    result.append(path)
+                    continue
+                target = self.path.parent/'outbox-assets'/uuid.uuid4().hex/source.name
+                if not self._owned(target):
+                    raise PermissionError(target)
+                target.parent.mkdir(parents=True, mode=0o700)
+                owned.append(target)
+                try:
+                    # Only immutable app temporaries are linked. The original
+                    # name remains safe to unlink when drafts or previews expire.
+                    os.link(source, target)
+                except OSError:
+                    DraftStore._copy_asset(source, target)
+                result.append(str(target))
+        except Exception:
+            self._release_files(owned)
+            raise
+        return result
+
     def add(self, item, *, require_persistence=True):
         item.reserve_ids()
         service = getattr(getattr(self.app, 'service', None), 'services', {}).get(item.account)
         backend = getattr(service, 'backend', None)
         if item.sender_id is None:
             item.sender_id, item.sender_name = send_as.selection(backend, item.peer)
+        original_paths = item.paths
+        from .secret_chats import is_secret_peer
+        if original_paths and not is_secret_peer(item.peer):
+            item.paths = self._retain_files(original_paths)
         self.items.append(item)
         try:
             if require_persistence:
@@ -274,6 +336,8 @@ class Outbox:
                 self.save()
         except Exception:
             self.items.pop()
+            self._release_files(path for path in item.paths if path not in original_paths)
+            item.paths = original_paths
             raise
         send_as.consume(backend, item.peer, item.sender_id)
         self.changed(item.account, item.peer)
@@ -286,11 +350,12 @@ class Outbox:
     def remove(self, item):
         if item in self.items:
             self.items.remove(item)
-            self.save()
+            if self.save() is not False:
+                self._release_files(item.paths)
             self.changed(item.account, item.peer)
 
     def retry(self, item):
-        if item in self.items and item.state == 'failed':
+        if item in self.items and item.state == 'failed' and not getattr(item, '_transferring', False):
             item.state, item.error, item.retry_at, item.attempts = 'waiting', '', 0.0, 0
             self.save()
             self.changed(item.account, item.peer)

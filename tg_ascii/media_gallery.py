@@ -2,7 +2,6 @@
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-import shutil
 from tkinter import ttk
 
 from telethon import types
@@ -108,7 +107,8 @@ class MediaGallery:
         self.requests=ProfileRequests(app,self.window,self.account,self.backend)
         self.window.bind('<Destroy>',self.closed,add='+')
         self.status=ttk.Label(self.window,text=tr('Loading...'));self.status.pack(fill='x',padx=16)
-        controls=ttk.Frame(self.window);controls.pack(fill='x',padx=16,pady=8)
+        from .scrolling import FlowFrame
+        controls=FlowFrame(self.window);controls.pack(fill='x',padx=6,pady=2)
         register_chrome=getattr(self.window,'_register_chrome',None)
         if register_chrome is not None:
             register_chrome(self.status)
@@ -142,19 +142,25 @@ class MediaGallery:
     def save(self):
         if not self.valid() or (self.path is None and self.stream is None):return
         if not self.exportable():self.status.configure(text=tr('Protected content'));return
-        path=self.path
+        path, item, lease = self.path, self.item, getattr(self, 'lease', None)
+        def current():
+            # Never call requests.valid() here. It queries Tk on the UI thread.
+            owner = getattr(self, 'app', None)
+            return (self.item is item and self.path == path and not getattr(self.requests, 'closed', False)
+                    and (owner is None or (owner.ui_account == self.account and owner.service.backend is self.backend))
+                    and (lease is None or (lease is self.lease and lease.active() and not lease.export_blocked)))
         from .media_formats import download_name
         name=download_name(self.item.media,self.item.filename)
         # Markup avatars are generated PNGs; never disguise them as JPEG files.
         if self.profile:name='profile'+path.suffix
         destination=filedialog.asksaveasfilename(parent=self.window,initialfile=name)
-        if destination and self.valid():
-            item=self.item;is_original=path is not None and (self.profile or self.original)
+        if destination and self.valid() and current():
+            is_original=path is not None and (self.profile or self.original)
             async def save_original():
-                import asyncio
-                original=path if is_original else await self.download(item,'original')
-                if not self.exportable():raise PermissionError(tr('Protected content'))
-                await asyncio.to_thread(shutil.copyfile,original,destination)
+                from .desktop_downloads import copy_export
+                if current():
+                    original=path if is_original else await self.download(item,'original')
+                    await copy_export(original, destination, current)
             self.requests.submit('save',save_original(),lambda _:None,self.failed,timeout=None)
     def open_native(self):
         if not self.valid():return

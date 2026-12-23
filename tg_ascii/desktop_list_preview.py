@@ -5,6 +5,7 @@ tiny embedded JPEG, never a message, the full attachment or client references.
 """
 from dataclasses import dataclass
 import io
+from threading import Lock
 import tkinter as tk
 from tkinter import ttk
 
@@ -88,6 +89,63 @@ def store(target, key, detail):
         target[key] = detail
         while len(target) > 512:
             target.pop(next(iter(target)))
+
+
+# Tk delivers live events while the asyncio worker pages through dialogs.
+# Serialize only the in-memory updates, never network or UI calls.
+preview_lock = Lock()
+
+
+def changed_during_fetch(backend, peer):
+    request = vars(backend).get('_dialog_preview_request')
+    if request is not None:
+        request.add(peer)
+
+
+def reconcile_preview(app, account, kind, payload):
+    """Update shared last-message text and art once, then notify every visible list."""
+    if getattr(app, '_linked_owner', None) is not None:
+        return
+    service = getattr(app.service, 'services', {}).get(account)
+    backend = getattr(service, 'backend', None)
+    if backend is None and app.ui_account == account:
+        backend = getattr(app.service, 'backend', None)
+    with preview_lock:
+        ids = getattr(backend, 'chat_preview_ids', None)
+        if not isinstance(ids, dict) or not ids:
+            return
+        peer, item = payload
+        fragments = getattr(backend, 'chat_fragments', {})
+        previews = known_previews(backend)
+        views = [v for v in (app, *getattr(app, '_app_windows', ()))
+                 if v.ui_account == account and not getattr(v, '_chat_only', False)
+                 and not v.closed and not v.closing and v.stage == 'ready']
+        if kind == 'delete':
+            from telethon import types, utils
+            from .secret_chats import is_secret_peer
+            gone = set(item)
+            peers = (peer,) if peer is not None else tuple(ids)
+            affected = [key for key in peers if ids.get(key) in gone and
+                        (peer is not None or (not is_secret_peer(key) and utils.resolve_id(key)[1] is not types.PeerChannel))]
+            if not affected:
+                return
+            for key in affected:
+                changed_during_fetch(backend, key)
+                ids.pop(key, None)
+                previews.pop(key, None)
+                fragments.pop(key, None)
+        elif ids.get(peer) == item.id:
+            chats = views[0].chats if views else getattr(app, 'account_states', {}).get(account, {}).get('chats', ())
+            chat = next((row for row in chats if row.id == peer), None)
+            text, detail = fragment(item, getattr(chat, 'kind', '') == 'group',
+                                    protected=getattr(chat, 'protected', True))
+            changed_during_fetch(backend, peer)
+            previews[peer] = text
+            store(fragments, peer, detail)
+        else:
+            return
+    for view in views:
+        view.request_chat_list_render()
 
 
 def picture(data, size, parent):
