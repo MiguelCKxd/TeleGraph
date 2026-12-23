@@ -23,6 +23,14 @@ struct TGWindowFrame: Hashable {
         return frame
     }
 
+    /// The drag preview, release and VoiceOver all keep the same top-left corner.
+    func resized(by delta: CGSize, in size: CGSize) -> Self {
+        var next = fitted(in: size)
+        next.width = min(size.width - next.x, next.width + delta.width)
+        next.height = min(size.height - next.y, next.height + delta.height)
+        return next.fitted(in: size)
+    }
+
     func record(_ chat: TGChat) -> JSONValue {
         ["peer": .number(Double(chat.id)), "name": .string(chat.name), "docked": .bool(docked), "minimized": .bool(minimized),
          "x": .number(x.rounded()), "y": .number(y.rounded()), "w": .number(width.rounded()), "h": .number(height.rounded())]
@@ -74,6 +82,8 @@ final class TGWindowChat: ObservableObject, Identifiable {
     @Published private var draft = TGWindowDraft()
     @Published private(set) var unsupportedDraft = false
     private var protectionRevision = 0
+    @Published private(set) var sendBlocked: String?
+    private var sendingRevision = 0
     private var saved = TGWindowDraft()
     private var echoes: [TGWindowDraft] = []
     private var writer: Task<Bool, Never>?
@@ -83,11 +93,35 @@ final class TGWindowChat: ObservableObject, Identifiable {
     private var registrationNumber = 0
     private var finishedClose = false
     private var afterClose: [CheckedContinuation<Bool, Never>] = []
-    private var generation = 0, messageVersion = 0
+    private var generation = 0, chatRevision = 0
+    /// Retain only the deltas that race the current snapshot. A full history
+    /// event supersedes it, while a single edit or deletion must not discard it.
+    private struct OpeningHistory {
+        var changed: [Int64: TGMessage] = [:]
+        var added = Set<Int64>()
+        var deleted = Set<Int64>()
+        var readThrough: Int64 = 0
+
+        @MainActor func applying(to rows: [TGMessage]) -> [TGMessage] {
+            if changed.isEmpty, deleted.isEmpty, readThrough == 0 { return rows }
+            var result = rows.compactMap { row in deleted.contains(row.id) ? nil : changed[row.id] ?? row }
+            if !added.isEmpty {
+                result = TGConversation.merge(result, added.compactMap { changed[$0] })
+            }
+            if readThrough > 0 {
+                for i in result.indices where result[i].out && result[i].id <= readThrough { result[i].read = true }
+            }
+            return Array(result.suffix(200))
+        }
+    }
+    private var openingHistory: OpeningHistory?
+    private var historyFailure: String?
     private var draftVersion = 0, writeSequence = 0
     private var afterSend: [CheckedContinuation<Void, Never>] = []
     var context: Bool { active && store.account == account && !store.locked && store.stage == .ready }
-    var canWrite: Bool { context && ready && !loading && !sending && !closing && (topics == nil || topic?.canSend == true) }
+    var canWrite: Bool {
+        context && ready && !loading && !sending && !closing && sendBlocked == nil && (topics == nil || topic?.canSend == true)
+    }
     var text: String { draft.text }
     var reply: Int64? { draft.reply }
     var files: [TGAttachment] { draft.files }
@@ -132,7 +166,10 @@ final class TGWindowChat: ObservableObject, Identifiable {
     func open(read: Bool) async {
         guard context else { return }
         generation += 1
-        let request = generation, messagesAtStart = messageVersion, draftAtStart = draftVersion
+        let request = generation, draftAtStart = draftVersion, chatAtStart = chatRevision
+        let sendingAtStart = sendingRevision
+        openingHistory = OpeningHistory()
+        defer { if generation == request { openingHistory = nil } }
         let protectionAtStart = protectionRevision
         loading = !ready
         failure = nil
@@ -152,26 +189,29 @@ final class TGWindowChat: ObservableObject, Identifiable {
                     registered = true
                 }
             }
-            if let value = result["chat"], let chat = TGChat(value) { self.chat = chat }
+            if sendingAtStart == sendingRevision { adoptSending(result) }
+            if chatAtStart == chatRevision, let value = result["chat"], let chat = TGChat(value) { self.chat = chat }
             if result["forum"]?.bool == true || chat.forum {
                 chat.forum = true
                 if let topic { await choose(topic, refreshing: true) } else { await allTopics() }
                 return
             }
-            adopt(result, messagesAtStart: messagesAtStart, draftAtStart: draftAtStart, protectionAtStart: protectionAtStart)
+            adopt(result, draftAtStart: draftAtStart, protectionAtStart: protectionAtStart)
         } catch { if context, generation == request { fail(error) } }
     }
 
-    private func adopt(_ result: JSONValue, messagesAtStart: Int, draftAtStart: Int, protectionAtStart: Int) {
+    private func adopt(_ result: JSONValue, draftAtStart: Int, protectionAtStart: Int) {
         if protectionRevision == protectionAtStart { updateDraftProtection(result["draft"]) }
-        let rows = TGMessage.list(result["messages"])
-        if messageVersion == messagesAtStart { messages = rows }
+        if let openingHistory {
+            messages = openingHistory.applying(to: TGMessage.list(result["messages"]))
+        }
         if draftVersion == draftAtStart, draft == saved, let record = result["draft"], record.object != nil {
             saved = TGWindowDraft(record)
             draft = saved
         }
         ready = result["draft"]?.object != nil
-        failure = ready ? nil : store.t("Error")
+        // Keep history errors arriving between the request and its cached reply.
+        if !ready && failure == nil { failure = store.t("Error") }
         loading = false
     }
 
@@ -183,6 +223,7 @@ final class TGWindowChat: ObservableObject, Identifiable {
         if topic != nil, !(await flush()) { return }
         generation += 1
         let request = generation
+        openingHistory = nil
         // 5.1: every «forum_topics» event set this, inserting a spinner and dimming the topics each time.
         if !refreshing { loading = true }
         failure = nil
@@ -205,7 +246,9 @@ final class TGWindowChat: ObservableObject, Identifiable {
         if let topic, !refreshing, topic.id != next.id, !(await flush()) { return }
         generation += 1
         let request = generation
-        let messagesAtStart = messageVersion, draftAtStart = draftVersion
+        let draftAtStart = draftVersion
+        openingHistory = OpeningHistory()
+        defer { if generation == request { openingHistory = nil } }
         let protectionAtStart = protectionRevision
         // 5.1: only a topic being opened shows the spinner, not a refresh of the one on screen (see allTopics).
         if !refreshing { loading = true }
@@ -214,9 +257,13 @@ final class TGWindowChat: ObservableObject, Identifiable {
             let page = try await api.forumOpen(peer: peer, topicId: .number(Double(next.id)), account: owner, windowPeer: peer)
             guard context, generation == request else { return }
             let switched = topic?.id != next.id
-            if switched { draft = TGWindowDraft(); saved = draft; messages = []; echoes = [] }
+            if switched {
+                draft = TGWindowDraft(); saved = draft; messages = []; echoes = []
+                // Events collected before switching belong to the previous topic.
+                openingHistory = OpeningHistory()
+            }
             topic = TGForumTopic(page["topic"]) ?? next
-            adopt(page, messagesAtStart: switched ? messageVersion : messagesAtStart, draftAtStart: switched ? draftVersion : draftAtStart,
+            adopt(page, draftAtStart: switched ? draftVersion : draftAtStart,
                   protectionAtStart: switched ? protectionRevision : protectionAtStart)
         } catch { if context, generation == request { fail(error) } }
     }
@@ -250,7 +297,27 @@ final class TGWindowChat: ObservableObject, Identifiable {
 
     func patch(_ data: JSONValue) {
         guard context, let next = TGChat(data), next.id == id else { return }
+        chatRevision &+= 1
         chat = next
+    }
+
+    /// Recheck the live row when the menu command runs, including protection
+    /// changes since the menu opened. A calendar result may be outside the page.
+    func copyText(for message: TGMessage, outsidePage: Bool) -> String? {
+        guard context, !loading, !chat.protected, !message.protected, !message.body.isEmpty else { return nil }
+        guard let live = messages.first(where: { $0.id == message.id }) else {
+            return outsidePage ? message.body : nil
+        }
+        guard !live.protected, live.body == message.body else { return nil }
+        return live.body
+    }
+
+    func thumbnail(for message: TGMessage) -> URL {
+        var query = ["peer": String(id), "id": String(message.id), "thumb": "1"]
+        if let time = message.editedAt, let version = Int64(exactly: time.rounded(.towardZero)) {
+            query["v"] = String(version)
+        }
+        return api.resource("/media", query)
     }
 
     func edit(_ value: String) {
@@ -285,6 +352,13 @@ final class TGWindowChat: ObservableObject, Identifiable {
     /// Serialize saves and sends. A delayed save must never resurrect a draft after it was sent.
     @discardableResult
     func flush() async -> Bool {
+        // A scene can lose focus after the draft-clear event but before the
+        // send response. Only the sender may write during that interval.
+        guard !sending else { return false }
+        return await writeDraft()
+    }
+
+    private func writeDraft() async -> Bool {
         guard ready, draft != saved || writer != nil else { return true }
         writeSequence += 1
         let previous = writer, value = draft, thread = root, sequence = writeSequence
@@ -322,7 +396,8 @@ final class TGWindowChat: ObservableObject, Identifiable {
             for continuation in waiting { continuation.resume() }
         }
         debounce?.cancel()
-        guard await flush(), context else { return }
+        // The header can revoke permission while the draft is being saved.
+        guard await writeDraft(), context, sendBlocked == nil else { return }
         let value = draft
         do {
             let result: JSONValue
@@ -343,8 +418,10 @@ final class TGWindowChat: ObservableObject, Identifiable {
                                                  replyTo: value.replyValue, spans: value.spans, custom: value.emoji,
                                                  photoQuality: .string(value.quality), captionAbove: above ? true : nil)
             }
-            guard context else { return }
+            // Forced teardown waits for send before its last flush. Clear this
+            // model's accepted draft even if the scene has already detached.
             if result["forum"]?.bool == true {
+                guard context else { return }
                 ready = false; sending = false
                 if let value = result["chat"], let found = TGChat(value) { chat = found }
                 chat.forum = true
@@ -360,10 +437,19 @@ final class TGWindowChat: ObservableObject, Identifiable {
         if unsupportedDraft != localOnly { unsupportedDraft = localOnly }
     }
 
+    private func adoptSending(_ data: JSONValue) {
+        guard let allowed = data["can_send"]?.bool else { return }
+        sendingRevision &+= 1
+        let reason: String? = allowed ? nil : (data["send_restriction"]?.string ?? "")
+        if reason != sendBlocked { sendBlocked = reason }
+    }
+
     func receive(_ event: TGEvent) {
         guard context, event.account == nil || event.account == account, event.data["peer"]?.int == id else { return }
         let data = event.data
         switch event.type {
+        case "header":
+            adoptSending(data)
         case "draft":
             guard data["thread_root"]?.int == topic?.id, data["account"]?.string == nil || data["account"]?.string == account,
                   let record = data["record"], record.object != nil else { return }
@@ -376,22 +462,35 @@ final class TGWindowChat: ObservableObject, Identifiable {
             if !sending, draft == saved { draft = value }
             saved = value
         case "history" where topics == nil:
+            if let historyFailure, failure == historyFailure { failure = nil }
+            historyFailure = nil
             messages = TGMessage.list(data["messages"])
-            messageVersion += 1
+            openingHistory = nil
         case "message", "edit":
             guard let msg = TGMessage(data["message"]), topics == nil || topic != nil && msg.topicID == topic?.id else { return }
+            if event.type == "message" {
+                openingHistory?.deleted.remove(msg.id)
+                openingHistory?.added.insert(msg.id)
+            }
+            openingHistory?.changed[msg.id] = msg
             if event.type == "edit" && !messages.contains(where: { $0.id == msg.id }) { return }
             messages = Array(TGConversation.merge(messages, [msg]).suffix(200))
-            messageVersion += 1
         case "delete":
             let gone = Set(data["ids"]?.array?.compactMap(\.int) ?? [])
+            if openingHistory != nil {
+                openingHistory?.deleted.formUnion(gone)
+                openingHistory?.added.subtract(gone)
+                for id in gone { openingHistory?.changed.removeValue(forKey: id) }
+            }
             messages.removeAll { gone.contains($0.id) }
             if let reply = draft.reply, gone.contains(reply) { self.reply(to: nil) }
-            messageVersion += 1
         case "read":
             let last = data["max_id"]?.int ?? 0
+            if last > (openingHistory?.readThrough ?? 0) { openingHistory?.readThrough = last }
             for i in messages.indices where messages[i].out && messages[i].id <= last { messages[i].read = true }
-        case "history_error": failure = data["error"]?.string
+        case "history_error":
+            historyFailure = data["error"]?.string
+            failure = historyFailure
         case "forum_topics" where topics != nil:
             if let topic { Task { await choose(topic, refreshing: true) } }
             else { Task { await allTopics(refreshing: true) } }
@@ -415,7 +514,7 @@ final class TGWindowChat: ObservableObject, Identifiable {
         if !(await flush()) && !force { return false }
         active = false; generation += 1
         if let lastRegistration { _ = try? await lastRegistration.value }
-        if registered { _ = try? await api.close(peer: peer, window: true) }
+        if registered { _ = try? await api.close(peer: peer, window: true, account: owner) }
         if !system { _ = try? await api.windowClose(peer: peer, account: owner) }
         finishedClose = true
         return true
@@ -447,6 +546,7 @@ final class TGWindows: ObservableObject {
     private var restored: String?
     private var opening = Set<Int64>()
     private var persistence: Task<Void, Never>?
+    private var sidePersistence: Task<Void, Never>?
     private var retiring: [Int64: Task<Void, Never>] = [:]
     init(store: TGStore) { self.store = store }
 
@@ -486,11 +586,13 @@ final class TGWindows: ObservableObject {
 
     /// Phase 4a: the divider was dragged (resizePanes): its place, for this account.
     func saveSide(width value: Double) {
-        sideWidth = value
         guard let owner = store.account, store.client.windowAccount == nil, !store.locked else { return }
-        let api = store.client.bound(to: owner)
-        // 5.1: `store` is unowned here; the save can outlive it (retries), so it is held weakly.
-        Task { [weak store] in
+        sideWidth = value
+        let api = store.client.bound(to: owner), previous = sidePersistence
+        // A retry of an older width must never land after a newer drag.
+        sidePersistence = Task { [weak store] in
+            await previous?.value
+            guard store?.account == owner, store?.locked == false else { return }
             do { _ = try await api.appearance(values: ["side_width": .number(value)], account: .string(owner)) }
             catch {
                 guard let store, store.account == owner, !store.locked else { return }

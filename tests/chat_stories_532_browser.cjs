@@ -148,13 +148,13 @@ const folders = [{id:15,title:'Family',chats:[1,2,3],pins:[1]},{id:18,title:'Oth
     await page.evaluate(() => {document.querySelector('.chat-list-scroll').scrollTop=110;});
     await page.waitForFunction(() => {
       const list = document.querySelector('#chatlist');
-      return list.pinFraction === 1 && getComputedStyle(list,'::before').opacity === '1' &&
-        Math.abs(parseFloat(getComputedStyle(list,'::before').top)-document.querySelector('#tabs').offsetHeight)<1;
+      return list.pinFraction === 1 && getComputedStyle(list.previousElementSibling).opacity === '1' &&
+        Math.abs(parseFloat(getComputedStyle(list.previousElementSibling).top)-document.querySelector('#tabs').offsetHeight)<1;
     });
     await page.evaluate(() => {
       state.folders = []; drawFolderTabs(); drawChatList();
     });
-    await page.waitForFunction(() => getComputedStyle(document.getElementById('chatlist'),'::before').top === '0px');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.chat-list-edge')).top === '0px');
     await page.evaluate(() => {
       document.querySelector('.chat-list-scroll').scrollTop = 500;
       state.settings.advanced_features.stories = false; drawChatList();

@@ -15,6 +15,68 @@ IOS = Path(__file__).resolve().parents[1] / 'native/ios'
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'Requires Swift 6 and Foundation')
 class NativeTransport(unittest.TestCase):
+    def test_saved_list_advances_if_ready_precedes_the_first_subscription(self):
+        source = (IOS/'App/TGStore.swift').read_text()
+        start = source.index('    private var loadingCheck:')
+        code = source[start:source.index('    private func resync(', start)]
+        self.assertIn('verifyLoadingStage()', source[source.index('    private func adopt('):source.index('    private func receive(')])
+        self.assertIn('loadingCheck?.cancel()', source[source.index('    public func stop()'):source.index('    public func synchronize(')])
+        probe = r'''
+import Foundation
+@MainActor final class Store {
+    enum Stage: String { case loading, ready, error }
+    final class Client {
+        var asked = 0
+        @MainActor func state() async throws -> JSONValue {
+            asked += 1
+            // The first snapshot still says loading. The only ready event
+            // was lost before the SSE subscription accepted callbacks.
+            if asked == 1 { return ["stage": "loading", "account": "qa", "cached_chats": true] }
+            return ["stage": "ready", "account": "qa"]
+        }
+    }
+    var events: Bool? = true
+    var stage: Stage = .loading
+    var locked = false, cachedStart = true
+    var account: String? = "qa"
+    var revision = 1, applied = 0
+    let client = Client()
+    func check() { verifyLoadingStage() }
+    func receive(_ event: TGEvent) async {
+        precondition(event.type == "stage" && event.account == account)
+        stage = Stage(rawValue: event.data["stage"]!.string!)!
+        applied += 1
+        revision += 1
+        verifyLoadingStage()
+    }
+''' + code + r'''
+}
+@main struct Probe {
+    @MainActor static func main() async throws {
+        let saved = Store(), locked = Store(), stopped = Store(), fast = Store()
+        for item in [saved, locked, stopped, fast] {
+            item.check()
+            item.check()
+        }
+        locked.locked = true
+        stopped.events = nil
+        fast.stage = .ready
+        for item in [locked, stopped, fast] { item.check() }
+        for _ in 0..<120 where saved.stage == .loading {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        precondition(saved.stage == .ready && saved.applied == 1 && saved.client.asked == 2)
+        for item in [locked, stopped, fast] { precondition(item.client.asked == 0) }
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            program, binary = Path(temp, 'probe.swift'), Path(temp, 'probe')
+            program.write_text(probe)
+            subprocess.run(['swiftc', '-parse-as-library', '-swift-version', '6', IOS/'TGClient.swift',
+                            IOS/'Generated/TGAPI.swift', program, '-o', binary], check=True)
+            subprocess.run([binary], timeout=10, check=True)
+
     def test_history_separators_and_chat_calls_with_eight_busy_connections(self):
         slow = threading.Barrier(9, timeout=10)
         finish = threading.Event()
@@ -66,6 +128,16 @@ import Foundation
     static func main() async throws {
         let client = TGClient(port: Int(CommandLine.arguments[1])!, token: "fixture")
         let window = client.bound(to: "qa")
+        for bound in [true, false] {
+            for operation in ["open", "close", "forum_open"] {
+                precondition(!TGClient.canReplay(operation, accountBound: bound))
+            }
+        }
+        precondition(TGClient.conversationTimeout("open", window: false) == 10)
+        precondition(TGClient.conversationTimeout("close", window: false) == 10)
+        precondition(TGClient.conversationTimeout("close", window: true) == 10)
+        precondition(TGClient.conversationTimeout("open", window: true) == 35)
+        precondition(TGClient.conversationTimeout("forum_open", window: false) == 35)
         let stream = client.events()
         let slow = (0..<8).map { _ in Task { try await client.call("slow", [:]) } }
         var iterator = stream.makeAsyncIterator()

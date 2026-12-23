@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -287,7 +288,7 @@ internal fun tgReadableArgb(color: Int, background: Int): Int {
         return part(24) or part(16) or part(8) or part(0)
     }
     val back = luminance(background)
-    val target = if (back > 0.5f) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+    val target = if ((back + 0.05f) / 0.05f >= 1.05f / (back + 0.05f)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
     var current = color
     for (step in 1..10) {
         val front = luminance(current)
@@ -538,7 +539,7 @@ class TGChats(
     private val typingWatch = HashMap<Long, kotlinx.coroutines.Job>()
     private val mutable = MutableStateFlow(TGChatsState())
     val state: StateFlow<TGChatsState> = mutable.asStateFlow()
-    private val api get() = store.client.api
+    private val api get() = mutable.value.account?.let(store.client::forAccount)?.api ?: store.client.api
     private var loading: Job? = null
     private var searchJob: Job? = null
     private var searchTicket = 0
@@ -574,11 +575,20 @@ class TGChats(
     }
 
     fun clear() {
+        listVersion++
+        listRequestId++
+        foldersVersion++
+        archiveRequestId++
         archiveVersion++
+        foldersAt = 0L
+        typingWatch.values.forEach { it.cancel() }
+        typingWatch.clear()
+        typingUntil.clear()
         loading?.cancel()
         searchTicket++
         searchJob?.cancel()
         retry?.cancel()
+        retry = null
         seeded = null
         mutable.value = TGChatsState()
     }
@@ -586,6 +596,8 @@ class TGChats(
     /** Refresh missed rows in place. A first load from the old server may still be blocked. */
     internal fun reconnected() {
         loading?.cancel()
+        retry?.cancel()
+        retry = null
         val account = wanted()
         if (account == null || mutable.value.account != account || !mutable.value.loaded) {
             follow()
@@ -611,49 +623,58 @@ class TGChats(
 
     /** 5.1: a first load that failed asks again by itself (it was an endless «Cargando...»). */
     private var retry: Job? = null
-    private var retryDelay = 1_000L
     /** 5.1: bumped by every event that replaces or patches rows, so a list parsed meanwhile does not undo them. */
     private var listVersion = 0
     private var archiveVersion = 0L
 
-    private suspend fun load(account: String) {
-        val chats = runCatching { api.chats() }.getOrNull()
-        if (!current(account)) return
-        if (chats is JSONArray) {
-            // 5.1: the whole list was parsed on the main thread. It is parsed apart; events that arrived meanwhile
-            // are newer than it and win, unless nothing had been shown yet.
-            val version = listVersion
-            val palette = store.peerPalette
-            val rows = withContext(Dispatchers.Default) { TGChat.list(chats).map(palette::apply) }
-            if (!current(account)) return
-            if (version == listVersion || !mutable.value.loaded) mutable.update { it.copy(chats = rows, loaded = true) }
-            retry?.cancel()
-            retryDelay = 1_000L
-        } else if (!mutable.value.loaded) retryLater(account)
-        // 5.1: the archive's news, for a list that came after the core's last `archived_unread`.
-        val request = ++archiveVersion
-        TGArchiveSummary.from(runCatching { api.archivedUnread() }.getOrNull())?.let { summary ->
-            if (request == archiveVersion && current(account)) mutable.update { it.copy(archiveSummary = summary) }
-        }
-        refreshFolders(account, refresh = true)
+    private var listRequestId = 0L
+    private var foldersVersion = 0L
+    private var archiveRequestId = 0L
+
+    private suspend fun loadRows(account: String) {
+        val request = ++listRequestId
+        val version = listVersion
+        val chats = try { api.chats() as? JSONArray } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        } ?: return
+        fun valid() = current(account) && request == listRequestId && version == listVersion
+        if (!valid()) return
+        val palette = store.peerPalette
+        val rows = withContext(Dispatchers.Default) { TGChat.list(chats).map(palette::apply) }
+        if (valid()) mutable.update { it.copy(chats = rows, loaded = true) }
     }
 
-    private fun retryLater(account: String) {
-        if (retry?.isActive == true) return
-        val wait = retryDelay
-        retryDelay = (retryDelay * 2).coerceAtMost(30_000L)
-        retry = scope.launch {
-            delay(wait)
-            if (current(account) && !mutable.value.loaded && loading?.isActive != true) loading = scope.launch { load(account) }
+    private suspend fun load(account: String) {
+        if (!current(account)) return
+        val revision = store.state.value.revision
+        fun active() = current(account) && store.state.value.revision == revision
+        loadRows(account)
+        if (!active()) return
+        // A slow archive/folders response must not consume the only retry of the initial list.
+        if (!mutable.value.loaded && retry?.isActive != true) retry = scope.launch {
+            var wait = 1_000L
+            while (active() && !mutable.value.loaded) {
+                delay(wait)
+                if (!active() || mutable.value.loaded) break
+                loadRows(account)
+                wait = (wait * 2).coerceAtMost(30_000L)
+            }
         }
+        val request = ++archiveVersion
+        TGArchiveSummary.from(runCatching { api.archivedUnread() }.getOrNull())?.let { summary ->
+            if (request == archiveVersion && active()) mutable.update { it.copy(archiveSummary = summary) }
+        }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (active()) refreshFolders(account, refresh = true)
     }
 
     private suspend fun refreshFolders(account: String, refresh: Boolean) {
+        if (!current(account)) return
+        val version = ++foldersVersion
         foldersAt = now()
         val folders = runCatching { api.folders(refresh = refresh, account = account) }.getOrNull()
-        if (!current(account) || folders !is JSONArray) return
-        val list = TGFolder.list(folders)
-        mutable.update { it.copy(folders = list, folder = it.folder?.takeIf { id -> list.any { f -> f.id == id } }) }
+        if (version == foldersVersion && current(account)) adoptFolders(folders)
     }
 
     /** Pull to refresh: the list and the folders again. */
@@ -663,21 +684,28 @@ class TGChats(
 
     suspend fun loadArchived() {
         val account = mutable.value.account ?: return
+        val request = ++archiveRequestId
         val rows = runCatching { api.archived() }.getOrNull()
-        if (!current(account) || rows !is JSONArray) return
+        if (request != archiveRequestId || !current(account) || rows !is JSONArray) return
         // 5.1: parsed apart from the main thread, as the main list.
         val palette = store.peerPalette
         val list = withContext(Dispatchers.Default) { TGChat.list(rows).map(palette::apply) }
-        if (current(account)) mutable.update { it.copy(archived = list) }
+        if (request == archiveRequestId && current(account)) mutable.update { it.copy(archived = list) }
     }
 
-    fun closeArchive() = mutable.update { it.copy(archived = null, archiveQuery = "") }
+    fun closeArchive() {
+        archiveRequestId++
+        mutable.update { it.copy(archived = null, archiveQuery = "") }
+    }
 
     /** The list's events. True when the event was one of them. */
     fun receive(event: TGEvent): Boolean {
         val state = mutable.value
-        if (event.type == "chats" || event.type == "chat" || event.type == "chat_patch") listVersion++
         val mine = state.account != null && (event.account == null || event.account == state.account)
+        if (mine && (event.type == "chats" || event.type == "chat" || event.type == "chat_patch" || event.type == "emoji_status")) {
+            listVersion++
+            if (state.archived != null) archiveRequestId++
+        }
         when (event.type) {
             // 4.2: folders made, changed, deleted or reordered in another Telegram app, in Telegram's order.
             "folders" -> if (mine) adoptFolders(event.data)
@@ -692,7 +720,7 @@ class TGChats(
                 val rows = event.data as? JSONArray ?: return true
                 mutable.update { it.copy(chats = TGChat.list(rows).map(store.peerPalette::apply), loaded = true) }
                 val account = state.account!!
-                if (state.archived != null) scope.launch { loadArchived() }
+                if (state.archived != null) scope.launch { if (current(account) && mutable.value.archived != null) loadArchived() }
                 if (state.folders.isNotEmpty() && now() - foldersAt > 4000) {
                     scope.launch { refreshFolders(account, refresh = false) }
                 }
@@ -921,20 +949,26 @@ class TGChats(
     /** One action on a chat: its local change at once, the core's answer later; undone if it fails. */
     private suspend fun act(change: (TGChatsState) -> TGChatsState, work: suspend () -> Any?): Boolean {
         val account = mutable.value.account ?: return false
+        val revision = store.state.value.revision
+        fun valid() = current(account) && store.state.value.revision == revision
+        if (!valid()) return false
+        listVersion++
+        if (mutable.value.archived != null) archiveRequestId++
         mutable.update(change)
         return try {
             val result = work()
-            if (current(account) && (result as? JSONObject)?.optBoolean("queued") == true) {
+            if (!valid()) return false
+            if ((result as? JSONObject)?.optBoolean("queued") == true) {
                 store.showToast(store.t("Accion guardada; se enviara al volver la conexion."))
             }
             true
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            if (current(account)) {
+            if (valid()) {
                 store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
                 store.play(TGHaptic.ERROR)
                 load(account)
-                if (mutable.value.archived != null) loadArchived()
+                if (valid() && mutable.value.archived != null) loadArchived()
             }
             false
         }
@@ -988,11 +1022,16 @@ class TGChats(
     suspend fun pin(chat: TGChat, pinned: Boolean) {
         val folder = chat.pinFolder
         if (folder != null) {
+            val account = mutable.value.account ?: return
+            val version = ++foldersVersion
             act({ old ->
                 old.copy(folders = old.folders.map { f ->
                     if (f.id != folder) f else f.copy(pins = if (pinned) listOf(chat.id) + (f.pins - chat.id) else f.pins - chat.id)
                 })
-            }) { api.folderPin(folder = folder, peer = chat.id, account = mutable.value.account, pinned = pinned).also(::adoptFolders) }
+            }) {
+                val rows = api.folderPin(folder = folder, peer = chat.id, account = account, pinned = pinned)
+                if (current(account) && version == foldersVersion) adoptFolders(rows)
+            }
             return
         }
         act({ old ->
@@ -1011,23 +1050,31 @@ class TGChats(
         if (steps == 0 || !chat.pinned) return
         val folder = chat.pinFolder
         val direction = if (steps < 0) -1 else 1
-        val account = mutable.value.account
+        val account = mutable.value.account ?: return
+        val revision = store.state.value.revision
+        val bound = store.client.forAccount(account).api
+        val version = if (folder != null) ++foldersVersion else foldersVersion
         act({ old ->
             if (folder != null) old.copy(folders = old.folders.map { f -> if (f.id == folder) f.copy(pins = shifted(f.pins, chat.id, steps)) else f })
             else if (chat.archived) old.copy(archived = old.archived?.let { reordered(it, chat.id, steps) })
             else old.copy(chats = reordered(old.chats, chat.id, steps))
         }) {
+            var rows: Any? = null
             repeat(kotlin.math.abs(steps)) {
-                if (folder != null) adoptFolders(api.folderPin(folder = folder, peer = chat.id, account = account, direction = direction))
-                else api.movePin(peer = chat.id, direction = direction, account = account)
+                if (!current(account) || store.state.value.revision != revision) return@act null
+                if (folder != null) rows = bound.folderPin(folder = folder, peer = chat.id, account = account, direction = direction)
+                else bound.movePin(peer = chat.id, direction = direction, account = account)
             }
-            if (chat.archived) loadArchived()
+            if (!current(account) || store.state.value.revision != revision) return@act null
+            if (folder != null && version == foldersVersion) adoptFolders(rows)
+            if (chat.archived && mutable.value.archived != null) loadArchived()
         }
     }
 
     /** 4.2: the folders as a call of the folder editor (or Telegram, from another app) gave them. */
     fun adoptFolders(value: Any?) {
         if (value !is JSONArray) return
+        foldersVersion++
         val list = TGFolder.list(value)
         mutable.update { it.copy(folders = list, folder = it.folder?.takeIf { id -> list.any { f -> f.id == id } }) }
     }

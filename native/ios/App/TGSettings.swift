@@ -58,6 +58,105 @@ enum TGChatListMenuStyle: String {
     }
 }
 
+/// iOS only. The system's context menu supplies its own feedback; the optional
+/// gesture belongs to the TeleGraph preview in the modern chat list.
+enum TGPeekFeedback {
+    static let preference = "tg.native.chat-list-press-feedback"
+
+    static func enabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: preference)
+    }
+
+    static func save(_ value: Bool, in defaults: UserDefaults = .standard) {
+        if value { defaults.set(true, forKey: preference) }
+        else { defaults.removeObject(forKey: preference) }
+    }
+
+    static func title(_ language: String) -> String {
+        let locale = language.replacingOccurrences(of: "_", with: "-")
+        let base = String(locale.prefix { $0 != "-" })
+        return titles[locale] ?? titles[base] ?? "Visual feedback on long press (beta)"
+    }
+
+    // Local to the Apple interface, as the option does not exist on other devices.
+    private static let titles = [
+        "af": "Visuele terugvoer wanneer jy lank druk (beta)",
+        "an": "Respuesta visual en mantener pretau (beta)",
+        "ar": "استجابة مرئية عند الضغط المطوّل (تجريبي)",
+        "az": "Uzun basdıqda vizual reaksiya (beta)",
+        "be": "Візуальны водгук пры доўгім націсканні (бэта)",
+        "bg": "Визуална обратна връзка при задържане (бета)",
+        "bn": "চেপে ধরে রাখলে দৃশ্যমান প্রতিক্রিয়া (বিটা)",
+        "bs": "Vizuelna povratna informacija pri dugom pritisku (beta)",
+        "ca": "Resposta visual en mantenir premut (beta)",
+        "cbk": "Respuesta visual al tiene presionao (beta)",
+        "cs": "Vizuální odezva při dlouhém stisknutí (beta)",
+        "cy": "Ymateb gweledol wrth bwyso a dal (beta)",
+        "da": "Visuel feedback ved langt tryk (beta)",
+        "el": "Οπτική απόκριση στο παρατεταμένο πάτημα (beta)",
+        "eo": "Vida reago ĉe longa premo (beta)",
+        "es": "Respuesta visual al mantener pulsado (beta)",
+        "et": "Visuaalne tagasiside pikal vajutusel (beeta)",
+        "eu": "Erantzun bisuala luze sakatzean (beta)",
+        "fa": "بازخورد بصری هنگام لمس طولانی (آزمایشی)",
+        "fi": "Visuaalinen palaute pitkästä painalluksesta (beeta)",
+        "fil": "Visual na tugon sa matagal na pagpindot (beta)",
+        "fr": "Retour visuel lors d’un appui long (bêta)",
+        "ga": "Aiseolas amhairc le brú fada (béite)",
+        "gl": "Resposta visual ao manter premido (beta)",
+        "gu": "લાંબું દબાવતાં દૃશ્ય પ્રતિસાદ (બીટા)",
+        "he": "משוב חזותי בלחיצה ארוכה (בטא)",
+        "hi": "दबाकर रखने पर दृश्य प्रतिक्रिया (बीटा)",
+        "hr": "Vizualna povratna informacija pri dugom pritisku (beta)",
+        "hu": "Vizuális visszajelzés hosszú megnyomáskor (béta)",
+        "id": "Umpan balik visual saat menekan lama (beta)",
+        "is": "Sjónræn svörun þegar ýtt er lengi (beta)",
+        "it": "Riscontro visivo alla pressione prolungata (beta)",
+        "ja": "長押し時の視覚的なフィードバック（ベータ版）",
+        "kk": "Ұзақ басқандағы көрнекі кері байланыс (бета)",
+        "kn": "ದೀರ್ಘವಾಗಿ ಒತ್ತಿದಾಗ ದೃಶ್ಯ ಪ್ರತಿಕ್ರಿಯೆ (ಬೀಟಾ)",
+        "ko": "길게 누를 때 시각적 피드백 (베타)",
+        "lt": "Vaizdinis atsakas ilgai paspaudus (beta)",
+        "lv": "Vizuāla reakcija, turot nospiestu (beta)",
+        "mk": "Визуелна реакција при долго притискање (бета)",
+        "ml": "അമർത്തിപ്പിടിക്കുമ്പോൾ ദൃശ്യ പ്രതികരണം (ബീറ്റ)",
+        "mn": "Удаан дарахад харагдах хариу үйлдэл (бета)",
+        "mr": "दाबून ठेवल्यावर दृश्य प्रतिसाद (बीटा)",
+        "ms": "Maklum balas visual semasa tekan lama (beta)",
+        "mt": "Rispons viżiv meta żżomm magħfus (beta)",
+        "nb": "Visuell tilbakemelding ved langt trykk (beta)",
+        "ne": "थिचिराख्दा देखिने प्रतिक्रिया (बिटा)",
+        "nl": "Visuele feedback bij lang indrukken (bèta)",
+        "nn": "Visuell tilbakemelding ved langt trykk (beta)",
+        "oc-aran": "Responsa visuau en mantier quichat (beta)",
+        "pa": "ਦਬਾ ਕੇ ਰੱਖਣ ’ਤੇ ਦਿਖਾਈ ਦੇਣ ਵਾਲੀ ਪ੍ਰਤੀਕਿਰਿਆ (ਬੀਟਾ)",
+        "pa-Arab": "دبا کے رکھن تے نظر آؤن والا ردعمل (بیٹا)",
+        "pl": "Reakcja wizualna przy długim naciśnięciu (beta)",
+        "ps": "د اوږد فشار پر مهال لیدیز غبرګون (بېټا)",
+        "pt": "Resposta visual ao manter pressionado (beta)",
+        "ro": "Răspuns vizual la apăsare lungă (beta)",
+        "ru": "Визуальный отклик при долгом нажатии (бета)",
+        "sd": "دٻائي رکڻ تي بصري موٽ (بيٽا)",
+        "si": "දිගු වේලාවක් එබූ විට දෘශ්‍ය ප්‍රතිචාරය (බීටා)",
+        "sk": "Vizuálna odozva pri dlhom stlačení (beta)",
+        "sl": "Vizualni odziv ob dolgem pritisku (beta)",
+        "sq": "Reagim vizual kur mbani shtypur (beta)",
+        "sr": "Визуелни одзив при дугом притиску (бета)",
+        "sv": "Visuell återkoppling vid långtryck (beta)",
+        "sw": "Mwitikio unaoonekana unapobonyeza kwa muda mrefu (beta)",
+        "ta": "நீண்ட நேரம் அழுத்தும்போது காட்சிப் பின்னூட்டம் (பீட்டா)",
+        "te": "ఎక్కువసేపు నొక్కినప్పుడు దృశ్య ప్రతిస్పందన (బీటా)",
+        "th": "การตอบสนองทางภาพเมื่อกดค้าง (เบต้า)",
+        "tr": "Uzun basıldığında görsel geri bildirim (beta)",
+        "uk": "Візуальний відгук на довге натискання (бета)",
+        "ur": "دبا کر رکھنے پر بصری ردعمل (بیٹا)",
+        "uz": "Uzoq bosganda vizual javob (beta)",
+        "vi": "Phản hồi trực quan khi nhấn giữ (thử nghiệm)",
+        "zh-Hans": "长按时的视觉反馈（测试版）",
+        "zh-Hant": "長按時的視覺回饋（測試版）",
+    ]
+}
+
 /// A row of Settings. Its `key` says what it changes: `s:` a setting (api_settings), `l:` the appearance
 /// (api_appearance), `p:` «Composición de la interfaz», `f:` a complex feature, `a:` an action; phase 3o: `m:` my
 /// profile, `k:` the app lock, `g:` Telegram's privacy, `c:` an account and `alias:` its alias; phase 3p: `d:` the
@@ -582,21 +681,36 @@ public final class TGSettings: ObservableObject {
         }
     }
 
-    /// The settings, the appearance, the languages and the cache's size.
+    private var initialPass = 0
+    private var detailsReady = false
+
+    /// A cancelled tab task must not cache a partial appearance as defaults.
+    /// Keep a valid first paint and resume just the unfinished details.
     func load(_ tab: TGSettingsTab? = nil) async {
-        if let tab { self.tab = tab }
-        loadFailed = false
-        guard let values = await call({ try await api.settings() }), values.object != nil else {
-            if !Task.isCancelled, !loaded { loadFailed = true }
-            return
+        guard current(), !Task.isCancelled, !detailsReady else { return }
+        initialPass &+= 1
+        let pass = initialPass
+        func live() -> Bool { current() && !Task.isCancelled && pass == initialPass }
+        if !loaded {
+            if let tab { self.tab = tab }
+            loadFailed = false
+            guard let values = await call({ try await api.settings() }), values.object != nil, live(),
+                  let look = await call({ try await api.appearance(account: account.map { .string($0) }) }),
+                  look.object != nil, live() else {
+                if live() { loadFailed = true }
+                return
+            }
+            self.values = values
+            self.look = look
+            loaded = true
         }
-        let look = await call { try await api.appearance(account: account.map { .string($0) }) }
-        self.values = values
-        self.look = look?.object != nil ? look! : .object([:])
-        loaded = true
-        await loadTab(self.tab)
-        await refreshLanguages()
-        await refreshCache()
+        let requested = self.tab
+        await loadTab(requested)
+        guard live() else { return }
+        if languages.isEmpty { await refreshLanguages() }
+        guard live() else { return }
+        if cache.isEmpty { await refreshCache() }
+        if live(), !asking.contains(requested), !languages.isEmpty, !cache.isEmpty { detailsReady = true }
     }
 
     private func refreshLanguages() async {
@@ -913,6 +1027,9 @@ public final class TGSettings: ObservableObject {
                                     nonzeroMin: control.range.lowerBound))
             }
         }
+        rows.append(.toggle(key: "ios:press_feedback", label: TGPeekFeedback.title(store.language),
+                            on: TGPeekFeedback.enabled(),
+                            note: [t("Moderno"), t("Lista de chats"), t("Menú del chat") + " · TeleGraph"].joined(separator: " → ")))
         rows.append(.note(key: "gesture_note", text: t("Applies to gestures handled by TeleGraph. System controls keep their own settings.")))
         rows.append(.button(key: "a:reset_gestures", label: t("Reset gestures")))
         return TGSettingSection(title: t("Gesture sensitivity"), rows: rows)
@@ -1047,6 +1164,9 @@ public final class TGSettings: ObservableObject {
         switch key {
         case "a:home_icons":
             " foto iconos personalizados acceso directo atajos aplicación pantalla de inicio custom app icon shortcuts photo home screen"
+        case "ios:press_feedback":
+            t("Long press duration") + " " + t("Preview") + " " + t("Accessibility") +
+                " respuesta visual al mantener pulsado beta pulsación prolongada animación miniatura vista previa long press feedback hold animation preview"
         case "ios:chat_list_menu":
             t("Lista de chats") + " " + t("Preview") + " " + t("Sistema") +
                 " menú contextual mantener pulsado miniatura vista previa nativo sistema TeleGraph iOS chat list context menu long press preview system native"
@@ -1151,6 +1271,10 @@ public final class TGSettings: ObservableObject {
         defer { if pending[key] == value { pending[key] = nil } }
         let name = parts[1]
         switch parts[0] {
+        case "ios" where name == "press_feedback":
+            guard let enabled = value.bool else { return false }
+            TGPeekFeedback.save(enabled)
+            return true
         case "ios" where name == "chat_list_menu":
             guard let raw = value.string, let style = TGChatListMenuStyle(rawValue: raw) else { return false }
             style.save()
@@ -1388,7 +1512,11 @@ public final class TGSettings: ObservableObject {
         case "a:reset_name": await save(.object(["app_display_name": .string("")]))
         case "a:split_sections": show(.splitSections)
         case "a:reset_panels": await saveLook(.object(["side_width": .number(0), "windows": .array([])]))
-        case "a:reset_gestures": await saveLook(TGGestureSetting.reset)
+        case "a:reset_gestures":
+            if await saveLook(TGGestureSetting.reset) {
+                TGPeekFeedback.save(false)
+                objectWillChange.send()
+            }
         case "a:reset_presentation": await saveLook(.object(["presentation": .object([:])]))
         case "a:reset:appearance": reset("appearance")
         case "a:reset:customization": reset("customization")
@@ -1433,6 +1561,7 @@ public final class TGSettings: ObservableObject {
             let before = text("language")
             guard let result = await call({ try await self.api.resetSettings(scope: .string(scope), account: self.owner) }), result.object != nil else { return }
             if scope == "appearance" || scope == "all" { TGChatListMenuStyle.telegraph.save() }
+            if scope == "all" { TGPeekFeedback.save(false) }
             if result["settings"]?.object != nil { values = result["settings"]! }
             if result["appearance"]?.object != nil { look = result["appearance"]! }
             logoDraft = nil
@@ -1618,8 +1747,9 @@ public final class TGSettings: ObservableObject {
                 entry.content = store.chats.chat(peer)?.name ?? ""
                 let kind = Self.fileKind(name)
                 entry.symbol = kind.symbol
-                if kind.visual, peer != 0, messageID > 0, store.inlineMedia {
-                    entry.thumbnail = api.resource("/media", ["peer": String(peer), "id": String(messageID), "thumb": "1"])
+                if kind.visual, peer != 0, messageID > 0, store.inlineMedia, !store.locked,
+                   let account, account == store.account {
+                    entry.thumbnail = api.bound(to: account).resource("/media", ["peer": String(peer), "id": String(messageID), "thumb": "1"])
                 }
                 return entry
             }

@@ -33,7 +33,7 @@ class SiriVocabulary:
         self.sync(core)
 
     def choices(self, core):
-        selected = self.accounts.get(core.account, [])
+        selected = set(self.accounts.get(core.account, ()))
         return [{'id': chat.id, 'name': chat.name, 'selected': chat.id in selected}
                 for chat in core.chats if chat.name and not is_secret_peer(chat.id)]
 
@@ -66,8 +66,8 @@ class SiriVocabulary:
     @contextmanager
     def changing_account(self, core):
         self.suspended += 1
-        self.sync(core)
         try:
+            self.sync(core)
             yield
         finally:
             self.suspended -= 1

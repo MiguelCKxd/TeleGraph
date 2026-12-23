@@ -12,8 +12,12 @@ function animateSurface(node, kind, leaving = false, done) {
   // Keep the viewport, fixed controls and bar geometry stationary. Transforming
   // #app makes fixed descendants use it as their containing block mid-transition.
   if (node?.id === 'app' || node?.classList.contains('pane'))
-    node = node.querySelector(':scope > .scroll, :scope > .center') || node;
-  interfaceAnimations.get(node)?.cancel();
+    node = node.querySelector(':scope > .scroll, :scope > .center');
+  const previous = interfaceAnimations.get(node);
+  // A fast dismissal must start where the opening actually got to.
+  const interrupted = leaving && previous && node.isConnected ? getComputedStyle(node) : null;
+  const start = interrupted && {opacity:interrupted.opacity, transform:interrupted.transform};
+  previous?.cancel();
   if (!node?.animate || reducedMotion.matches || state.settings?.reduce_animations || state.locked) {
     done?.();
     return;
@@ -23,12 +27,14 @@ function animateSurface(node, kind, leaving = false, done) {
     'translateX(' + (kind === 'back' ? -10 : 10) * rtl + 'px)';
   const edge = {opacity: kind === 'sheet' || kind === 'window' ? .55 : .84, transform: offset};
   const rest = {opacity: 1, transform: 'none'};
-  const animation = node.animate(leaving ? [rest, edge] : [edge, rest], {
+  const animation = node.animate(leaving ? [start || rest, edge] : [edge, rest], {
+    fill: leaving ? 'forwards' : 'none',
     duration: leaving ? 100 : 150, easing: leaving ? 'ease-in' : 'cubic-bezier(.2,.7,.2,1)',
   });
   interfaceAnimations.set(node, animation);
   animation.oncancel = animation.onfinish = () => {
-    if (interfaceAnimations.get(node) === animation) interfaceAnimations.delete(node);
+    if (interfaceAnimations.get(node) !== animation) return;
+    interfaceAnimations.delete(node);
     done?.();
   };
 }
@@ -132,7 +138,7 @@ function installFolderPaging(list, tabs, scroll) {
     const back = PLATFORM !== 'Android' && state.view !== 'chats' &&
       (state.rtl ? innerWidth - x : x) <= gestureValue('edge_width', Math.min(140, innerWidth * .36));
     if (!width || back || (!strip && !state.folders.length) || x <= reserved || x >= innerWidth - reserved) return;
-    drag = {x, y, width, id:state.folder, ids:tabs ? orderedTabs().map(f => f.id) : [], revision:state.accountRevision,
+    drag = {x, y, width, pointer:event.touches[0].identifier, id:state.folder, ids:tabs ? orderedTabs().map(f => f.id) : [], revision:state.accountRevision,
       view:state.view, rtl:state.rtl, mode, strip,
       android:mode === 'telegram_android', time:event.timeStamp, last:x, speed:0};
   }, {capture:true, passive:true});
@@ -186,15 +192,27 @@ function installFolderPaging(list, tabs, scroll) {
     drag.dx = dx;
     drag.speed = 1000 * (x - drag.last) / Math.max(1, event.timeStamp - drag.time);
     drag.time = event.timeStamp; drag.last = x;
+    const moving = drag;
     if (!drag.frame) drag.frame = requestAnimationFrame(() => {
+      if (drag !== moving) return;
       drag.frame = 0;
+      if (!valid()) return clean();
       const distance = Math.min(Math.abs(drag.dx), drag.width);
       position(drag.sign * (drag.page ? distance : distance * (drag.section ? 0.22 : 0.10)));
     });
   }, {passive:!!tabs});
   list.addEventListener('touchcancel', clean);
   list.addEventListener('touchend', event => {
-    if (!drag?.claimed || !valid()) return clean();
+    if (!drag?.claimed || event.touches.length || !valid()) return clean();
+    const released = event.changedTouches?.[0];
+    if (released) {
+      const dx = released.clientX - drag.x;
+      // The last motion can reverse between the final move and release.
+      if (released.identifier !== drag.pointer || Math.sign(dx) !== drag.sign ||
+          Math.abs(dx) < dragDistance(5) || Math.abs(dx) < Math.abs(released.clientY - drag.y)) return clean();
+      if (Math.abs(dx) < Math.abs(drag.dx) - 4) drag.speed = 0;
+      drag.dx = dx;
+    }
     blockUntil = performance.now() + 400;
     if (drag.frame) cancelAnimationFrame(drag.frame);
     const {target, width, sign, dx, android, section} = drag;
@@ -202,7 +220,9 @@ function installFolderPaging(list, tabs, scroll) {
     const fast = Math.abs(speed) > swipeDistance(android ? 3500 : 450);
     const turn = (!!drag.page || !!section) && (fast ? Math.sign(speed) === sign && (android || Math.abs(dx) >= swipeDistance(24)) :
       Math.abs(dx) >= swipeDistance(width / (android || section ? 3 : 2)));
+    const settling = drag;
     const finish = () => {
+      if (drag !== settling) return;
       const commit = turn && valid(true) && !window.tgNativeDialogs?.sync();
       const current = commit && section && sectionStrip(scroll);
       const step = -sign * (state.rtl ? -1 : 1);
@@ -238,7 +258,8 @@ function swipeChatRow(row, currentChat) {
     if (folderStarts.has(event)) return;
     const point = event.touches[0];
     if (event.touches.length === 1 && point.clientX > gestureValue('edge_width', 28) && point.clientX < innerWidth - gestureValue('edge_width', 28))
-      start = {x: point.clientX, y: point.clientY};
+      start = {x:point.clientX, y:point.clientY, id:point.identifier, revision:state.accountRevision,
+        view:state.view, folder:state.folder, right:state.appearance.swipe_right, left:state.appearance.swipe_left};
   }, {passive: true});
   row.addEventListener('touchmove', event => {
     if (!start || event.touches.length !== 1) { reset(); return; }
@@ -263,7 +284,12 @@ function swipeChatRow(row, currentChat) {
   row.addEventListener('touchcancel', reset);
   row.addEventListener('touchend', event => {
     const point = event.changedTouches?.[0];
-    const distance = start && shift && point ? point.clientX - start.x : shift;
+    if (!start || !point || event.touches.length || start.id !== point.identifier || !row.isConnected ||
+        start.revision !== state.accountRevision || start.view !== state.view || start.folder !== state.folder ||
+        start.right !== state.appearance.swipe_right || start.left !== state.appearance.swipe_left ||
+        state.locked || state.chatSelection || document.hidden || !document.getElementById('sheet-layer').hidden ||
+        Math.abs(point.clientY - start.y) * 1.4 >= Math.abs(point.clientX - start.x)) return reset();
+    const distance = point.clientX - start.x;
     if (!shift || Math.sign(distance) !== Math.sign(shift)) { reset(); return; }
     reset();
     if (Math.abs(distance) < swipeDistance(56)) return;
@@ -289,6 +315,7 @@ function installEdgeBack() {
     '[role=slider], .tabs, .photo-album, .stage, .swatches, .gallery-strip, .swipe-chat, .divider, .grip';
   document.addEventListener('touchstart', event => {
     gesture = null;
+    if (event.touches.length !== 1) return;
     const point = event.touches[0], target = event.target;
     // A comfortable leading area, including message text, rather than a 28 px
     // edge. Vertical scrolling, selection, horizontal widgets and row actions

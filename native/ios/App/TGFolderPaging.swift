@@ -30,6 +30,29 @@ enum TGFolderSwipeMode: String, Sendable {
         return delta < 0 ? -elastic : elastic
     }
 
+    /// Keep a short tail after a flick. A page already at its destination
+    /// should not lock out the next gesture for another full animation.
+    static func duration(remaining: CGFloat, width: CGFloat, velocity: CGFloat) -> TimeInterval {
+        guard width > 0 else { return 0 }
+        let fraction = min(1, max(0, remaining / width))
+        let speed = min(1, abs(velocity) / (width * 4))
+        return 0.12 + Double(fraction) * (0.20 - 0.08 * Double(speed))
+    }
+
+    /// Only the x position and width follow a swipe on the chat list.
+    /// Both frames are in physical scroll content coordinates, including in RTL.
+    static func flatIndicator(from a: CGRect, to b: CGRect, progress: CGFloat) -> CGRect {
+        let t = min(1, max(0, progress))
+        return CGRect(x: a.minX + (b.minX - a.minX) * t, y: a.minY,
+                      width: a.width + (b.width - a.width) * t, height: a.height)
+    }
+
+    static func stripOffset(start: CGFloat, center: CGFloat, viewport: CGFloat, content: CGFloat,
+                            left: CGFloat, right: CGFloat, progress: CGFloat) -> CGFloat {
+        let end = max(-left, min(center - viewport / 2, content - viewport + right))
+        return start + (end - start) * min(1, max(0, progress))
+    }
+
     static func next<ID: Equatable>(_ ids: [ID], current: ID, distance: CGFloat, rtl: Bool) -> ID? {
         guard distance != 0, let index = ids.firstIndex(of: current) else { return nil }
         let target = index + ((distance < 0) != rtl ? 1 : -1)
@@ -248,12 +271,20 @@ private struct TGNextFolder: View {
     let rows: [TGChat]
     let modern: Bool
     let openChat: Int64?
+    let storyDeck: TGListStoryDeck
 
     var body: some View {
         VStack(spacing: 0) {
             if folder == nil, chats.archiveSummary.shown, theme.presentation.archiveRow {
-                TGArchiveRow(store: store, summary: chats.archiveSummary, modern: modern)
-                    .padding(.horizontal, modern ? 16 : 0)
+                Group {
+                    if modern {
+                        TGArchiveRow(store: store, summary: chats.archiveSummary, modern: true)
+                            .tgChatSeparator(theme, inset: inset)
+                            .padding(.leading, 16).padding(.trailing, 14)
+                    } else {
+                        TGArchiveRow(store: store, summary: chats.archiveSummary, modern: false)
+                    }
+                }
                     .background(store.listOptions.pinnedBackground ? theme.pinnedFill : .clear)
             }
             if rows.isEmpty {
@@ -268,14 +299,23 @@ private struct TGNextFolder: View {
                     if modern {
                         TGModernChatRow(store: store, looks: store.rowLooks, chat: chat, typing: chats.isTyping(chat.id),
                                         doing: chats.activity(chat.id, store.t), tags: tags, ring: color)
-                            .tgChatSeparator(theme, inset: inset, bottom: theme.listPadding(modern: true))
-                            .padding(.vertical, theme.listPadding(modern: true))
-                            .padding(.leading, 16).padding(.trailing, 14)
                     } else {
                         TGChatRow(store: store, looks: store.rowLooks, chat: chat, typing: chats.isTyping(chat.id),
                                   doing: chats.activity(chat.id, store.t), tags: tags, ring: color)
                     }
                 }
+                // Keep the text column and overlays in exactly the same place
+                // as the real row that replaces this inert page at completion.
+                .padding(.trailing, chat.botHasMainApp ? 80 : 0)
+                .overlay(alignment: .leading) {
+                    if theme.presentation.listAvatars {
+                        TGListStoryRing(deck: storyDeck, chat: chat, modern: modern)
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if chat.botHasMainApp { TGOpenBotApp(store: store, peer: chat.id, name: chat.name) }
+                }
+                .modifier(TGFolderInsets(theme: theme, inset: inset, modern: modern))
                 .background(color)
             }
             Spacer(minLength: 0)
@@ -293,12 +333,31 @@ private struct TGNextFolder: View {
 }
 
 @available(iOS 17.0, *)
+private struct TGFolderInsets: ViewModifier {
+    let theme: TGTheme
+    let inset: CGFloat
+    let modern: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if modern {
+            let room = theme.listPadding(modern: true)
+            content.tgChatSeparator(theme, inset: inset, bottom: room)
+                .padding(.vertical, room)
+                .padding(.leading, 16).padding(.trailing, 14)
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 17.0, *)
 struct TGFolderPaging: UIViewRepresentable {
     let store: TGStore
     let chats: TGChatList
     let theme: TGTheme
     let modern: Bool
     let openChat: Int64?
+    let storyDeck: TGListStoryDeck
     let mode: TGFolderSwipeMode
     let rtl: Bool
     let enabled: Bool
@@ -318,6 +377,8 @@ struct TGFolderPaging: UIViewRepresentable {
         private var owner: String?
         private var ids: [Int64] = []
         private var size = CGSize.zero
+        private var incomingSign: CGFloat = 1
+        private var searchInset: CGFloat = 0
         private var settling = false
 
         override func didMoveToWindow() {
@@ -377,6 +438,7 @@ struct TGFolderPaging: UIViewRepresentable {
             return config.enabled && !config.store.locked && config.store.stage == .ready
                 && config.store.account == owner && config.store.revision == revision
                 && !config.chats.reorderingFolders && config.chats.selection.isEmpty
+                && size.width > 0 && size.height > 0
                 && list.bounds.size == size && config.chats.folderTabIDs == ids
         }
 
@@ -414,6 +476,14 @@ struct TGFolderPaging: UIViewRepresentable {
             let top = max(list.bounds.minY, ceil(convert(bounds, to: list).maxY * scale) / scale)
             let area = CGRect(x: list.bounds.minX, y: top, width: size.width, height: list.bounds.maxY - top)
             guard area.height > 0 else { return }
+            // The first section is the search field. Preserve its visible
+            // portion, never the offset of the old folder's conversations.
+            searchInset = 0
+            if config.modern, let table = list as? UICollectionView, table.numberOfSections > 1,
+               table.numberOfItems(inSection: 0) == 1,
+               let search = table.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)) {
+                searchInset = max(0, min(search.frame.height, list.contentOffset.y + list.adjustedContentInset.top))
+            }
             let panel = UIView(frame: list.convert(area, to: parent))
             panel.clipsToBounds = true
             panel.accessibilityElementsHidden = true
@@ -444,18 +514,23 @@ struct TGFolderPaging: UIViewRepresentable {
                     let rows = config.chats.previewRows(in: folder, limit: limit)
                     let view = UIHostingConfiguration {
                         TGNextFolder(store: config.store, chats: config.chats, theme: config.theme, folder: folder,
-                                     rows: rows, modern: config.modern, openChat: config.openChat)
+                                     rows: rows, modern: config.modern, openChat: config.openChat,
+                                     storyDeck: config.storyDeck)
                             .environment(\.layoutDirection, config.rtl ? .rightToLeft : .leftToRight)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }.margins(.all, 0).makeContentView()
-                    view.frame = CGRect(origin: .zero, size: CGSize(width: size.width, height: canvas.bounds.height + 400))
+                    view.frame = CGRect(origin: .zero, size: CGSize(width: size.width, height: canvas.bounds.height))
                     view.isUserInteractionEnabled = false
                     canvas.addSubview(view)
                     incoming = view
                 }
             }
-            let x = TGFolderSwipeMode.offset(distance, hasPage: next != nil, width: size.width)
+            let raw = TGFolderSwipeMode.offset(distance, hasPage: next != nil, width: size.width)
+            let scale = max(1, canvas.traitCollection.displayScale)
+            let x = (raw * scale).rounded() / scale
             let sign: CGFloat = distance < 0 ? 1 : -1
+            incomingSign = sign
             if !config.theme.reduceMotion {
                 config.lens?.followPage?(home, next ?? home, abs(x) / size.width)
             }
@@ -487,13 +562,17 @@ struct TGFolderPaging: UIViewRepresentable {
                 let change = pan.state == .ended && page != nil && page == destination &&
                     TGFolderSwipeMode.settles(distance: pan.delta, velocity: pan.speed, width: size.width,
                                               scale: config.theme.presentation.gestures.swipe(1))
-                let sign: CGFloat = pan.delta < 0 ? 1 : -1
+                // A last touch sample can cross zero without another .changed.
+                // Return the preview to the side where we actually drew it.
+                let sign = incomingSign
                 settling = true
                 let remaining = max(1, change ? size.width - abs(pan.delta) : abs(pan.delta))
                 let speed = min(3, abs(pan.speed) / remaining)
-                config.lens?.settlePage?(change ? (page ?? home) : home)
-                UIView.animate(withDuration: config.theme.reduceMotion ? 0.10 : 0.45, delay: 0,
-                               usingSpringWithDamping: 0.92, initialSpringVelocity: speed,
+                let duration = config.theme.reduceMotion ? 0.10 : TGFolderSwipeMode.duration(
+                    remaining: remaining, width: size.width, velocity: pan.speed)
+                config.lens?.settlePage?(change ? (page ?? home) : home, duration, speed)
+                UIView.animate(withDuration: duration, delay: 0,
+                               usingSpringWithDamping: 1, initialSpringVelocity: speed,
                                options: [.allowUserInteraction, .beginFromCurrentState]) {
                     if config.theme.reduceMotion {
                         self.previous?.alpha = change ? 0 : 1
@@ -511,9 +590,20 @@ struct TGFolderPaging: UIViewRepresentable {
                     TGHaptics.tap()
                     // The slide has already finished. Do not animate every row a
                     // second time or flash the outgoing list before the new layout.
+                    config.lens?.searchInset = self.searchInset
                     config.chats.folder = id == 0 ? nil : id
                     DispatchQueue.main.async { [weak self, weak canvas] in
                         guard let self, let canvas, self.canvas === canvas else { return }
+                        // The header can receive its SwiftUI scroll request one
+                        // layout later. Align the real rows before uncovering
+                        // them, without showing the old folder's scroll depth.
+                        if let list = self.list, config.modern, self.valid, (config.chats.folder ?? 0) == id {
+                            let y = self.searchInset - list.adjustedContentInset.top
+                            if abs(list.contentOffset.y - y) > 0.5 {
+                                list.setContentOffset(CGPoint(x: list.contentOffset.x, y: y), animated: false)
+                                list.layoutIfNeeded()
+                            }
+                        }
                         self.clear()
                     }
                 }
@@ -522,7 +612,7 @@ struct TGFolderPaging: UIViewRepresentable {
         }
 
         private func clear() {
-            if canvas != nil, !settling { configuration?.lens?.settlePage?(home) }
+            if canvas != nil, !settling { configuration?.lens?.settlePage?(home, 0.16, 0) }
             canvas?.removeFromSuperview()
             canvas = nil
             previous = nil
@@ -548,189 +638,88 @@ extension View {
     }
 }
 
-/// Register live tab geometry without publishing every scroll offset back to SwiftUI.
-/// The selected tab alone lifts. The rest of the strip remains a normal ScrollView.
+/// The labels stay in SwiftUI. The segmented control tracks a finger on
+/// the strip, while list pagination only moves a flat selection underneath.
 @available(iOS 17.0, *)
 @MainActor final class TGFolderLens: ObservableObject {
-    @Published fileprivate(set) var raised = false
+    var searchInset: CGFloat = 0
+    // A native swipe already centred the destination. A second spring from the
+    // SwiftUI reader after switching pages causes a visible sideways kick.
+    fileprivate var centred: Int64?
+    func consumeCentre(_ id: Int64) -> Bool {
+        defer { centred = nil }
+        return centred == id
+    }
     fileprivate var followPage: ((Int64, Int64, CGFloat) -> Void)?
-    fileprivate var settlePage: ((Int64) -> Void)?
-    fileprivate let slots = NSHashTable<TGFolderSlot.Marker>.weakObjects()
+    fileprivate var settlePage: ((Int64, TimeInterval, CGFloat) -> Void)?
 }
 
 @available(iOS 17.0, *)
-struct TGFolderSlot: UIViewRepresentable {
-    let lens: TGFolderLens
-    let id: Int64
-
-    final class Marker: UIView {
-        var key: Int64 = 0
-        weak var lens: TGFolderLens?
-        weak var strip: UIScrollView?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            strip = nil
-            guard window != nil else { return }
-            var parent = superview
-            while let view = parent {
-                if let scroll = view as? UIScrollView {
-                    strip = scroll
-                    break
-                }
-                parent = view.superview
-            }
-        }
-    }
-
-    func makeUIView(context: Context) -> Marker {
-        let marker = Marker()
-        marker.isUserInteractionEnabled = false
-        return marker
-    }
-
-    func updateUIView(_ marker: Marker, context: Context) {
-        marker.key = id
-        if marker.lens !== lens {
-            marker.lens?.slots.remove(marker)
-            marker.lens = lens
-            lens.slots.add(marker)
-        }
-    }
-
-    static func dismantleUIView(_ marker: Marker, coordinator: ()) {
-        marker.lens?.slots.remove(marker)
+struct TGFolderSlot: PreferenceKey {
+    static var defaultValue: [Int64: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [Int64: Anchor<CGRect>], nextValue: () -> [Int64: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
     }
 }
 
-/// Place the lifted glass outside the clipped capsule. Its label, counts, menu
-/// and accessibility element stay in the original button in the folder strip.
+/// SwiftUI menus, custom emoji, counters and the reordering handles keep
+/// their original measurements. UIKit owns tracking and the glass physics.
 @available(iOS 26.0, *)
 struct TGFolderGlass: UIViewRepresentable {
     let lens: TGFolderLens
     let chats: TGChatList
+    let ids: [Int64]
+    let frames: [Int64: CGRect]
     let selected: Int64
     let threshold: CGFloat
     let spring: Animation?
-    let enabled: Bool
+    let color: UIColor
+    let rtl: Bool
 
-    final class Host: UIView, UIGestureRecognizerDelegate {
+    final class Host: UISegmentedControl, UIGestureRecognizerDelegate {
         private var configuration: TGFolderGlass?
         private weak var strip: UIScrollView?
-        private var ticket = 0
-        private var dragging = false
-        private var paging = false
-        private var origin: CGRect = .zero
+        private let flat = UIView()
+        private var initialOffset: CGFloat = 0
+        private var initialTab: Int64?
         private var landing: Int64?
-        private let bubble: UIVisualEffectView = {
-            let effect = UIGlassEffect(style: .clear)
-            effect.isInteractive = true
-            let view = UIVisualEffectView(effect: effect)
-            view.cornerConfiguration = .capsule()
-            view.isUserInteractionEnabled = false
-            view.isHidden = true
-            return view
-        }()
+        private var serial = 0
+        // This recognizer arbitrates with the strip scroll view. It never
+        // changes the visual state or forwards a synthetic touch.
         private lazy var pan: TGFolderPan = {
-            let pan = TGFolderPan(target: self, action: #selector(trackFolder(_:)))
+            let pan = TGFolderPan(target: nil, action: nil)
             pan.delegate = self
+            pan.cancelsTouchesInView = false
             pan.delaysTouchesBegan = false
-            pan.down = { [weak self] _ in self?.lift() }
-            pan.released = { [weak self] in self?.release() }
             return pan
         }()
 
-        private var slots: [TGFolderSlot.Marker] {
-            guard let configuration, window != nil else { return [] }
-            return configuration.lens.slots.allObjects.filter { $0.window === window && !$0.bounds.isEmpty }
-        }
-
-        private func frame(for key: Int64) -> CGRect? {
-            guard let slot = slots.first(where: { $0.key == key }) else { return nil }
-            return slot.convert(slot.bounds, to: self)
+        func install() {
+            accessibilityElementsHidden = true
+            addTarget(self, action: #selector(changed), for: .valueChanged)
+            flat.isUserInteractionEnabled = false
+            flat.isHidden = true
+            addSubview(flat)
+            addGestureRecognizer(pan)
         }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window == nil { uninstall() }
-            else { setNeedsLayout() }
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            guard let configuration, configuration.enabled, let slot = slots.first(where: { $0.key == configuration.selected }),
-                  let scroll = slot.strip, scroll !== strip else { return }
-            strip?.removeGestureRecognizer(pan)
-            strip = scroll
-            scroll.addGestureRecognizer(pan)
-        }
-
-        func uninstall() {
-            ticket &+= 1
-            dragging = false
-            paging = false
-            landing = nil
-            strip?.removeGestureRecognizer(pan)
             strip = nil
-            bubble.isHidden = true
-            if let lens = configuration?.lens, lens.raised {
-                DispatchQueue.main.async { lens.raised = false }
+            guard window != nil else { finish(); return }
+            var parent = superview
+            while let view = parent {
+                if let scroll = view as? UIScrollView { strip = scroll; return }
+                parent = view.superview
             }
         }
 
-        func update(_ next: TGFolderGlass) {
-            let before = configuration?.selected
-            configuration = next
-            guard next.enabled else { uninstall(); return }
-            // Keep the glass on the stationary strip while both lists move.
-            // Only the two endpoint changes publish state to SwiftUI.
-            next.lens.followPage = { [weak self] from, to, progress in
-                guard let self, self.window != nil, !self.dragging, self.configuration?.enabled == true,
-                      let a = self.frame(for: from), let b = self.frame(for: to) else { return }
-                if !self.paging {
-                    guard from != to else { return }
-                    self.paging = true
-                    self.bubble.layer.removeAllAnimations()
-                    self.show(a)
-                }
-                let t = min(1, max(0, progress))
-                let width = min(self.bounds.width, a.width + (b.width - a.width) * t)
-                let x = min(max(0, a.midX + (b.midX - a.midX) * t - width / 2), self.bounds.width - width)
-                self.bubble.frame = CGRect(x: x, y: a.minY, width: width, height: a.height)
-            }
-            next.lens.settlePage = { [weak self] key in
-                guard let self, self.paging else { return }
-                self.paging = false
-                guard let target = self.frame(for: key) else { self.rest(); return }
-                self.landing = key
-                let current = self.ticket
-                self.animate(to: target, duration: 0.32)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.48) { [weak self] in
-                    guard let self, self.ticket == current else { return }
-                    self.rest()
-                }
-            }
-            if bubble.superview == nil { addSubview(bubble) }
-            pan.threshold = next.threshold
-            setNeedsLayout()
-            guard let before, before != next.selected, !dragging else { return }
-            // Motion generated by a swipe, a tap or an external folder change.
-            // Wait for this SwiftUI update before measuring the selected title.
-            guard landing != next.selected else { return }
-            let start = frame(for: before)
-            let current = ticket
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.ticket == current, let start, self.configuration?.selected == next.selected,
-                      self.window != nil, self.frame(for: next.selected) != nil else { return }
-                self.show(start)
-                self.snap(to: next.selected)
-            }
-        }
-
+        // A drag that starts on the selected item belongs to UIKit's selector.
+        // On unselected labels the scroll view still gets to scroll the strip.
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let config = configuration, config.enabled, !paging, !config.chats.reorderingFolders,
-                  !UIAccessibility.isVoiceOverRunning, strip?.isDecelerating == false,
-                  let rect = frame(for: config.selected) else { return false }
-            return rect.contains(touch.location(in: self))
+            guard let config = configuration, initialTab == nil, !UIAccessibility.isVoiceOverRunning,
+                  strip?.isDecelerating == false, let frame = config.frames[config.selected] else { return false }
+            return frame.contains(touch.location(in: self))
         }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer,
@@ -738,87 +727,125 @@ struct TGFolderGlass: UIViewRepresentable {
             other === strip?.panGestureRecognizer
         }
 
-        private func show(_ rect: CGRect) {
-            ticket &+= 1
-            landing = nil
-            configuration?.lens.raised = true
-            if bubble.isHidden {
-                bubble.frame = rect
-                bubble.isHidden = false
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other.view === self || other.view?.isDescendant(of: self) == true
+        }
+
+        @objc private func changed() {
+            guard let config = configuration, window != nil, !config.chats.reorderingFolders, initialTab == nil,
+                  config.ids == config.chats.folderTabIDs, config.ids.indices.contains(selectedSegmentIndex) else { return }
+            let key = config.ids[selectedSegmentIndex]
+            guard key != config.selected else { return }
+            TGHaptics.tap()
+            withAnimation(config.spring) { config.chats.folder = key == 0 ? nil : key }
+        }
+
+        func update(_ next: TGFolderGlass) {
+            let previous = configuration
+            configuration = next
+            pan.threshold = next.threshold
+            guard !next.ids.isEmpty, let index = next.ids.firstIndex(of: next.selected) else { return }
+            let relayout = next.ids != previous?.ids || next.frames != previous?.frames || next.rtl != previous?.rtl
+            if relayout || previous?.color != next.color {
+                if initialTab != nil { finish() }
+                UIView.performWithoutAnimation {
+                    self.semanticContentAttribute = next.rtl ? .forceRightToLeft : .forceLeftToRight
+                    if self.numberOfSegments != next.ids.count {
+                        self.removeAllSegments()
+                        for i in next.ids.indices { self.insertSegment(withTitle: " ", at: i, animated: false) }
+                    }
+                    for (i, id) in next.ids.enumerated() {
+                        if let frame = next.frames[id] {
+                            let extra: CGFloat = i == 0 || i == next.ids.count - 1 ? 3 : 0
+                            self.setWidth(frame.width + extra, forSegmentAt: i)
+                        }
+                    }
+                    self.selectedSegmentTintColor = next.color
+                    self.flat.backgroundColor = next.color
+                }
             }
-        }
-
-        private func animate(to rect: CGRect, duration: TimeInterval) {
-            UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 0.79,
-                           initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.bubble.frame = rect
+            if landing == next.selected { finish() }
+            if initialTab == nil, !isTracking, selectedSegmentIndex != index {
+                UIView.performWithoutAnimation { self.selectedSegmentIndex = index; self.layoutIfNeeded() }
             }
+            next.lens.followPage = { [weak self] from, to, progress in self?.follow(from, to, progress) }
+            next.lens.settlePage = { [weak self] key, duration, speed in self?.settle(key, duration, speed) }
         }
 
-        private func lift() {
-            guard let config = configuration, let rect = frame(for: config.selected) else { return }
-            dragging = true
-            origin = rect
-            show(rect)
-            animate(to: rect.insetBy(dx: -4, dy: -6), duration: 0.22)
+        private func scroll(to id: Int64, frame: CGRect, progress: CGFloat) {
+            guard let strip else { return }
+            let offset = id == initialTab ? initialOffset : TGFolderSwipeMode.stripOffset(
+                start: initialOffset, center: frame.midX, viewport: strip.bounds.width, content: strip.contentSize.width,
+                left: strip.adjustedContentInset.left, right: strip.adjustedContentInset.right, progress: progress)
+            if abs(strip.contentOffset.x - offset) > 0.01 { strip.contentOffset.x = offset }
         }
 
-        private func release() {
-            guard dragging, let config = configuration else { return }
-            dragging = false
-            snap(to: config.selected)
+        private func follow(_ from: Int64, _ to: Int64, _ progress: CGFloat) {
+            guard let config = configuration, window != nil, !isTracking, config.selected == from,
+                  let a = config.frames[from], let b = config.frames[to] else { return }
+            if initialTab == nil || landing != nil {
+                guard from != to else { return }
+                serial &+= 1
+                initialTab = from
+                landing = nil
+                initialOffset = strip?.contentOffset.x ?? 0
+                flat.layer.removeAllAnimations()
+                flat.layer.cornerRadius = a.height / 2
+                bringSubviewToFront(flat)
+                UIView.performWithoutAnimation {
+                    self.selectedSegmentIndex = UISegmentedControl.noSegment
+                    self.layoutIfNeeded()
+                    self.flat.isHidden = false
+                    self.isUserInteractionEnabled = false
+                }
+            }
+            let t = min(1, max(0, progress))
+            scroll(to: to, frame: b, progress: t)
+            flat.frame = TGFolderSwipeMode.flatIndicator(from: a, to: b, progress: t)
         }
 
-        private func snap(to key: Int64) {
-            guard let target = frame(for: key) else { rest(); return }
+        private func settle(_ key: Int64, _ duration: TimeInterval, _ speed: CGFloat) {
+            guard initialTab != nil, let frame = configuration?.frames[key] else { return }
             landing = key
-            let current = ticket
-            animate(to: target.insetBy(dx: -4, dy: -6), duration: 0.28)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                guard let self, self.ticket == current else { return }
-                self.animate(to: self.frame(for: key) ?? target, duration: 0.18)
+            configuration?.lens.centred = key == initialTab ? nil : key
+            let current = serial
+            UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: speed,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.scroll(to: key, frame: frame, progress: 1)
+                self.flat.frame = frame
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                guard let self, self.ticket == current else { return }
-                self.rest()
+            // The chat list commits selection on completion. Also restore the
+            // native control after a cancelled swipe (no state change).
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.06) { [weak self] in
+                guard let self, self.serial == current else { return }
+                self.finish()
             }
         }
 
-        private func rest() {
-            bubble.isHidden = true
+        private func finish() {
+            serial &+= 1
+            if configuration?.selected != landing { configuration?.lens.centred = nil }
+            initialTab = nil
             landing = nil
-            configuration?.lens.raised = false
-        }
-
-        @objc private func trackFolder(_ gesture: TGFolderPan) {
-            guard let config = configuration, config.enabled, dragging, !config.chats.reorderingFolders else { return }
-            let x = min(bounds.maxX, max(0, origin.midX + gesture.delta))
-            let positions = slots.map { ($0.key, $0.convert($0.bounds, to: self)) }
-            guard let nearest = positions.min(by: { abs($0.1.midX - x) < abs($1.1.midX - x) }) else { return }
-            switch gesture.state {
-            case .began, .changed:
-                let rect = nearest.1.insetBy(dx: -4, dy: -6)
-                let center = min(bounds.width - rect.width / 2, max(rect.width / 2, x))
-                bubble.layer.removeAllAnimations()
-                bubble.frame = CGRect(x: center - rect.width / 2, y: rect.minY, width: rect.width, height: rect.height)
-            case .ended:
-                guard config.chats.folderTabIDs.contains(nearest.0) else { release(); return }
-                dragging = false
-                snap(to: nearest.0)
-                guard nearest.0 != config.selected else { return }
-                TGHaptics.tap()
-                withAnimation(config.spring) { config.chats.folder = nearest.0 == 0 ? nil : nearest.0 }
-            default: release()
-            }
+            flat.layer.removeAllAnimations()
+            flat.isHidden = true
+            isUserInteractionEnabled = true
+            guard let config = configuration, let index = config.ids.firstIndex(of: config.selected),
+                  index < numberOfSegments else { return }
+            UIView.performWithoutAnimation { self.selectedSegmentIndex = index; self.layoutIfNeeded() }
         }
     }
 
     func makeUIView(context: Context) -> Host {
-        let host = Host()
-        host.isUserInteractionEnabled = false
-        host.accessibilityElementsHidden = true
-        return host
+        let control = Host(frame: .zero)
+        control.install()
+        return control
     }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Host, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
     func updateUIView(_ host: Host, context: Context) { host.update(self) }
-    static func dismantleUIView(_ host: Host, coordinator: ()) { host.uninstall() }
 }

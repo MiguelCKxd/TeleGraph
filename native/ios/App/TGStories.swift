@@ -379,7 +379,10 @@ final class TGStories: ObservableObject {
 
     /// Opens the viewer at someone's first story not seen yet.
     func open(_ index: Int) {
-        guard let groups, groups.indices.contains(index), !groups[index].stories.isEmpty else { return }
+        guard current(), let groups, groups.indices.contains(index), !groups[index].stories.isEmpty else { return }
+        // A refresh launched by the tab may finish after the viewer opens.
+        // Its indices (and a typed reply) belong to the feed selected here.
+        feed &+= 1
         leaving = nil
         position = TGStoryPosition(group: index, story: groups[index].start)
         viewing = true
@@ -447,12 +450,20 @@ final class TGStories: ObservableObject {
     /// The story showing was seen (the photo loaded or the video started): marked once, for others only.
     func read(_ group: TGStoryGroup, _ story: TGStory) {
         let key = "\(group.peer)/\(story.id)"
-        guard let account, current(), !seen.contains(key) else { return }
-        seen.insert(key)
-        if !group.own, story.id > group.readMax {
-            Self.viewed.send((account, group.peer, story.id))
+        guard let account, current(), viewing, !group.own,
+              currentGroup?.peer == group.peer, currentStory?.id == story.id,
+              seen.insert(key).inserted else { return }
+        Task {
+            // Suppress duplicate readiness callbacks while in flight. If the
+            // request failed, a later actual viewing can try again.
+            guard await call({
+                try await api.storyRead(account: .string(account), peer: Self.number(group.peer), id: Self.number(story.id))
+            }) != nil else {
+                seen.remove(key)
+                return
+            }
+            if story.id > group.readMax { Self.viewed.send((account, group.peer, story.id)) }
         }
-        Task { _ = await call { try await api.storyRead(account: .string(account), peer: Self.number(group.peer), id: Self.number(story.id)) } }
     }
 
     private func locate(_ peer: Int64, _ id: Int64) -> (Int, Int)? {

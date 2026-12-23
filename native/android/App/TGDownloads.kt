@@ -138,7 +138,8 @@ class TGDownloads(private val store: TGStore, private val scope: CoroutineScope)
     private var ownerRevision = -1
     private var revision = -1L
     /** What to do with a download once it is ready (open, save, share). */
-    private val pending = mutableMapOf<String, String>()
+    private data class Waiting(val attempt: Any?, val action: String)
+    private val pending = mutableMapOf<String, Waiting>()
 
     private fun context(): Boolean = store.state.value.let { !it.locked && it.stage == TGStage.READY && it.account != null }
     private fun revisionNow() = store.state.value.revision
@@ -192,7 +193,12 @@ class TGDownloads(private val store: TGStore, private val scope: CoroutineScope)
 
     /** Ready downloads that have an action waiting (downloads.js draw()); the caller runs them. */
     private fun settle(): List<Pair<TGDownload, String>> =
-        mutable.value.items.filter { it.state == "ready" }.mapNotNull { item -> pending.remove(item.id)?.let { item to it } }
+        mutable.value.items.mapNotNull { item ->
+            val waiting = pending[item.id] ?: return@mapNotNull null
+            if (waiting.attempt == item.attempt && item.state in setOf("queued", "downloading")) return@mapNotNull null
+            pending.remove(item.id)
+            if (waiting.attempt == item.attempt && item.state == "ready") item to waiting.action else null
+        }
 
     /** The panel, with the latest state. */
     fun show() {
@@ -234,10 +240,12 @@ class TGDownloads(private val store: TGStore, private val scope: CoroutineScope)
             val answer = message.filename?.let { api.downloadStart(peer = peer, id = message.id, account = account, name = it) }
                 ?: api.downloadStart(peer = peer, id = message.id, account = account)
             if (started != revisionNow()) return
-            val item = TGDownload.from(answer) ?: return
+            val item = TGDownload.from(answer)?.takeIf { it.account == account } ?: return
             val ready = synchronized(lock) {
                 accept(item)
-                if (item.state in setOf("queued", "downloading", "ready")) pending[item.id] = action
+                val live = mutable.value.items.firstOrNull { it.id == item.id }
+                if (live != null && live.attempt == item.attempt && live.state in setOf("queued", "downloading", "ready"))
+                    pending[item.id] = Waiting(item.attempt, action)
                 settle()
             }
             mutable.update { it.copy(notice = null) }
@@ -253,8 +261,9 @@ class TGDownloads(private val store: TGStore, private val scope: CoroutineScope)
 
     /** pause, resume, cancel, retry, dismiss or delete. */
     suspend fun control(item: TGDownload, action: String) {
-        if (!context()) return
-        val account = owner ?: return
+        if (!context() || owner != item.account || store.state.value.account != item.account || ownerRevision != revisionNow()) return
+        val account = item.account
+        if (state.value.items.none { it.id == item.id && it.attempt == item.attempt }) return
         synchronized(lock) { pending.remove(item.id) }
         val started = revisionNow()
         val attempt = item.attempt ?: Unset
@@ -281,11 +290,12 @@ class TGDownloads(private val store: TGStore, private val scope: CoroutineScope)
 
     /** file (open with the system), save, save_gallery or share a finished download. */
     suspend fun open(item: TGDownload, action: String) {
-        if (!context()) return
-        val account = owner ?: return
+        if (!context() || owner != item.account || store.state.value.account != item.account || ownerRevision != revisionNow()) return
+        val account = item.account
+        if (state.value.items.none { it.id == item.id && it.attempt == item.attempt && it.state == "ready" }) return
         val started = revisionNow()
         try {
-            val answer = api.downloadOpen(id = item.id, action = action, account = account) as? JSONObject ?: JSONObject()
+            val answer = api.downloadOpen(id = item.id, action = action, account = account, attempt = item.attempt ?: Unset) as? JSONObject ?: JSONObject()
             if (started != revisionNow()) return
             if (answer.optBoolean("cancelled")) return  // the system's picker was closed
             when {

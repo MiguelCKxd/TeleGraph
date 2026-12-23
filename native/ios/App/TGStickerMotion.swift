@@ -83,6 +83,7 @@ enum TGStickerMotion {
     static func isStill(_ url: URL) -> Bool { still.object(forKey: url as NSURL) != nil }
 
     static func load(_ url: URL, size: Int) async -> Loop? {
+        guard !Task.isCancelled else { return nil }
         let key = "\(url.absoluteString)@\(size)"
         if let result = cache.object(forKey: key as NSString) { return result }
         guard still.object(forKey: url as NSURL) == nil else { return nil }
@@ -294,6 +295,7 @@ struct TGStickerFrames<Content: View>: View {
         // A failed download leaves no loop. A tap must try the same URL again.
         // On success a replay simply reuses the already decoded frames.
         .task(id: Playback(source: source, replay: replay)) {
+            guard !Task.isCancelled else { return }
             guard let source else { loaded = nil; return }
             if loaded?.0 == source { return }
             if let known = TGStickerMotion.cached(source.url, size: source.size) {
@@ -372,6 +374,7 @@ struct TGMessageEffect: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: trigger) {
+            guard !Task.isCancelled else { return }
             effect = nil
             guard let trigger else { return }
             let api = store.client.bound(to: trigger.owner)

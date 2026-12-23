@@ -56,7 +56,9 @@ final class TGListStoryDeck: ObservableObject {
         await owner.refresh(passive: true)
         guard self.owner === owner else { return }
         loading = false
-        if Task.isCancelled { lastRequest = nil }
+        // A failed first fetch leaves groups nil. A valid empty feed is [].
+        // Allow a pull or reconnect to retry after an initial failure.
+        if Task.isCancelled || owner.groups == nil { lastRequest = nil }
     }
 
     func open(_ peer: Int64, source: Namespace.ID) {
@@ -96,9 +98,13 @@ struct TGListStorySource: View {
                 guard phase == .active, !store.locked, store.connection != "offline",
                       theme.presentation.listAvatars || showHeader else { return }
                 deck.bind(stories)
+                var backoff = 15
                 while !Task.isCancelled {
                     await deck.refresh()
-                    do { try await Task.sleep(for: .seconds(360)) } catch { break }
+                    let missing = stories.groups == nil
+                    let delay = missing ? backoff : 360
+                    backoff = missing ? min(360, backoff * 2) : 15
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { break }
                 }
             }
             .fullScreenCover(isPresented: $stories.viewing, onDismiss: {

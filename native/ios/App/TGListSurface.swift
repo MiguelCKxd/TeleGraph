@@ -27,6 +27,7 @@ final class TGPinCoverage: ObservableObject {
     let search = TGSearchPlacement()
     @Published private(set) var fraction: CGFloat = 0
     private var bottoms: [UUID: CGFloat] = [:]
+    private var visibleEnd: CGFloat?
     private var topInset: CGFloat = 0
     private var offset: CGFloat = 0
 
@@ -38,8 +39,19 @@ final class TGPinCoverage: ObservableObject {
     }
 
     func row(_ id: UUID, bottom: CGFloat?) {
+        let old = bottoms[id]
+        guard old != bottom else { return }
         bottoms[id] = bottom
-        start.cover(to: bottoms.values.max() ?? 0)
+        // Only the lowest visible pin affects the underlay and the material.
+        // Moving all other rows in the same frame can skip this work.
+        let previous = visibleEnd
+        if let bottom, bottom >= (previous ?? -.infinity) {
+            visibleEnd = bottom
+        } else if old == previous {
+            visibleEnd = bottoms.values.max()
+        }
+        guard previous != visibleEnd else { return }
+        start.cover(to: visibleEnd ?? 0)
         update()
     }
 
@@ -47,7 +59,7 @@ final class TGPinCoverage: ObservableObject {
         // Telegram-iOS ChatListNode.currentPinnedScrollFraction: blend according to the last
         // visible pinned row's bottom edge as it passes behind the navigation bar.
         let next: CGFloat
-        if let end = bottoms.values.max() {
+        if let end = visibleEnd {
             next = topInset > 0 ? min(1, max(0, (end + offset) / topInset)) : (end > 0 ? 1 : 0)
         } else {
             next = 0
@@ -61,6 +73,7 @@ final class TGPinCoverage: ObservableObject {
 @MainActor
 private final class TGPinSample {
     let id = UUID()
+    var visible = false
     var last: CGFloat?
 }
 
@@ -78,9 +91,12 @@ struct TGPinMarker: View {
                 // underlay when painting beside them, including after swapping panes.
                 if outer.leading + outer.trailing > 0 { return proxy.frame(in: .global).maxY }
                 return min(260, proxy.frame(in: .named(Self.space)).maxY.rounded(.up))
-            } action: { sample.last = $0; edge.row(sample.id, bottom: $0) }
-            .onAppear { edge.row(sample.id, bottom: sample.last) }
-            .onDisappear { edge.row(sample.id, bottom: nil) }
+            } action: { bottom in
+                sample.last = bottom
+                if sample.visible { edge.row(sample.id, bottom: bottom) }
+            }
+            .onAppear { sample.visible = true; edge.row(sample.id, bottom: sample.last) }
+            .onDisappear { sample.visible = false; edge.row(sample.id, bottom: nil) }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

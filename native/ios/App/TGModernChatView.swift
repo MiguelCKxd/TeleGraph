@@ -5,6 +5,14 @@
 // composer is a round field with a round «send». As native/android/App/TGModernChatView.kt.
 import SwiftUI
 
+/// Forward just the mode, keeping keyboard frame changes local to the composer.
+private struct TGCompactPhoneComposer: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 @available(iOS 17.0, *)
 struct TGModernChatScreen: View {
     @Environment(\.tgWindowWide) private var wideWindows
@@ -54,6 +62,7 @@ struct TGModernChatScreen: View {
     @State private var deleting = false
     /// 5.1: the keyboard's height kept while the sticker panel stands in for it (TGKeyboardHold).
     @State private var keyboardHold: CGFloat = 0
+    @State private var compactComposer = false
     @Namespace private var hero
     /// 5.1 (M23): a chat photo grows into the viewer and the viewer shrinks back into the tile of the page it closes
     /// on (iOS 18 and later; not with Reduce Motion, where the viewer fades as before).
@@ -264,7 +273,7 @@ struct TGModernChatScreen: View {
                 let look = TGRowLook(store)
                 // 5.1: 2 points inside a run of one author's messages, 8 between runs (TGChatRows.run).
                 TGConversationList(conversation: conversation, menuHost: messageMenu, spacing: 2,
-                                   padding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)) { line in
+                                   padding: EdgeInsets(top: 8, leading: 10, bottom: compactComposer ? 2 : 8, trailing: 10)) { line in
                     switch line {
                     case .message(let message):
                         // 5.1: one structure while choosing or not: only the mark's slot comes and goes, and the
@@ -299,6 +308,9 @@ struct TGModernChatScreen: View {
                                     if !selecting {
                                         TGModernRowActions(message: message, chat: chat, choices: conversation.reactionChoices,
                                                            pinned: conversation.isPinned(message.id), language: store.language,
+                                                           canReply: conversation.canReply,
+                                                           canQuote: conversation.editing == nil && conversation.attachments.isEmpty
+                                                               && conversation.discussion == nil && !conversation.preview,
                                                            menuOrder: theme.presentation.menuCSV["menu_message"],
                                                            react: { react(message, $0) }, actions: { actions(message) })
                                             .equatable()
@@ -353,7 +365,9 @@ struct TGModernChatScreen: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Group { if !mine {
+            // A post starts with the channel id until comments resolves
+            // the discussion group. Never compose into that placeholder.
+            Group { if !mine || conversation.awaitingThread {
                 TGComposerShell(store: store, modern: true)
             } else {
                 if conversation.finding {
@@ -388,6 +402,7 @@ struct TGModernChatScreen: View {
         }
         .modifier(TGSavedShelf(store: store, mode: saved, peer: isSaved && mine ? whole.id : nil,
                                modern: true, focusRevision: conversation.focusRevision))
+        .onPreferenceChange(TGCompactPhoneComposer.self) { compactComposer = $0 }
         .tgKeyboardHeld($keyboardHold)
         .onPreferenceChange(TGStickerExpanded.self) { expandedPicker = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
@@ -486,7 +501,7 @@ struct TGModernChatScreen: View {
                     }
                     .menuOrder(layout.custom ? .fixed : .automatic)
                     .foregroundStyle(theme.controlStrongStyle)
-                    .disabled(!mine)
+                    .disabled(!mine || conversation.awaitingThread)
                     .accessibilityLabel(store.t("More options"))
                 }
             }
@@ -705,6 +720,8 @@ private struct TGModernRowActions: View, Equatable {
     let choices: [String]
     let pinned: Bool
     let language: String
+    let canReply: Bool
+    let canQuote: Bool
     let menuOrder: String?
     let react: (String) -> Void
     let actions: () -> [TGMessageAction]
@@ -713,6 +730,8 @@ private struct TGModernRowActions: View, Equatable {
         lhs.message == rhs.message && lhs.choices == rhs.choices && lhs.pinned == rhs.pinned && lhs.language == rhs.language && lhs.menuOrder == rhs.menuOrder
             && lhs.chat.id == rhs.chat.id && lhs.chat.kind == rhs.chat.kind && lhs.chat.deleteLocal == rhs.chat.deleteLocal
             && lhs.chat.deleteReceived == rhs.chat.deleteReceived
+            && lhs.chat.protected == rhs.chat.protected && lhs.chat.isSelf == rhs.chat.isSelf
+            && lhs.canReply == rhs.canReply && lhs.canQuote == rhs.canQuote
     }
 
     var body: some View {
@@ -735,7 +754,7 @@ struct TGModernMessageView: View, Equatable {
     // Only the interactive bubble is equatable. Menu and accessibility actions
     // stay outside, as their availability depends on the conversation as well.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat.drawsMessagesAs(rhs.chat)
+        lhs.message == rhs.message && lhs.replied == rhs.replied && lhs.chat.drawsMessagesAs(rhs.chat) && lhs.chat.isSelf == rhs.chat.isSelf
             && lhs.translation == rhs.translation && lhs.showsOriginal == rhs.showsOriginal && lhs.picked == rhs.picked
             && lhs.look == rhs.look && lhs.top == rhs.top && lhs.bottom == rhs.bottom
     }
@@ -1152,6 +1171,11 @@ struct TGModernComposer: View {
     @State private var text = ""
     @State private var focused = false
 
+    private var compactKeyboard: Bool {
+        stickerVertical == .compact && UIDevice.current.userInterfaceIdiom == .phone
+            && !TGMac.running && keyboardLift > 0 && focused && hold == 0 && stickerHeight == nil
+    }
+
     private var restingAdjustment: CGFloat {
         guard UIDevice.current.userInterfaceIdiom == .phone, stickerVertical == .regular,
               theme.glassBars, !TGMac.running, !typeSize.isAccessibilitySize,
@@ -1202,7 +1226,8 @@ struct TGModernComposer: View {
     var body: some View {
         let target = conversation.replyTarget(store)
         let ready = conversation.canSubmit
-        VStack(spacing: 6) {
+        let inset: CGFloat = compactKeyboard ? 0 : 6
+        VStack(spacing: compactKeyboard ? 4 : 6) {
             if conversation.composesAttachments { TGModernAttachmentsBar(store: store, conversation: conversation) }
             TGComposerPreview(store: store, conversation: conversation, modern: true).padding(.horizontal, 12)
             TGStickerSuggestions(store: store, conversation: conversation, focused: focused,
@@ -1328,10 +1353,11 @@ struct TGModernComposer: View {
             TGReplyKeyboardPanel(store: store, conversation: conversation, modern: true)
         }
         .modifier(TGReplyKeyboardFollow(conversation: conversation, focused: $focused))
-        .padding(.horizontal, 8).padding(.vertical, 6)
+        .padding(.horizontal, 8).padding(.vertical, inset)
+        .preference(key: TGCompactPhoneComposer.self, value: compactKeyboard)
         .background(theme.glassBars ? AnyShapeStyle(Color.clear) : theme.barFill)
         .modifier(TGComposerText(conversation: conversation, text: $text, focus: $focused))
-        .modifier(TGKeyboardDismiss(store: store, focused: $focused, peer: chat.id, modern: true))
+        .modifier(TGKeyboardDismiss(store: store, focused: $focused, peer: chat.id, modern: true, inlineInset: inset))
         .modifier(TGKeyboardHold(toolOpen: conversation.tool != nil, lift: $keyboardLift, hold: $hold))
         .modifier(TGStickerDock(store: store, conversation: conversation, modern: true,
                                 height: $stickerHeight, focused: $focused, lift: keyboardLift))

@@ -375,6 +375,27 @@ window.tgNews = (() => {
     if (!live(p) || p.query === query) return;
     refresh(p, false);
   }
+  // Keep the post under the reader when a cached first page is replaced.
+  // Never reuse an anchor for a different tab, account, query or filter.
+  function keptPosition(p) {
+    if (p.scroll.scrollTop <= 0 || !p.rows.size) return null;
+    const frame = p.scroll.getBoundingClientRect(), anchors = [];
+    for (const [key, {rail}] of p.rows) {
+      if (rail.hidden) continue;
+      const rect = rail.getBoundingClientRect();
+      if (rect.top >= frame.bottom) break;
+      if (rect.bottom > frame.top) anchors.push([key, rect.top]);
+    }
+    return () => {
+      for (const [key, top] of anchors) {
+        const node = p.rows.get(key)?.rail;
+        if (!node || node.hidden) continue;
+        const delta = node.getBoundingClientRect().top - top;
+        if (Math.abs(delta) >= 1) p.scroll.scrollTop += delta;
+        return;
+      }
+    };
+  }
   function clearPosts(p) {
     p.cancelLayout?.();
     p.observer?.disconnect();
@@ -1019,10 +1040,12 @@ window.tgNews = (() => {
       const result = await api('news_page',args,request.signal);
       if (p.request !== request || !live(p)) return;
       p.retried = false;
+      const restore = p.first && keptPosition(p);
       if (p.first && result?.cached) {
         clearPosts(p);
         appendRows(p,result);
         setStatus(p, 'Showing saved news', 'Reintentar');
+        if (restore) restore();
         return;
       }
       if (p.first && p.feed.childElementCount) {
@@ -1046,6 +1069,7 @@ window.tgNews = (() => {
         (Array.isArray(result.cursor) && JSON.stringify(result.cursor) !== JSON.stringify(p.cursor)));
       p.cursor = result.cursor || null;
       pageStatus(p);
+      if (restore) restore();
       p.inspectAds();
     } catch (error) {
       if (p.request !== request || !live(p)) return;

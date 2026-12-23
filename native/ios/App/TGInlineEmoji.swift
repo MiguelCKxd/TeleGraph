@@ -149,6 +149,7 @@ private struct TGEmojiPictures: ViewModifier {
     @Environment(\.tgTheme) private var theme
     @Environment(\.scenePhase) private var phase
     @State private var frames: [String: UIImage] = [:]
+    @State private var frameSource: TGEmojiRequest?
 
     private var repaints: Bool {
         if #available(iOS 18.0, *) { return inText }
@@ -175,12 +176,21 @@ private struct TGEmojiPictures: ViewModifier {
                       && !TGPowerSaving.shared.on)
         return Group {
             if #available(iOS 18.0, *), inText {
-                content.textRenderer(TGEmojiRenderer(frames: frames))
+                content.textRenderer(TGEmojiRenderer(frames: key.play && frameSource == request ? frames : [:]))
             } else {
                 content
             }
         }
+        .onDisappear {
+            frameSource = nil
+            frames.removeAll()
+        }
         .task(id: key) {
+            guard !Task.isCancelled else { return }
+            if !key.play || frameSource != request {
+                if frameSource != nil { frameSource = nil }
+                if !frames.isEmpty { frames.removeAll() }
+            }
             if request.urls.isEmpty && pictures.isEmpty { return }
             var ready: [String: UIImage] = [:]
             for (id, url) in request.urls where request.stillIDs.contains(id) {
@@ -237,6 +247,7 @@ private struct TGEmojiPictures: ViewModifier {
                             for (id, image) in ready where stills[id] == nil { stills[id] = image }
                             pictures = stills
                         }
+                        if frameSource == nil { frameSource = request }
                         frames = ready
                     } else {
                         pictures = ready

@@ -2,6 +2,7 @@
 @import Intents;
 @import UserNotifications;
 #import <objc/runtime.h>
+#import "TGNotificationPresentation.m"
 
 typedef void (^TGVoiceReply)(id);
 @interface TGVoiceRequest : NSObject
@@ -67,17 +68,25 @@ static INPerson *TGVoicePerson(NSString *key, NSString *name) {
     completion(intent.content.length ? [INStringResolutionResult successWithResolvedString:intent.content] : [INStringResolutionResult needsValue]);
 }
 - (void)handleSendMessage:(INSendMessageIntent *)intent completion:(void (^)(INSendMessageIntentResponse *))completion {
-    NSString *conversation = intent.conversationIdentifier ?: intent.recipients.firstObject.customIdentifier;
-    if (intent.recipients.count > 1 || !conversation.length || !intent.content.length) {
+    NSString *recipient = intent.recipients.firstObject.customIdentifier;
+    NSString *conversation = intent.conversationIdentifier ?: recipient;
+    if (intent.recipients.count > 1 || !conversation.length || !intent.content.length || intent.attachments.count ||
+        (intent.recipients.count && !recipient.length)) {
         completion([[INSendMessageIntentResponse alloc] initWithCode:INSendMessageIntentResponseCodeFailure userActivity:nil]); return;
     }
-    TGVoiceRun(@{@"op":@"send", @"conversation":conversation, @"text":intent.content}, ^(id result) {
+    TGVoiceRun(@{@"op":@"send", @"conversation":conversation, @"recipient":recipient ?: @"", @"text":intent.content}, ^(id result) {
         completion([[INSendMessageIntentResponse alloc] initWithCode:result ? INSendMessageIntentResponseCodeSuccess : INSendMessageIntentResponseCodeFailure userActivity:nil]);
     });
 }
+- (BOOL)carPlayEnabled {
+    return [NSBundle.mainBundle.infoDictionary[@"TeleGraphCarPlayEnabled"] boolValue];
+}
 - (void)handleSearchForMessages:(INSearchForMessagesIntent *)intent completion:(void (^)(INSearchForMessagesIntentResponse *))completion {
     if (intent.senders.count || intent.recipients.count || intent.dateTimeRange || intent.speakableGroupNames.count ||
-        (intent.notificationIdentifiers.count && intent.notificationIdentifiersOperator == INConditionalOperatorNone) ||
+        (intent.notificationIdentifiers.count && (![self carPlayEnabled] || intent.notificationIdentifiersOperator == INConditionalOperatorNone)) ||
+        (intent.identifiers.count && intent.identifiersOperator == INConditionalOperatorNone) ||
+        (intent.conversationIdentifiers.count && intent.conversationIdentifiersOperator == INConditionalOperatorNone) ||
+        (intent.searchTerms.count && intent.searchTermsOperator == INConditionalOperatorNone) ||
         (intent.attributes & ~INMessageAttributeOptionUnread)) {
         completion([[INSearchForMessagesIntentResponse alloc] initWithCode:INSearchForMessagesIntentResponseCodeFailure userActivity:nil]); return;
     }
@@ -95,18 +104,38 @@ static INPerson *TGVoicePerson(NSString *key, NSString *name) {
         response.messages = messages;
         completion(response);
     };
+    if ((intent.identifiersOperator == INConditionalOperatorAll && [NSSet setWithArray:intent.identifiers ?: @[]].count > 1) ||
+        (intent.conversationIdentifiersOperator == INConditionalOperatorAll && [NSSet setWithArray:intent.conversationIdentifiers ?: @[]].count > 1)) {
+        respond(@[]); return;
+    }
     if (!intent.notificationIdentifiers.count) { TGVoiceRun(query, respond); return; }
     NSSet *wanted = [NSSet setWithArray:intent.notificationIdentifiers];
     if (wanted.count > 1 && intent.notificationIdentifiersOperator == INConditionalOperatorAll) {
         respond(@[]); return;
     }
+    // A missing callback must not leave the intent pending. Only the winner
+    // may start Python, even if the notification center replies after timeout.
+    NSObject *guard = [NSObject new];
+    __block BOOL done = NO;
+    BOOL (^claim)(void) = ^BOOL{
+        @synchronized (guard) {
+            if (done) return NO;
+            done = YES;
+            return YES;
+        }
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (claim()) respond(nil);
+    });
     [UNUserNotificationCenter.currentNotificationCenter getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *delivered) {
+        if (!claim()) return;
         NSMutableArray *routes = [NSMutableArray array];
         for (UNNotification *notice in delivered) {
             UNNotificationContent *content = notice.request.content;
-            if (![wanted containsObject:notice.request.identifier] || ![content.categoryIdentifier isEqualToString:@"TeleGraphMessage"]) continue;
-            NSArray *route = content.userInfo[@"TeleGraphMessageRoute"];
-            if ([route isKindOfClass:NSArray.class] && route.count == 3) [routes addObject:route];
+            if (![wanted containsObject:notice.request.identifier] ||
+                !([content.categoryIdentifier isEqual:@"TeleGraphMessage"] || [content.categoryIdentifier isEqual:@"TeleGraphReadOnly"])) continue;
+            NSArray *route = verifiedComparisonIdentity(notice.request);
+            if (route && [route isEqual:content.userInfo[@"TeleGraphMessageRoute"]]) [routes addObject:route];
         }
         if (!routes.count) { respond(@[]); return; }
         query[@"notificationRoutes"] = routes;

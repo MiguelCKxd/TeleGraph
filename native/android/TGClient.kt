@@ -24,6 +24,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
+// A lost HTTP reply does not roll back a queued message, system action or incremental move.
+// Never replay these automatically. Keep reconnect retries for reads and idempotent writes.
+private val singleAttempt = setOf(
+    "react", "call_action", "group_call_action", "bot_button", "secret_start",
+    "open", "close", "forum_open", "delete_chat", "sticker_create",
+    "send", "send_files", "window_send", "send_voice", "send_video_note", "send_sticker",
+    "send_article", "send_checklist", "send_contact", "send_poll", "share_contacts",
+    "forward", "forward_many", "story_reply", "story_share",
+    "note_reminder", "date_reminder", "scheduled_action", "save_to_saved", "reply_to_notice",
+    "download_open", "download_history_locate", "move_pin", "folder_pin", "report_peer",
+)
+
 /** A parameter left out of a call: the core then uses its own default. */
 object Unset
 
@@ -120,22 +132,29 @@ class TGClient private constructor(private val server: AtomicReference<Endpoint>
     private suspend fun request(method: String, params: Map<String, Any?>, retry: Boolean): Any? = onServer { owner ->
         val body = JSONObject().apply { params.forEach { (key, value) -> put(key, wrap(value)) } }
             .toString().toByteArray(Charsets.UTF_8)
+        // An accepted send already has its own outbox key. A second POST creates
+        // another entry even when the first reply was lost only on loopback.
+        val replayable = retry && method !in singleAttempt
         var attempt = 0
         while (true) {
             checkCurrent()
             var opened: HttpURLConnection? = null
+            var writing = false
             val connection = try {
                 open("/api/$method", "POST", if (method == "state") windowAccount else owner).also { opened = it }.apply {
                     if (method == "state" && previousOwner != null) readTimeout = 5_000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
                     setFixedLengthStreamingMode(body.size)
-                    outputStream.use { it.write(body) }
+                    outputStream.use { stream ->
+                        writing = true
+                        stream.write(body)
+                    }
                 }
             } catch (error: IOException) {
                 // 5.1: a request that failed while being sent kept its connection open until collected.
                 opened?.disconnect()
-                if (!retry || attempt >= 6) throw TGClientError.Reconnecting()
+                if (!retry || (writing && !replayable) || attempt >= 6) throw TGClientError.Reconnecting()
                 attempt += 1
                 delay(400L * attempt)
                 continue
@@ -149,7 +168,7 @@ class TGClient private constructor(private val server: AtomicReference<Endpoint>
             } catch (error: TGClientError) {
                 throw error
             } catch (error: IOException) {
-                if (!retry || attempt >= 6) throw TGClientError.Reconnecting()
+                if (!replayable || attempt >= 6) throw TGClientError.Reconnecting()
                 attempt += 1
                 delay(400L * attempt)
             } finally {

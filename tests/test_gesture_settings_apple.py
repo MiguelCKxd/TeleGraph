@@ -1,6 +1,7 @@
 """Apple gesture controls use the real Swift defaults and per-action thresholds."""
 from pathlib import Path
 import shutil
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -24,16 +25,20 @@ class GestureSettingsApple(unittest.TestCase):
         settings = source("TGSettings")
         program = ('import SwiftUI\n' + client[:client.index("public enum TGClientError:")] +
                    section(settings, 'public struct TGSettingOption:', '/// This choice belongs') +
+                   section(settings, 'enum TGPeekFeedback {', '/// A row of Settings.') +
                    section(source("TGTheme"), 'enum TGGestureSetting:', '/// «Composición de la interfaz»') +
                    r"""
 enum TGSettingRow {
+    case toggle(key: String, label: String, on: Bool, note: String)
     case choice(key: String, label: String, value: String, options: [TGSettingOption], numeric: Bool = false)
     case number(key: String, label: String, value: Int, min: Int, max: Int, nonzeroMin: Int)
     case note(key: String, text: String)
     case button(key: String, label: String)
 }
 struct TGSettingSection { let title: String; let rows: [TGSettingRow] }
+struct LocaleStub { var language = "es" }
 struct Harness {
+    let store = LocaleStub()
     var look: JSONValue = [:]
     func t(_ text: String) -> String { text }
 """ + section(settings, '    private func gestureSettings()', '    private var translation:') +
@@ -53,7 +58,22 @@ precondition(after.doubleTapMS == 700 && after.hold(0.45) == 1.5)
 precondition(after.drag(1) == 48 && after.swipe(60) == 108)
 precondition(after.tabHold.lift + after.tabHold.menu == 1.5)
 let model = Harness(look:["presentation":manual])
-precondition(model.rows().count == 10)
+precondition(model.rows().count == 11)
+guard case let .toggle(key, label, on, note) = model.rows()[8] else { preconditionFailure() }
+precondition(key == "ios:press_feedback" && label == "Respuesta visual al mantener pulsado (beta)" && !on)
+precondition(note.contains("TeleGraph"))
+precondition(TGPeekFeedback.title("en") == "Visual feedback on long press (beta)")
+precondition(TGPeekFeedback.title("es-419") == label)
+precondition(TGPeekFeedback.title("es-x-chileno") == label)
+precondition(TGPeekFeedback.title("zh-Hans") != TGPeekFeedback.title("zh-Hant"))
+let suite = "qa.press." + UUID().uuidString
+let defaults = UserDefaults(suiteName:suite)!
+defer { defaults.removePersistentDomain(forName:suite) }
+precondition(!TGPeekFeedback.enabled(in:defaults))
+TGPeekFeedback.save(true, in:defaults)
+precondition(TGPeekFeedback.enabled(in:defaults))
+TGPeekFeedback.save(false, in:defaults)
+precondition(!TGPeekFeedback.enabled(in:defaults) && defaults.object(forKey:TGPeekFeedback.preference) == nil)
 for (index, setting) in TGGestureSetting.allCases.enumerated() {
     guard case let .choice(key, _, value, options, numeric) = model.rows()[index * 2],
           case let .number(row, _, number, low, high, _) = model.rows()[index * 2 + 1] else { preconditionFailure() }
@@ -64,7 +84,7 @@ for (index, setting) in TGGestureSetting.allCases.enumerated() {
 let reset = TGGestureSetting.reset["presentation_changes"]!
 precondition(reset.object?.count == 4 && reset["edge_width"] == nil)
 precondition(TGGesturePreferences(reset) == before)
-precondition(Harness(look:["presentation":reset]).rows().count == 6)
+precondition(Harness(look:["presentation":reset]).rows().count == 7)
 let system = TGGesturePreferences(["long_press_ms":-1, "double_tap_ms":-1, "drag_threshold":-1, "swipe_threshold":-1])
 precondition(system.hold(0.41) == LongPressGesture().minimumDuration)
 precondition(system.doubleTapMS == 0 && system.drag(14) == 14 && system.swipe(60) == 60)
@@ -86,11 +106,33 @@ precondition(taps.receive(.zero, at:2.6, intervalMS:150))
             subprocess.run(['swiftc', '-swift-version', '6', str(path), '-o', str(executable)], check=True)
             subprocess.run([str(executable)], check=True)
 
+    def test_beta_press_feedback_is_local_and_cancelled_with_the_original_gesture(self):
+        settings = source("TGSettings")
+        localized = section(settings, 'enum TGPeekFeedback {', '/// A row of Settings.')
+        locales = runpy.run_path(str(APP.parents[2] / "src/tg_ascii_mobile/translations_menus.py"))['LABELS']
+        for language in locales:
+            self.assertTrue(any(f'"{key}": "' in localized for key in (language, language.split('-')[0])), language)
+        self.assertIn('case "ios:press_feedback":', settings)
+        self.assertIn('case "ios" where name == "press_feedback"', settings)
+        self.assertIn('if scope == "all" { TGPeekFeedback.save(false) }', settings)
+        modern = source("TGModern")
+        self.assertIn('@AppStorage(TGPeekFeedback.preference) private var pressFeedback = false', modern)
+        self.assertIn('pressFeedback && chatListMenu == .telegraph && !editingList', modern)
+        preview = source("TGChatPreview")
+        self.assertIn('feedback == nil ? UILongPressGestureRecognizer() : TGPeekTouch()', preview)
+        self.assertIn('let still = theme.reduceMotion || reduceMotion', preview)
+        self.assertIn('.scaleEffect(pressing && !still ? 0.98 : 1)', preview)
+        self.assertIn('hypot(start.x - point.x, start.y - point.y) > allowableMovement', preview)
+        self.assertIn('if hold.state == .began { perform() }', preview)
+        for action in ('touchesCancelled', 'touchesEnded', 'reset'):
+            self.assertIn('lift()', section(preview, f'override func {action}(', f'super.{action}('))
+
     def test_replies_scroll_and_menu_paths(self):
         settings = source('TGSettings')
         self.assertIn('logos, accessibility, advanced', settings)
         self.assertIn('case .accessibility: [gestureSettings()]', settings)
-        self.assertIn('case "a:reset_gestures": await saveLook(TGGestureSetting.reset)', settings)
+        self.assertIn('if await saveLook(TGGestureSetting.reset)', settings)
+        self.assertIn('TGPeekFeedback.save(false)', section(settings, 'case "a:reset_gestures":', 'case "a:reset_presentation":'))
         for screen in ['TGChatView', 'TGModernChatView']:
             self.assertIn('.tgDoubleTap(theme.presentation.gestures, perform: quickReact)', source(screen))
         self.assertIn('onTapGesture(count: 2, perform: perform)', source('TGTheme'))

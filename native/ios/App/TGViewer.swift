@@ -328,7 +328,7 @@ struct TGViewer: View {
             if store.settings["advanced_features"]?["media_originals"]?.bool != true { query["quality"] = "display" }
             if item.kind == "video" || item.kind == "gif" { query["stream"] = stream }
         }
-        return store.client.resource("/media", query)
+        return store.mediaClient.resource("/media", query)
     }
 
     private func toggleChrome() {
@@ -540,7 +540,7 @@ struct TGViewer: View {
     private func editor(_ item: TGMessage) -> some View {
         var query = ["peer": String(request.peer), "id": String(item.id), "thumb": "0"]
         if let edited = item.editedAt { query["v"] = String(Int64(edited)) }
-        let original = store.client.resource("/media", query)
+        let original = store.mediaClient.resource("/media", query)
         let replace = replacing
         return TGPhotoEditor(store: store, source: original) { file in
             guard store.conversation.peer == request.peer, !store.locked else { return false }

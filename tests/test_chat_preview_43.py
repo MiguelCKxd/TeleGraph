@@ -65,7 +65,9 @@ class ChatPreview(unittest.TestCase):
     def test_modern_swipe_menu_is_the_long_press_menu(self):
         modern = read(IOS / 'TGModern.swift')
         self.assertIn('Button { peek.show(chat, in: store) }', modern)
-        self.assertIn('TGPeekGesture { if !editingList { peek.show(chat, in: store) } }', modern)
+        self.assertIn('TGPeekGesture(feedback: showPressFeedback, glass: glassFolders)', modern)
+        self.assertIn('if !editingList { peek.show(chat, in: store) }', modern)
+        self.assertIn('pressFeedback && chatListMenu == .telegraph && !editingList', modern)
         self.assertIn('TGChatPeekOverlay(store: store', modern)
         self.assertIn('menu(chat, nested: true)', modern)
         # A mute-only swipe still opens its native submenu or the fallback dialog.

@@ -307,9 +307,9 @@ static BOOL accountAllowed(NSDictionary *policy, NSNumber *account) {
 - (void)didReceiveNotificationRequest:(UNNotificationRequest *)request
                   withContentHandler:(void (^)(UNNotificationContent *))handler {
     UNMutableNotificationContent *content = [request.content mutableCopy];
-    if (content.userInfo[@"TeleGraphQuietRepeat"] || content.userInfo[@"TeleGraphIndividualMessage"] || content.userInfo[@"TeleGraphReplacedDelivered"] || content.userInfo[@"TeleGraphHasSenderPhoto"]) {
+    if (content.userInfo[@"TeleGraphMessageRoute"] || content.userInfo[@"TeleGraphQuietRepeat"] || content.userInfo[@"TeleGraphIndividualMessage"] || content.userInfo[@"TeleGraphReplacedDelivered"] || content.userInfo[@"TeleGraphHasSenderPhoto"]) {
         NSMutableDictionary *clean = [content.userInfo mutableCopy];
-        [clean removeObjectsForKeys:@[@"TeleGraphQuietRepeat", @"TeleGraphIndividualMessage", @"TeleGraphReplacedDelivered", @"TeleGraphHasSenderPhoto"]];
+        [clean removeObjectsForKeys:@[@"TeleGraphMessageRoute", @"TeleGraphQuietRepeat", @"TeleGraphIndividualMessage", @"TeleGraphReplacedDelivered", @"TeleGraphHasSenderPhoto"]];
         content.userInfo = clean;
     }
     UNMutableNotificationContent *generic = [content mutableCopy];
@@ -466,10 +466,10 @@ static BOOL accountAllowed(NSDictionary *policy, NSNumber *account) {
         ? [NSData dataWithContentsOfURL:photo] : nil;
     os_log_info(TGNoticeLog(), "avatar: eligible file read=%{public}d", bytes.length > 0);
     NSString *thread = [NSString stringWithFormat:@"%@:%@", account, peer];
-    if (messageKey && [arguments isKindOfClass:NSArray.class] && [arguments.firstObject isKindOfClass:NSString.class] &&
+    if (identity && !separateEvent(envelope) && first.length &&
         [NSBundle.mainBundle.infoDictionary[@"TeleGraphCarPlayEnabled"] boolValue]) {
         NSMutableDictionary *info = [content.userInfo mutableCopy];
-        info[@"TeleGraphMessageRoute"] = @[account, peer, custom[@"msg_id"]];
+        info[@"TeleGraphMessageRoute"] = identity;
         content.userInfo = info;
         content.categoryIdentifier = canReply ? @"TeleGraphMessage" : @"TeleGraphReadOnly";
     }
@@ -499,6 +499,12 @@ static BOOL accountAllowed(NSDictionary *policy, NSNumber *account) {
     };
     INInteraction *interaction = [[INInteraction alloc] initWithIntent:intent response:nil];
     interaction.direction = INInteractionDirectionIncoming;
+    // If the early provider attempt fails and Siri never calls back, use
+    // the same policy-checked fallback as system expiration. Leave a second
+    // chance for a donation that completes just after the first attempt.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [weakDelivery expire];
+    });
     [interaction donateInteractionWithCompletion:^(NSError *donationError) {
         if (donationError) os_log_info(TGNoticeLog(), "communication: donation failed");
         updatePreview(YES);

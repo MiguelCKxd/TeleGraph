@@ -111,7 +111,12 @@ public final class TGDownloads: ObservableObject {
     private var ownerRevision = -1
     private var revision: Int64 = -1
     /// What to do with a download once it is ready (open, save, share).
-    private var pending: [String: String] = [:]
+    private var pending: [String: (attempt: JSONValue, action: String)] = [:]
+
+    private func current(_ item: TGDownload) -> TGDownload? {
+        guard context, ownerRevision == store.revision, owner == store.account, item.account == owner else { return nil }
+        return items.first { $0.id == item.id && $0.attempt == item.attempt }
+    }
 
     init(store: TGStore) {
         self.store = store
@@ -149,30 +154,51 @@ public final class TGDownloads: ObservableObject {
         guard incoming >= revision else { return }
         revision = incoming
         let known = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        items = list.compactMap(TGDownload.init).filter { $0.account == owner }.map { item in
+        var seen = Set<String>()
+        let next = list.compactMap(TGDownload.init).filter {
+            $0.account == owner && seen.insert($0.id).inserted
+        }.map { item in
             // An answer to an action can be newer than the event that follows it.
             if let old = known[item.id], old.revision > item.revision { return old }
             return item
         }
-        pending = pending.filter { id, _ in items.contains { $0.id == id } }
+        if items != next { items = next }
+        pending = pending.filter { seen.contains($0.key) }
         settle()
     }
 
-    private func accept(_ item: TGDownload) {
-        guard item.account == owner else { return }
+    /// Events can overtake a start response. A retry reuses the id, never its authorization.
+    @discardableResult
+    private func accept(_ item: TGDownload) -> TGDownload? {
+        guard context, ownerRevision == store.revision, owner == store.account, item.account == owner else { return nil }
         if let index = items.firstIndex(where: { $0.id == item.id }) {
-            if items[index].revision <= item.revision { items[index] = item }
+            if items[index].revision > item.revision {
+                return items[index].attempt == item.attempt ? items[index] : nil
+            }
+            items[index] = item
         } else {
+            guard item.revision >= revision else { return nil }
             items.insert(item, at: 0)
         }
         revision = max(revision, item.revision)
+        return item
     }
 
-    /// A ready download that has an action waiting does it now (downloads.js draw()).
+    /// Consume an action once, only on the matching attempt and account generation.
     private func settle() {
-        for item in items where item.state == "ready" {
-            guard let action = pending.removeValue(forKey: item.id) else { continue }
-            Task { await open(item, action) }
+        for item in items {
+            guard let request = pending[item.id] else { continue }
+            guard request.attempt == item.attempt, ["queued", "downloading", "ready"].contains(item.state) else {
+                pending[item.id] = nil
+                continue
+            }
+            guard item.state == "ready" else { continue }
+            pending[item.id] = nil
+            let started = ownerRevision
+            Task {
+                guard started == ownerRevision else { return }
+                await open(item, request.action)
+            }
         }
     }
 
@@ -209,9 +235,11 @@ public final class TGDownloads: ObservableObject {
             let answer = try await store.client.downloadStart(peer: .number(Double(peer)), id: .number(Double(message.id)),
                                                               account: .string(account),
                                                               name: message.filename.map(JSONValue.string))
-            guard started == store.revision, let item = TGDownload(answer) else { return }
-            accept(item)
-            if ["queued", "downloading", "ready"].contains(item.state) { pending[item.id] = action }
+            guard started == store.revision, !Task.isCancelled, let answerItem = TGDownload(answer),
+                  let item = accept(answerItem) else { return }
+            if ["queued", "downloading", "ready"].contains(item.state) {
+                pending[item.id] = (item.attempt, action)
+            }
             notice = nil
             settle()
         } catch {
@@ -224,7 +252,7 @@ public final class TGDownloads: ObservableObject {
 
     /// pause, resume, cancel, retry, dismiss or delete.
     public func control(_ item: TGDownload, _ action: String) async {
-        guard context, let account = owner else { return }
+        guard current(item) != nil, let account = owner else { return }
         pending[item.id] = nil
         let started = store.revision
         let id = JSONValue.string(item.id), owner = JSONValue.string(account)
@@ -238,7 +266,7 @@ public final class TGDownloads: ObservableObject {
             case "delete": answer = try await store.client.downloadDelete(id: id, account: owner, attempt: item.attempt)
             default: answer = try await store.client.downloadDismiss(id: id, account: owner, attempt: item.attempt)
             }
-            guard started == store.revision else { return }
+            guard started == store.revision, current(item) != nil else { return }
             if action == "delete" || action == "dismiss" {
                 items.removeAll { $0.id == item.id }
             } else if let fresh = TGDownload(answer) {
@@ -246,17 +274,18 @@ public final class TGDownloads: ObservableObject {
             }
         } catch {
             guard !(error is CancellationError) else { return }
-            if started == store.revision { failed() }
+            if started == store.revision, current(item) != nil { failed() }
         }
     }
 
     /// file (open with the system), save, save_gallery or share a finished download.
     public func open(_ item: TGDownload, _ action: String) async {
-        guard context, let account = owner else { return }
+        guard item.state == "ready", current(item)?.state == "ready", let account = owner else { return }
         let started = store.revision
         do {
-            let answer = try await store.client.downloadOpen(id: .string(item.id), action: .string(action), account: .string(account))
-            guard started == store.revision else { return }
+            let answer = try await store.client.downloadOpen(id: .string(item.id), action: .string(action),
+                                                            account: .string(account), attempt: item.attempt)
+            guard started == store.revision, current(item) != nil else { return }
             if answer["cancelled"]?.bool == true { return }  // the system's picker was closed
             if answer["opened"]?.bool != true {
                 say(store.t(TGDownload.errors["open_failed"]!))
@@ -270,7 +299,7 @@ public final class TGDownloads: ObservableObject {
             await refresh()
         } catch {
             guard !(error is CancellationError) else { return }
-            if started == store.revision { failed() }
+            if started == store.revision, current(item) != nil { failed() }
         }
     }
 

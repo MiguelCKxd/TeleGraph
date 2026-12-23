@@ -101,6 +101,7 @@ data class TGState(
     val animatedEmoji: Boolean = true,
     val asciiText: Boolean = false,
     val showSeconds: Boolean = false,
+    val quickReaction: String? = null,
     val rtl: Boolean = false,
     /** The app's language (an app code such as es or zh-Hans), for dates the platform formats. */
     val language: String = "",
@@ -469,6 +470,7 @@ class TGStore(
                 animatedEmoji = settings?.optBoolean("animated_emoji", true) ?: true,
                 asciiText = settings?.optBoolean("ascii_text") ?: false,
                 showSeconds = settings?.optBoolean("show_seconds") ?: false,
+                quickReaction = (settings?.opt("quick_reaction") as? String)?.takeIf { it.isNotBlank() },
                 rtl = snapshot.optBoolean("rtl"),
                 language = snapshot.optString("language"),
                 version = snapshot.optString("version"),
@@ -591,6 +593,7 @@ class TGStore(
                 newsByAccount[owner]?.let { news -> launch { news.synchronize(settings) } }
             }
             "settings" -> {
+                if (event.account != null && event.account != state.value.account) return
                 (event.data as? JSONObject)?.let { settings ->
                     mutable.update {
                         it.copy(askAccountAtStartup = settings.optBoolean("ask_account_startup", true),
@@ -602,6 +605,8 @@ class TGStore(
                             } ?: it.featuresOff,
                             animatedEmoji = settings.optBoolean("animated_emoji", true),
                             asciiText = settings.optBoolean("ascii_text"),
+                            quickReaction = (settings.opt("quick_reaction") as? String)?.takeIf { value -> value.isNotBlank() }
+                                ?: it.quickReaction,
                             showSeconds = settings.optBoolean("show_seconds", it.showSeconds))
                     }
                 }

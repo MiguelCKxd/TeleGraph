@@ -14,11 +14,24 @@ def get_core(root, system, locale, background_notify=None, wait=True):
             if background_notify is not None:
                 core.in_background = True
                 core.native_notify = background_notify
-            core.start(wait=wait)
+            # The first background job must not hold the singleton lock while
+            # waiting for the port. All synchronous callers wait below.
+            core.start(wait=False)
             _running = core
         running = _running
     if wait:  # A job that started after the window must still find the server up before it uses the core.
-        running.started.result(timeout=running.START_TIMEOUT)
+        try:
+            running.started.result(timeout=running.START_TIMEOUT)
+        except Exception:
+            # Retry a failed server on the next launch. A timeout alone must
+            # never start a second worker alongside a pending server.
+            with _lock:
+                if (_running is running and running.started.done()
+                        and (running.started.cancelled() or running.started.exception() is not None)):
+                    _running = None
+                    if not running.loop.is_closed():
+                        running.loop.call_soon_threadsafe(running.loop.stop)
+            raise
     return running
 
 

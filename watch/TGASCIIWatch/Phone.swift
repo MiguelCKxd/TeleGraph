@@ -240,7 +240,7 @@ enum PhoneError: LocalizedError {
 /// watch's own account and an account change clear what belongs to them.
 enum WatchCache {
     static let chatsKept = 12, messagesKept = 25
-    private struct Chats: Codable { var account: String?; var chats: [ChatItem] }
+    private struct Chats: Codable { var account: String?; var chats: [ChatItem]; var version: Int? }
 
     private static let folder: URL = {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -274,7 +274,11 @@ enum WatchCache {
     }
 
     static func chats(own: Bool) -> [ChatItem]? {
-        read(folder.appendingPathComponent("chats-\(source(own)).json"), as: Chats.self)?.chats
+        guard let page = read(folder.appendingPathComponent("chats-\(source(own)).json"), as: Chats.self),
+              let owner = page.account, !owner.isEmpty else { return nil }
+        // Old local pages did not identify expiring or protected content.
+        if own && page.version == nil { clear(own: true); return nil }
+        return page.chats.filter { $0.account == owner }
     }
 
     static func save(chats: [ChatItem], own: Bool) {
@@ -288,12 +292,12 @@ enum WatchCache {
             return ChatItem(id: chat.id, name: chat.name, unread: chat.unread, pinned: chat.pinned, preview: "",
                             kind: chat.kind, forum: chat.forum, has_link: chat.has_link, account: chat.account)
         }
-        write(Chats(account: account, chats: kept), to: url)
+        write(Chats(account: account, chats: kept, version: 2), to: url)
     }
 
     static func messages(_ chat: ChatItem, topic: WatchTopic? = nil, own: Bool) -> [MessageItem]? {
         guard !isSecret(chat) else { return nil }
-        return read(messagesFile(chat, topic: topic, own: own), as: [MessageItem].self)
+        return read(messagesFile(chat, topic: topic, own: own), as: [MessageItem].self)?.filter { !$0.expired }
     }
 
     static func save(messages: [MessageItem], of chat: ChatItem, topic: WatchTopic? = nil, own: Bool) {
@@ -366,7 +370,7 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
         let waiter = OnceContinuation<[String: Any]>()
         let reply: [String: Any] = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                waiter.start(continuation)
+                guard waiter.start(continuation) else { return }
                 session.sendMessage(["json": payload], replyHandler: { waiter.resume(.success($0)) },
                                     errorHandler: { waiter.resume(.failure($0)) })
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
@@ -376,10 +380,10 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
         } onCancel: {
             waiter.resume(.failure(CancellationError()))
         }
+        try Task.checkCancellation()
         guard let text = reply["json"] as? String, let data = text.data(using: .utf8) else { throw PhoneError.failed("?") }
         if let failure = try? JSONDecoder().decode([String: String].self, from: data), let message = failure["error"] {
             if failure["code"] == "locked" {
-                WatchCache.clear(own: false)
                 throw PhoneError.locked(message)
             }
             throw PhoneError.failed(message)
@@ -419,16 +423,24 @@ final class Phone: NSObject, ObservableObject, WCSessionDelegate {
         if let error { waiter?.resume(.failure(error)) } else { waiter?.resume(.success(true)) }
     }
 
+    @MainActor private func context(_ value: [String: Any]) {
+        if let reset = value["watchReset"] as? String,
+           UserDefaults.standard.string(forKey: "lastWatchReset") != reset {
+            Engine.shared.resetPhone()
+            UserDefaults.standard.set(reset, forKey: "lastWatchReset")
+        }
+        if let revision = value["newsRevision"] as? String { newsRevision = revision }
+    }
+
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
         DispatchQueue.main.async {
             self.reachable = session.isReachable
-            self.newsRevision = session.receivedApplicationContext["newsRevision"] as? String ?? ""
+            self.context(session.receivedApplicationContext)
         }
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) {
-        guard let revision = context["newsRevision"] as? String else { return }
-        DispatchQueue.main.async { self.newsRevision = revision }
+        DispatchQueue.main.async { self.context(context) }
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
@@ -443,15 +455,18 @@ final class OnceContinuation<Value>: @unchecked Sendable {
     private var early: Result<Value, Error>?
     private var finished = false
 
-    func start(_ continuation: CheckedContinuation<Value, Error>) {
+    @discardableResult
+    func start(_ continuation: CheckedContinuation<Value, Error>) -> Bool {
         lock.lock()
         if let early {
             lock.unlock()
+            self.early = nil
             continuation.resume(with: early)
-            return
+            return false
         }
         self.continuation = continuation
         lock.unlock()
+        return true
     }
 
     func resume(_ result: Result<Value, Error>) {

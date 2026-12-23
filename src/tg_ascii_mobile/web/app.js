@@ -214,6 +214,12 @@ const state = {
 const NO_RETRY = new Set(['mini_app_open', 'mini_app_session', 'business_intro', 'profile_music_save', 'story_react', 'story_reply', 'story_share', 'story_hide', 'story_pin', 'story_delete', 'story_report', 'reply_to_notice', 'delete', 'delete_many', 'news_page', 'news_ad_event', 'native_dialog', 'download_open', 'download_cancel', 'download_retry', 'react', 'window_send', 'send_article', 'send_checklist', 'save_to_saved', 'share_contacts', 'bot_button', 'forum_create', 'forum_manage', 'contact_photo', 'suggest_birthday', 'forum_send', 'forum_forward', 'move_pin', 'scheduled_action', 'account.add', 'login.qr', 'restart', 'reset_settings', 'report_message', 'apply_chat_wallpaper', 'publish_story', 'voice_start', 'voice_stop', 'notify_reset', 'group_call_action', 'group_call_manage', 'send', 'send_files', 'send_voice', 'send_sticker', 'send_poll', 'poll_answer', 'poll_close', 'send_contact', 'forward', 'forward_many', 'create_group', 'create_community', 'member_admin', 'member_restrict', 'members_add', 'set_discussion', 'group_change', 'call_action', 'secret_start', 'secret_ttl', 'secret_rekey', 'secret_screenshot', 'secret_discard']);
 NO_RETRY.add('scheduled_edit');
 NO_RETRY.add('story_read');
+// A lost response does not imply a failed mutation. Replay only the user's explicit retry.
+for (const method of ['folder_pin', 'download_history_locate', 'download_pause', 'download_resume', 'download_dismiss',
+  'delete_chat', 'clear_chat', 'delete_all', 'delete_contact', 'add_contact', 'join', 'leave_chat',
+  'block', 'vote', 'mark_read_chat', 'mark_unread', 'outbox.retry', 'outbox.remove', 'outbox.edit', 'lock_remove',
+  'download_start', 'download_delete', 'download_history_clear', 'download_history_delete', 'download_history_delete_range',
+  'clear_cache', 'clear_background', 'window_open', 'window_close', 'draft', 'forum_draft']) NO_RETRY.add(method);
 NO_RETRY.add('read');
 NO_RETRY.add('call_history_delete');
 NO_RETRY.add('call_link');
@@ -236,7 +242,8 @@ for (const method of ['set_auto_download', 'reset_auto_download', 'set_auto_save
   'set_style', 'set_my_photo', 'delete_my_photo', 'set_emoji_photo', 'save_chat_theme', 'apply_chat_theme']) NO_RETRY.add(method);
 async function api(method, params = {}, signal) {
   const revision = state.accountRevision;
-  const owner = WINDOW_ACCOUNT ?? (method === 'read' ? state.account : null);
+  const scoped = ['read', 'chats', 'archived', 'archived_unread'].includes(method);
+  const owner = WINDOW_ACCOUNT ?? (scoped ? state.account ?? null : null);
   if (method === 'read' && !owner) throw new Error(t('Error'));
   let response;
   for (let attempt = 0; ; attempt++) {
@@ -286,7 +293,8 @@ function h(tag, attrs, ...children) {
   if ((role === 'button' || role === 'link') && attrs.onclick && tag !== 'button' && tag !== 'a') {
     if (attrs.tabindex == null) node.tabIndex = 0;
     node.addEventListener('keydown', (event) => {
-      if (event.target !== node || (event.key !== 'Enter' && (role !== 'button' || event.key !== ' '))) return;
+      if (event.defaultPrevented || event.target !== node ||
+          (event.key !== 'Enter' && (role !== 'button' || event.key !== ' '))) return;
       event.preventDefault();
       if (!event.repeat) node.click();
     });
@@ -705,6 +713,73 @@ async function openAndroidNotification() {
 const downloads = createDownloadController();
 const chatExporter = createChatExporter();
 
+// A whole live list supersedes a pending snapshot. Individual changes need its
+// unchanged rows too, so replay just those changes before installing the snapshot.
+let pendingList = null, archiveRequest = 0;
+function rememberRow(chat, move) {
+  if (!pendingList) return;
+  // Keep the latest version per peer, in order of last move.
+  const moved = move || pendingList.get(chat.id)?.move;
+  if (move) pendingList.delete(chat.id);
+  pendingList.set(chat.id, {chat, move:moved});
+}
+function updateChatRow(list, chat, move) {
+  const index = list.findIndex(item => item.id === chat.id);
+  if (!move) {
+    if (index >= 0) list[index] = chat;
+    return index >= 0;
+  }
+  if (index >= 0) list.splice(index, 1);
+  if (!chat.archived) {
+    const pinned = list.filter(item => item.pinned).length;
+    list.splice(chat.pinned ? Math.max(index, 0) : pinned, 0, chat);
+  }
+  return true;
+}
+async function readChatList() {
+  const account = state.account, revision = state.accountRevision;
+  const pending = pendingList = new Map();
+  if (WINDOW_CHAT === null) {
+    // The local service does not replay the archive event on subscription.
+    const previous = state.archiveSummary, request = ++archiveRequest;
+    api('archived_unread').then(summary => {
+      if (account === state.account && revision === state.accountRevision && !state.locked &&
+          request === archiveRequest && state.archiveSummary === previous) EVENTS.archived_unread(summary);
+    }, () => {});
+  }
+  try {
+    const chats = await api('chats');
+    if (pendingList !== pending || account !== state.account || revision !== state.accountRevision || state.locked) return;
+    for (const {chat, move} of pending.values()) updateChatRow(chats, chat, move);
+    state.chats = chats;
+    drawChatList();
+  } finally { if (pendingList === pending) pendingList = null; }
+}
+
+// The event stream can outrun the cached open response, including on resume.
+// Only retain deltas for the main pane request currently in flight.
+function pendingPage(peer) {
+  const pending = state.openingChat;
+  if (pending?.peer === peer && pending.account === state.account && pending.revision === state.accountRevision)
+    return pending;
+}
+function mergePage(data, pending) {
+  if (pending.outbox) data.outbox = pending.outbox;
+  if (pending.header) Object.assign(data, pending.header);
+  // A refresh already displayed the live page. Do not edit its array in place.
+  if (pending.history && pending.refresh) return;
+  if (pending.history) Object.assign(data, pending.history);
+  if (pending.changes.size) {
+    const rows = new Map(data.messages.map(message => [message.id, message]));
+    for (const [id, change] of pending.changes) {
+      if (!change) rows.delete(id);
+      else if (change.add || rows.has(id)) rows.set(id, change.message);
+    }
+    data.messages = [...rows.values()];
+  }
+  if (pending.read != null) data.messages = data.messages.map(item =>
+    item.out && item.id <= pending.read ? {...item, read:true} : item);
+}
 const EVENTS = {
   news_settings(data) { window.tgNews?.settingsChanged(data); },
   // 4.0: «Ajustes» chosen in a native design shows these Settings, with the way back in the bar.
@@ -760,16 +835,9 @@ const EVENTS = {
     if (state.stage === 'ready' && !state.locked && !wasReady) {
       state.view = 'chats'; state.open = null;
       const account = state.account, revision = state.accountRevision;
-      api('chats').then((chats) => {
+      readChatList().then(() => {
         if (state.account !== account || revision !== state.accountRevision || state.locked) return;
-        state.chats = chats; drawChatList();
         if (WINDOW_CHAT === null) restoreWindows();
-      }, () => {});
-      // 5.1.1 (2): the «Archivados» row over the list, as in the native designs.
-      state.archiveSummary = null;
-      api('archived_unread').then((summary) => {
-        if (state.account !== account || revision !== state.accountRevision || state.locked) return;
-        state.archiveSummary = summary; queueChatList();
       }, () => {});
       if (WINDOW_CHAT === null) refreshCallState(); else openChat(WINDOW_CHAT, true);
     }
@@ -789,6 +857,7 @@ const EVENTS = {
   native_call(snapshot) { receiveCall(snapshot); },
   group_call(snapshot) { receiveGroupCall(snapshot); },
   chats(list) {
+    pendingList = null;
     state.chats = list;
     window.tgPresentation?.updateTabCounter();
     for (const win of state.windows) {
@@ -823,9 +892,8 @@ const EVENTS = {
   chat_patch(chat) {
     if (chat.forum) showFloatingForum(state.windows.find(win => win.peer === chat.id), chat);
     syncAuthor(chat);
-    const index = state.chats.findIndex((item) => item.id === chat.id);
-    if (index < 0) return;
-    state.chats[index] = chat;
+    rememberRow(chat, false);
+    if (!updateChatRow(state.chats, chat, false)) return;
     if (state.open && !state.open.thread && state.open.peer === chat.id) Object.assign(state.open.chat, chat);
     updateReactionButton();
     queueChatList();
@@ -833,10 +901,8 @@ const EVENTS = {
   chat(chat) {
     syncAuthor(chat);
     if (chat.forum) showFloatingForum(state.windows.find(win => win.peer === chat.id), chat);
-    const index = state.chats.findIndex((item) => item.id === chat.id);
-    if (index >= 0) state.chats.splice(index, 1);
-    const pinned = state.chats.filter((item) => item.pinned).length;
-    if (!chat.archived) state.chats.splice(chat.pinned ? (index >= 0 ? index : 0) : pinned, 0, chat);
+    rememberRow(chat, true);
+    updateChatRow(state.chats, chat, true);
     if (state.open && !state.open.thread && state.open.peer === chat.id) Object.assign(state.open.chat, chat);
     updateReactionButton();
     queueChatList();
@@ -874,7 +940,9 @@ const EVENTS = {
     else queueChatList();
   },
   message({ peer, message }) {
+    if (message) pendingPage(peer)?.changes.set(message.id, {message, add:true});
     for (const win of state.windows) if (win.peer === peer && !win.forumChat && message && !win.messages.some((item) => item.id === message.id)) {
+      win.pendingPage?.changes.set(message.id, {message, add:true});
       win.messages.push(message); drawWindowMessages(win, true);
     }
     const open = state.open;
@@ -887,8 +955,14 @@ const EVENTS = {
     }
   },
   header({ peer, status, can_join, can_send }) {
-    if (state.openingChat?.peer === peer && state.openingChat.account === state.account) {
-      state.openingChat.header = {can_send, can_join};
+    const pending = pendingPage(peer);
+    if (pending) pending.header = {status, can_send, can_join};
+    if (typeof can_send === 'boolean') for (const win of state.windows) {
+      if (win.peer !== peer) continue;
+      if (win.pendingPage) win.pendingPage.canSend = can_send;
+      if (!win.opened || win.canSend === can_send) continue;
+      win.canSend = can_send;
+      if (win.docked && WIDE()) render(); else drawWindow(win);
     }
     if (state.open && state.open.peer === peer) {
       state.open.status = status; drawHeaderStatus();
@@ -902,11 +976,19 @@ const EVENTS = {
     // "Activity in the chat list": ··· while someone is typing.
     state.listTyping = state.listTyping || {};
     if (status) state.listTyping[peer] = Date.now() + 6000; else delete state.listTyping[peer];
-    if (feature('chat_list_activity') && document.getElementById('chatlist')) queueChatList();
-    if (!state.open || state.open.peer !== peer) return;
-    state.open.typing = status;
-    clearTimeout(state.open.typingTimer);
-    if (status) state.open.typingTimer = setTimeout(() => { if (state.open) { state.open.typing = ''; drawHeaderStatus(); } }, 6000);
+    const row = chatRows.rows.get(peer);
+    if (feature('chat_list_activity') && row?.isConnected) {
+      row.updateActivity(Date.now(), true);
+      const until = state.listTyping[peer];
+      if (until && (!chatRows.expiry || until < chatRows.expiry)) setChatListExpiry(until);
+    }
+    const open = state.open;
+    if (!open || open.peer !== peer) return;
+    open.typing = status;
+    clearTimeout(open.typingTimer);
+    if (status) open.typingTimer = setTimeout(() => {
+      if (state.open === open) { open.typing = ''; drawHeaderStatus(); }
+    }, 6000);
     drawHeaderStatus();
   },
   chat_translation({account, peer, thread_root, ...translation}) {
@@ -925,8 +1007,12 @@ const EVENTS = {
   },
   history(update, account) {
     const {peer, messages, translate, translated} = update;
-    if (state.openingChat?.peer === peer && state.openingChat.account === account) {
-      state.openingChat.history = update;
+    const pending = pendingPage(peer);
+    if (pending && pending.account === account) {
+      pending.history = update;
+      pending.historyFailed = '';
+      pending.changes.clear();
+      pending.read = null;
     }
     const open = state.open;
     if (open && open.peer === peer && !open.thread) receiveOpenHistory(open, update);
@@ -938,19 +1024,26 @@ const EVENTS = {
         }
       }
       applyChatTranslation(win, {translate, translated});
-      win.messages = messages;
+      if (win.pendingPage) win.pendingPage.history = true;
+      win.messages = messages.slice();
       win.historyLoaded = true;
       drawWindowMessages(win, false);
     }
   },
   history_error({ peer, error }) {
+    const pending = pendingPage(peer);
+    if (pending && !pending.history) pending.historyFailed = error || t('Error');
     const open = state.open;
     if (!open || open.peer !== peer || open.thread || open.historyLoaded) return;
     open.historyFailed = error || t('Error');
     drawMessages(false);
   },
   edit({ peer, message }) {
+    const changes = pendingPage(peer)?.changes;
+    if (message && changes) changes.set(message.id, {message, add:changes.get(message.id)?.add});
     for (const win of state.windows) if (win.peer === peer && message) {
+      const edits = win.pendingPage?.changes;
+      if (edits) edits.set(message.id, {message, add:edits.get(message.id)?.add});
       const at = win.messages.findIndex((item) => item.id === message.id);
       if (at >= 0) {
         if (win.translate && translationText(win.messages[at]) !== translationText(message)) delete win.translated[message.id];
@@ -972,7 +1065,10 @@ const EVENTS = {
     }
   },
   delete({ peer, ids }) {
+    const changes = pendingPage(peer)?.changes;
+    if (changes) for (const id of ids) changes.set(id, null);
     for (const win of state.windows) if (win.peer === peer) {
+      if (win.pendingPage) for (const id of ids) win.pendingPage.changes.set(id, null);
       const gone = new Set(ids); win.messages = win.messages.filter((item) => !gone.has(item.id)); drawWindowMessages(win, false);
     }
     const open = state.open;
@@ -983,6 +1079,19 @@ const EVENTS = {
     if (open.messages.length !== before) drawMessages(false);  // Also drops empty day separators.
   },
   read({ peer, max_id }) {
+    const pending = pendingPage(peer);
+    if (pending) pending.read = Math.max(pending.read ?? max_id, max_id);
+    for (const win of state.windows) if (win.peer === peer) {
+      if (win.pendingPage) win.pendingPage.read = Math.max(win.pendingPage.read ?? max_id, max_id);
+      let changed = false;
+      for (let i = 0; i < win.messages.length; ++i) {
+        const item = win.messages[i];
+        if (item.out && !item.read && item.id <= max_id) {
+          win.messages[i] = {...item, read:true}; changed = true;
+        }
+      }
+      if (changed) drawWindowMessages(win, false);
+    }
     const open = state.open;
     if (!open || open.peer !== peer) return;
     // New objects (the drawn nodes are keyed by what each message holds), one redraw for a group.
@@ -998,6 +1107,8 @@ const EVENTS = {
     else for (const message of changed) replaceMessage(message);
   },
   outbox(data) {
+    const pending = pendingPage(data.peer);
+    if (pending && data.account === state.account) pending.outbox = data;
     if (state.open?.peer === data.peer && state.account === data.account) {
       state.open.outbox = data.items.filter(item => item.thread_root === (state.open.thread?.root ?? null));
       drawOutbox();
@@ -1008,7 +1119,10 @@ const EVENTS = {
     if (value === state.locked) return;
     if (value) document.getElementById('message-notice')?.remove();
     state.accountRevision++;
-    if (value) notificationRoute = null;
+    if (value) {
+      notificationRoute = null;
+      pendingList = state.openingChat = state.pendingPane = null;
+    }
     if (value) document.querySelector('.media-viewer[open]')?.close();
     state.locked = value;
     if (value) miniViewer?.close();
@@ -1096,6 +1210,8 @@ function adopt(snapshot) {
     state.premiumInfo = null; state.shared = null; state.visibleChats = [];
     state.peerPalettes = null; tagCache = null;
     photoIds.clear(); avatarVersions.clear(); chatPlaces.clear(); chatRows.rows.clear(); setChatListExpiry(0);
+    pendingList = state.openingChat = state.pendingPane = null;
+    state.archiveSummary = archiveRowNode = null;
     state.chats = []; state.archived = state.global = state.results = null;
     state.search = ''; state.selection = state.chatSelection = null;
     state.account = snapshot.account;
@@ -1145,14 +1261,14 @@ async function syncState() {
   const languageChanged = snapshot.language !== state.language;
   adopt(snapshot);
   const adopted = state.accountRevision;
-  if (state.locked) render();
+  // Drop the previous account's DOM even if the next RPC stalls or fails.
+  if (state.locked || revision !== adopted || state.stage !== 'ready') render();
   if (languageChanged) await loadStrings();
   if (adopted !== state.accountRevision) return;
   if (state.stage === 'ready' && !state.locked && !unavailableWindow()) {
     const account = state.account;
-    const chats = await api('chats');
+    await readChatList();
     if (state.account !== account || adopted !== state.accountRevision || state.locked) return;
-    state.chats = chats;
     if (WINDOW_CHAT === null) {
       if (state.windowsRestored) {
         await Promise.all(state.windows.map(async (win) => {
@@ -1169,7 +1285,7 @@ async function syncState() {
       const open = state.open;
       if (open.topic) await openForumTopic(open.chat, open.topic, false);
       else if (open.forumList) await openForumList(open.chat, false, open.forumList.query);
-      else if (open.thread) await loadComments(open.thread.source, open.thread.post, open.thread.channel, false);
+      else if (open.thread) await loadComments(open.thread.source, open.thread.post, open.thread.channel, false, open.thread.sourcePreview);
       else await refreshOpenChat(open);
     } else if (WINDOW_CHAT !== null && !state.open) {
       await openChat(WINDOW_CHAT, true);
@@ -1209,7 +1325,7 @@ function syncSplitChat() {
     if (open) {
       rememberChatPlace();
       saveDraft();
-      parkedChat = {account, revision, peer:open.peer, preview:!!open.preview, topic:open.topic?.id,
+      parkedChat = {account, revision, peer:open.peer, preview:!!(open.thread?.sourcePreview ?? open.preview), topic:open.topic?.id,
         forum:!!open.forumList, source:open.thread?.source, post:open.thread?.post};
     }
     if (parkedChat) parkedChat.restoring = false;
@@ -1230,7 +1346,7 @@ function syncSplitChat() {
     let task;
     if (target.topic) task = openForumTopic(chat(target.peer), {id:target.topic}, false, true);
     else if (target.forum) task = openForumList(chat(target.peer), false, '', true);
-    else if (target.post) task = loadComments(target.source, target.post, chat(target.source), false);
+    else if (target.post) task = loadComments(target.source, target.post, chat(target.source), false, target.preview);
     else task = openChat(target.peer, false, null, target.preview);
     // Keep the destination cancellable during the request, including rapid tab changes.
     parkedChat = target;
@@ -1302,7 +1418,7 @@ async function back(pop = true) {
     saveDraft().then(saved => {
       if (!saved || state.open !== open) return;
       if (open.topic) openForumList(open.chat, false);
-      else openChat(open.thread.source, false, open.thread.channel);
+      else openChat(open.thread.source, false, open.thread.channel, open.thread.sourcePreview);
     });
     return;
   }
@@ -1692,7 +1808,9 @@ function chatListView(forwarding = false, archived = false) {
   const list = h('div', { id: 'chatlist' });
   // Only reconcile the rows. Search keeps its focus, and the folder strip docks
   // under the title as a single scroll moves all three surfaces.
-  const scroll = h('div', { class: 'scroll chat-list-scroll' }, main ? search : null, tabs, list);
+  // The fade belongs to the stationary header, outside either translating page.
+  const fadeLayer = h('div', {class:'chat-list-edge', 'aria-hidden':'true'});
+  const scroll = h('div', { class: 'scroll chat-list-scroll' }, main ? search : null, tabs, fadeLayer, list);
   const controls = main ? window.tgPresentation?.listHeader(() => {
     scroll.scrollTop = 0;
     search.querySelector('input').focus();
@@ -1712,6 +1830,9 @@ function chatListView(forwarding = false, archived = false) {
   if (!forwarding && !archived && !state.foldersLoaded) {
     state.foldersLoaded = true;
     const revision = state.accountRevision;
+    // Match persisted rules to local chats while the server refresh is in flight.
+    // Once a live update has arrived, a late local read can no longer replace it.
+    if (!state.folders.length) fetchFolders(false).catch(() => {});
     fetchFolders(true).catch(() => { if (revision === state.accountRevision) state.foldersLoaded = false; });
   }
   if (archived && state.archived === null) attempt(fetchArchived);
@@ -1747,13 +1868,13 @@ function chatListView(forwarding = false, archived = false) {
       list.pinFraction = bottom > edge ? 1 : 0;
       if (height !== (tab?.height || 0)) {
         height = tab?.height || 0;
-        list.style.setProperty('--folder-height', height + 'px');
+        fadeLayer.style.setProperty('--folder-height', height + 'px');
       }
       if (coverage !== tone) {
         coverage = tone;
-        for (const node of [...surfaces, list]) node.style.setProperty('--pin-coverage', String(tone));
+        for (const node of [...surfaces, fadeLayer]) node.style.setProperty('--pin-coverage', String(tone));
       }
-      if (fade !== depth) { fade = depth; list.style.setProperty('--list-fade', String(depth)); }
+      if (fade !== depth) { fade = depth; fadeLayer.style.setProperty('--list-fade', String(depth)); }
     });
   };
   scroll.addEventListener('scroll', list.refreshEdge, {passive:true});
@@ -1764,8 +1885,10 @@ function chatListView(forwarding = false, archived = false) {
 
 async function fetchArchived() {
   const account = state.account, revision = state.accountRevision;
+  const request = state.archiveRequest = {};
   const chats = await api('archived');
-  if (account !== state.account || revision !== state.accountRevision || state.locked) return;
+  if (state.archiveRequest !== request || account !== state.account || revision !== state.accountRevision ||
+      state.locked || (state.view !== 'archived' && state.list !== 'archived')) return;
   state.archived = chats; queueChatList();
 }
 
@@ -1786,8 +1909,10 @@ function folderTitle(folder) {
 
 async function fetchFolders(refresh) {
   const account = state.account, revision = state.accountRevision;
+  const previous = state.folders;
   const folders = await api('folders', {refresh, account});
   if (revision !== state.accountRevision || account !== state.account || state.locked) return null;
+  if (!refresh && previous !== state.folders) return state.folders;
   state.folders = folders; drawFolderTabs(); queueChatList();
   return folders;
 }
@@ -2135,6 +2260,14 @@ function chatRow(chat, mode, selecting, formats) {
     }}, mark, avatarButton || picture, body);
   const last = {photo: chat.photo, version: avatarVersions.get(chat.id), name: chat.name,
     color: chat.color, self: chat.self, peerColors:state.appearance?.presentation?.peer_colors};
+  row.updateActivity = (now, showActivity) => {
+    const indicator = showActivity && (state.listTyping || {})[chat.id] > now ? '···' : showActivity && chat.online ? '●' : '';
+    if (last.indicator !== indicator) {
+      activity = rowIndicator(activity, top, tick || when, indicator === '●' ? 'activity online' : 'activity',
+        indicator, indicator === '●' ? t('Online') : '');
+      last.indicator = indicator;
+    }
+  };
   row.updateChat = (latest, now, showActivity, today, dates) => {
     chat = latest;
     const active = state.open?.peer === chat.id && mode !== 'forward';
@@ -2222,12 +2355,7 @@ function chatRow(chat, mode, selecting, formats) {
       if (status) name.append(emojiStatusBadge(status));
       last.status = status;
     }
-    const indicator = showActivity && (state.listTyping || {})[chat.id] > now ? '···' : showActivity && chat.online ? '●' : '';
-    if (last.indicator !== indicator) {
-      activity = rowIndicator(activity, top, tick || when, indicator === '●' ? 'activity online' : 'activity',
-        indicator, indicator === '●' ? t('Online') : '');
-      last.indicator = indicator;
-    }
+    row.updateActivity(now, showActivity);
     const draft = (state.drafts[chat.id] ? state.drafts[chat.id].text : chat.draft) || '';
     const emojis = chat.emojis?.length && !draft ? JSON.stringify(chat.emojis) : '';
     const detail = draft?'':[chat.author,chat.preview_id,chat.preview_revision,chat.preview_thumb,chat.preview_media,
@@ -2272,6 +2400,43 @@ function chatRow(chat, mode, selecting, formats) {
   return actions && TOUCH ? swipeChatRow(row, () => chat) : row;
 }
 
+// A live update can move an offscreen chat to the front. Keep the same
+// visible rows at their pixel offsets, without scanning the entire list.
+// Use neighbours in case the first visible chat itself moved or disappeared.
+function keepChatRows(scroll, list) {
+  const top = scroll.scrollTop;
+  if (top < 1 || !list.childElementCount) return null;
+  const edge = scroll.getBoundingClientRect().top;
+  if (list.getBoundingClientRect().top >= edge) return null;
+  const rows = list.children;
+  let start = 0, end = rows.length;
+  while (start < end) {
+    const mid = (start + end) >>> 1;
+    if (rows[mid].getBoundingClientRect().bottom <= edge) start = mid + 1;
+    else end = mid;
+  }
+  const anchors = [];
+  for (let i = start; i < Math.min(rows.length, start + 3); i++) {
+    anchors.push([rows[i], rows[i].getBoundingClientRect().top]);
+  }
+  return () => {
+    const shifts = anchors.filter(([row]) => row.parentElement === list)
+      .map(([row, y]) => row.getBoundingClientRect().top - y).sort((a,b) => a - b);
+    if (!shifts.length) return;
+    const delta = shifts[Math.floor(shifts.length / 2)];
+    if (!delta) return;
+    // scrollTop may round to device pixels. Keep only the fractional remainder
+    // while stationary, never across a user scroll or change of list.
+    const last = list.scrollRounding;
+    const carry = last?.scope === list.listScope && last.top === top ? last.remainder : 0;
+    const target = scroll.scrollTop + delta + carry;
+    scroll.scrollTop = target;
+    const applied = scroll.scrollTop;
+    list.scrollRounding = Math.abs(target - applied) < 1
+      ? {scope:list.listScope, top:applied, remainder:target - applied} : null;
+  };
+}
+
 function drawChatList() {
   window.tgPresentation?.updateTabCounter();
   const list = document.getElementById('chatlist');
@@ -2295,7 +2460,9 @@ function drawChatList() {
     for (const [id, button] of tabs?.buttons || [])
       button.classList.toggle('unread-only', !!state.unreadOnly && id === state.folder);
   }
+  const previousScope = list.listScope;
   list.listScope = JSON.stringify([state.accountRevision, state.account, mode, folder?.id, query, !!state.unreadOnly]);
+  const restoreRows = previousScope === list.listScope ? keepChatRows(list.parentElement, list) : null;
   const filters=mode==='chats' ? globalFilters() : {};
   const filtered=!!filters.kind;
   const remote=mode==='chats' && (query.length>=2 || filtered && filters.kind!=='all');
@@ -2305,7 +2472,8 @@ function drawChatList() {
   const stories = chatStories.snapshot(mode);
   list.storyShelf?.draw(stories);
   if (stories?.wake && (!nextExpiry || stories.wake < nextExpiry)) nextExpiry = stories.wake;
-  if (!chats.length) {
+  const archive = mode === 'chats' && !folder && !query && !state.chatSelection ? archiveRow() : null;
+  if (!chats.length && !archive) {
     chatRows.rows.clear(); setChatListExpiry(nextExpiry);
     list.pinnedEnd = null; list.refreshEdge?.();
     const loading = !source.length && !folder && state.connection !== 'offline' && (mode !== 'archived' || state.archived === null);
@@ -2340,7 +2508,6 @@ function drawChatList() {
   // The results from Telegram stay mounted below the chats: a list update (typing, a new message)
   // must not rebuild them or clamp the scroll of someone reading them.
   const global = remote ? globalSection(query) : null;
-  const archive = mode === 'chats' && !folder && !query && !selecting ? archiveRow() : null;
   const shade = !!state.appearance?.presentation?.pinned_background && mode !== 'forward' && !query;
   archive?.classList.toggle('tg-pinned', shade);
   reconcile(list, [...(archive ? [archive] : []), ...rows, ...(global ? [global] : [])]);
@@ -2352,7 +2519,8 @@ function drawChatList() {
   list.refreshEdge?.();
   watchImages(list);
   reviveAnimations(list);
-  if (scroll.scrollTop !== top) scroll.scrollTop = top;
+  if (restoreRows) restoreRows();
+  else if (scroll.scrollTop !== top) scroll.scrollTop = top;
 }
 
 // 5.1.1 (2): the «Archivados» row over the chat list while the archive holds a chat, as in Telegram and the native
@@ -2855,7 +3023,8 @@ async function openChat(peer, navigate = true, known = null, preview = false, ne
   if (!current()) return;
   // The fresh history event can arrive before the request returns its cached page.
   state.pendingPane = state.view;
-  const pending = state.openingChat = {account, peer, history: null};
+  const previousDraft = state.drafts[peer];
+  const pending = state.openingChat = {account, peer, revision, changes:new Map()};
   let data, bySource = false;
   try {
     data = await api('open', {peer, read: !preview, window: WINDOW_CHAT === peer, account}, newsSource?.signal);
@@ -2870,19 +3039,22 @@ async function openChat(peer, navigate = true, known = null, preview = false, ne
   finally { if (state.openingChat === pending) state.openingChat = state.pendingPane = null; }
   if (!data || !current()) return;
   if (data.forum) return openForumList(data.chat, navigate, '', !navigate && sectionView());
-  if (pending.history) Object.assign(data, pending.history);
+  mergePage(data, pending);
   const found = data.chat || state.chats.find((item) => item.id === peer) || known || {id:peer, name:String(peer)};
   const isSelf = !!(found.self || found.is_self || known?.self || data.is_self);
-  state.open = { peer, chat: found, isSelf, canSend:pending.header?.can_send ?? data.can_send,
-    canJoin:pending.header?.can_join ?? data.can_join, preferredSaved:bySource, bySource:bySource && !jumpFromSaved,
-    messages: data.messages, historyLoaded: !!pending.history || data.messages.length > 0, outbox: data.outbox.items.filter(item => item.thread_root == null), loadingOlder: false, done: false, status: '', typing: '', preview,
+  state.open = { peer, chat: found, isSelf, canSend:data.can_send,
+    canJoin:data.can_join, preferredSaved:bySource, bySource:bySource && !jumpFromSaved,
+    messages: data.messages, historyLoaded: !!pending.history || data.messages.length > 0, historyFailed: pending.historyFailed,
+    outbox: data.outbox.items.filter(item => item.thread_root == null), loadingOlder: false, done: false,
+    status: pending.header?.status || '', typing: '', preview,
     // Automatic translation kept for this account and chat (shown from the saved translations).
     translate: data.translate || null, translated: data.translated || {}, translating: new Set(), originals: new Set() };
   state.selection = null;
   // On wide screens the list stays; opening another chat replaces the open one.
   if (navigate && WIDE() && state.view === 'chat') navigate = false;
   state.reply = state.editing = null;
-  if (!draftWrites.has(draftKey(peer)) && !failedDraftWrites.has(draftKey(peer))) state.drafts[peer] = data.draft;
+  if (state.drafts[peer] === previousDraft && !draftWrites.has(draftKey(peer)) &&
+      !failedDraftWrites.has(draftKey(peer))) state.drafts[peer] = data.draft;
   adoptUnread(state.open, data);
   if (navigate) go('chat'); else render();
   if (state.open && state.open.translate) translatePending();
@@ -2893,24 +3065,35 @@ async function openChat(peer, navigate = true, known = null, preview = false, ne
 // would rebuild it at the newest message, dropping the place of someone reading back and the older pages.
 async function refreshOpenChat(open) {
   const account = state.account, revision = state.accountRevision;
-  if (!(await saveDraft()) || state.open !== open) return;
+  if (!(await saveDraft()) || state.open !== open || state.openingChat || revision !== state.accountRevision) return;
+  const previousDraft = state.drafts[open.peer];
+  const pending = state.openingChat = {account, peer:open.peer, revision, refresh:true, changes:new Map()};
   let data;
-  try { data = await api('open', {peer: open.peer, read: !open.preview, account:state.account, window: WINDOW_CHAT === open.peer}); }
-  catch { return; }  // what is shown stays; the event stream brings the rest
+  try {
+    data = await api('open', {peer:open.peer, read:!open.preview, account, window:WINDOW_CHAT === open.peer});
+    if (state.openingChat !== pending) return;
+  } catch { return; }  // what is shown stays; the event stream brings the rest
+  finally { if (state.openingChat === pending) state.openingChat = null; }
   if (state.open !== open || account !== state.account || revision !== state.accountRevision || state.locked || !data) return;
   if (data.forum) { await openForumList(data.chat, false); return; }
+  if (!Array.isArray(data.messages) || !Array.isArray(data.outbox?.items)) return;
+  mergePage(data, pending);
   if (typeof data.can_send === 'boolean') open.canSend = data.can_send;
   if (data.chat) Object.assign(open.chat, data.chat);
   syncAuthor(open.chat);
   open.outbox = (data.outbox?.items || []).filter(item => item.thread_root == null);
   drawOutbox();
   const key = draftKey(open.peer), field = document.getElementById('field');
-  if (!draftWrites.has(key) && !failedDraftWrites.has(key) && !state.editing && !open.sending) {
+  if (state.drafts[open.peer] === previousDraft && !draftWrites.has(key) &&
+      !failedDraftWrites.has(key) && !state.editing && !open.sending) {
     state.drafts[open.peer] = data.draft;
     // A draft changed on another device meanwhile (its event was missed while disconnected).
     if (field && document.activeElement !== field && field.value !== (data.draft?.text || '')) restoreComposer(field, data.draft);
   }
-  receiveOpenHistory(open, {...data, first_unread: null, unread_above: false});
+  // An empty cache is not a successful load. A live history already updated
+  // this pane, including any scroll decisions taken since then.
+  if (!pending.history && data.messages.length)
+    receiveOpenHistory(open, {...data, first_unread: null, unread_above: false});
 }
 
 // The open chat's newest page (EVENTS.history).
@@ -2999,10 +3182,15 @@ function loadNewer(open = state.open) {
   if (!open || !open.detached || open.thread || open.newerRequest || open.wantsLatest || !open.messages.length ||
       state.connection === 'offline' || Date.now() < (open.newerRetryAt || 0)) return;
   const account = state.account, revision = state.accountRevision;
+  const cursor = open.messages[open.messages.length - 1].id;
+  const token = open.newerToken = {};
+  const active = () => state.open === open && account === state.account && revision === state.accountRevision &&
+    !state.locked && open.detached && !open.wantsLatest && open.newerToken === token &&
+    open.messages[open.messages.length - 1]?.id === cursor;
   open.newerRequest = (async () => {
     try {
-      const page = await api('newer', {peer: open.peer, after: open.messages[open.messages.length - 1].id, account});
-      if (state.open !== open || revision !== state.accountRevision || !open.detached || open.wantsLatest) return;
+      const page = await api('newer', {peer: open.peer, after: cursor, account});
+      if (!active()) return;
       const known = new Set(open.messages.map(item => item.id));
       const fresh = page.messages.filter(item => !known.has(item.id));
       if (fresh.length) open.messages = [...open.messages, ...fresh];
@@ -3012,8 +3200,8 @@ function loadNewer(open = state.open) {
       drawMessages(false);
       updateDownButton();
     } catch {
-      open.newerRetryAt = Date.now() + 3000;  // offline or slow: the next scroll tries again a little later
-    } finally { open.newerRequest = null; }
+      if (active()) open.newerRetryAt = Date.now() + 3000;  // offline or slow: the next scroll tries again a little later
+    } finally { if (open.newerToken === token) open.newerRequest = null; }
   })();
 }
 // Back to the newest messages after reading an old stretch. The core answers with what it keeps and reads
@@ -3555,7 +3743,7 @@ function mountChatView(kept = null) {
     drawContext(); drawAttachments(); drawFormatPreview(); resizeComposer(field); composerMode();
     syncAuthor(open.chat);
   }
-  if (!open.thread) drawHeaderStatus();
+  if (!open.thread) { drawHeaderStatus(); drawJoinBar(); }
   drawMessages(!kept?.scroll); drawOutbox();
   // Once per opening, not when a preference or an event redraws the same chat.
   const key = state.account + ':' + open.peer;
@@ -3738,6 +3926,11 @@ async function jumpTo(id) {
       toast(t('This message is no longer available in this chat.'), 'error');
       return;
     }
+    // A replacement stretch owns both cursors, even if its final id happens to match.
+    open.olderToken = open.newerToken = open.olderRequest = open.newerRequest = null;
+    open.loadingOlder = false;
+    open.newerRetryAt = 0;
+    open.wantsLatest = false;
     if (open.thread) {
       const root = !open.topic && open.messages.find(item => item.id === open.thread.root);
       open.messages = root ? [root, ...messages.filter(item => item.id !== root.id)] : messages;
@@ -4461,10 +4654,10 @@ function composeAI() {
 // channel comments (desktop: the post's discussion thread) ------------------------------
 function openComments(post) {
   const {peer, chat} = state.open;
-  return loadComments(peer, post.id, chat);
+  return loadComments(peer, post.id, chat, true, !!state.open.preview);
 }
 
-async function loadComments(source, post, channel, openThread = true) {
+async function loadComments(source, post, channel, openThread = true, sourcePreview = false) {
   const account = state.account;
   const request = startPaneRequest();
   if (closingPane) await closingPane;
@@ -4477,7 +4670,7 @@ async function loadComments(source, post, channel, openThread = true) {
   finally { if (request === state.openRequest) state.pendingPane = null; }
   if (!data || !current()) return;
   const previous = state.open;
-  const thread = {source, post, channel, root: data.root_id, cursor: data.next};
+  const thread = {source, post, channel, sourcePreview, root: data.root_id, cursor: data.next};
   const open = {peer: data.peer, chat: channel, thread,
     messages: [data.root, ...data.messages].filter(Boolean),
     outbox: data.outbox,
@@ -4498,20 +4691,28 @@ const CALL_STATUS = {
 let frameTimer = null;
 
 async function refreshCallState() {
-  const account = state.account;
-  try {
-    const result = await api('call_state');
-    if (account !== state.account) return;
-    state.callsAvailable = result.available;
-    receiveCall(result.call);
-    const group = await api('group_call_state');
-    if (account !== state.account) return;
-    state.groupCallsAvailable = group.available;
-    receiveGroupCall(group.call);
-  } catch (error) {}
+  const account = state.account, revision = state.accountRevision;
+  if (!account || state.locked) return;
+  const current = () => !state.locked && account === state.account && revision === state.accountRevision;
+  // A push event wins over a snapshot that was already in flight, independently for each type.
+  const call = state.callRevision, group = state.groupRevision;
+  const request = state.callRefresh = {};
+  await Promise.all([
+    api('call_state').then(result => {
+      if (!current() || state.callRefresh !== request) return;
+      state.callsAvailable = result.available;
+      if (state.callRevision === call) receiveCall(result.call);
+    }).catch(() => {}),
+    api('group_call_state').then(result => {
+      if (!current() || state.callRefresh !== request) return;
+      state.groupCallsAvailable = result.available;
+      if (state.groupRevision === group) receiveGroupCall(result.call);
+    }).catch(() => {}),
+  ]);
 }
 
 function receiveCall(snapshot) {
+  state.callRevision = (state.callRevision || 0) + 1;
   if (snapshot?.state === 'incoming') document.querySelector('.media-viewer[open]')?.close();
   const was = state.nativeCall;
   state.nativeCall = snapshot && snapshot.token && !['idle', 'ended'].includes(snapshot.state) ? snapshot : null;
@@ -4585,6 +4786,7 @@ let groupTimer = null;
 let groupFrameTimer = null;
 
 function receiveGroupCall(snapshot) {
+  state.groupRevision = (state.groupRevision || 0) + 1;
   const was = state.groupCall;
   state.groupCall = snapshot && snapshot.token && !['idle', 'ended'].includes(snapshot.state) ? snapshot : null;
   if (was && !state.groupCall && snapshot?.error) toast(snapshot.error, 'error');
@@ -6147,6 +6349,8 @@ function mediaImage(message, src) {
 function mediaNode(message) {
   const peer = state.open.peer;
   const wrap = h('div', { class: 'media ' + message.kind,
+    ...(message.kind === 'sticker' || state.selection ? {} : {role:'button', 'aria-haspopup':'dialog',
+      'aria-label':t(message.kind === 'video' ? 'Vídeo' : message.kind === 'gif' ? 'GIF' : 'Foto')}),
     onclick: (event) => {
       event.stopPropagation();
       if (state.selection) return;
@@ -6176,6 +6380,11 @@ function mediaNode(message) {
   return wrap;
 }
 
+function syncMediaInert() {
+  document.getElementById('app').inert = !document.getElementById('sheet-layer').hidden ||
+    !!document.querySelector('.media-viewer[open]');
+}
+
 function mediaDialog(title) {
   document.querySelector('.media-viewer[open]')?.close();
   const layer = h('dialog', { class: 'media-viewer', 'aria-label': title, onclose: () => {
@@ -6183,7 +6392,7 @@ function mediaDialog(title) {
     if (layer._fsSync) { document.removeEventListener('fullscreenchange', layer._fsSync); layer._fsSync = null; }
     if (document.fullscreenElement === layer) document.exitFullscreen?.().catch(() => {});
     layer.remove();
-    document.getElementById('app').inert = !document.getElementById('sheet-layer').hidden;
+    syncMediaInert();
   } });
   // <dialog> arrived in Safari 15.4. Before it the element is a plain one: give it the open state,
   // show() and close() with its «close» event, so photos and videos open on iOS 15.0–15.3 too.
@@ -6380,9 +6589,9 @@ function nearBottom(scroll) { return scroll.scrollHeight - scroll.scrollTop - sc
 function emptyHistory(view) {
   if (!view.historyLoaded && view.historyFailed && view === state.open) {
     return h('div', { class: 'empty', role: 'status' }, h('p', {}, view.historyFailed), button(t('Reintentar'), () => {
-      view.historyFailed = '';
-      drawMessages(false);
-      openChat(view.peer, false, null, view.preview);
+      if (view.retrying) return;
+      view.retrying = true;
+      openChat(view.peer, false, null, view.preview).finally(() => { view.retrying = false; });
     }));
   }
   const label = view.historyLoaded ? 'No hay mensajes en este chat.' : state.connection === 'offline' ? 'Sin conexion' : 'Cargando...';
@@ -6607,7 +6816,11 @@ function loadOlder(retry = false, open = state.open) {
   if (open.olderRequest) return open.olderRequest;
   if ((open.olderFailed && !retry) || open.done || !open.messages.length || state.connection === 'offline') return false;
   const revision = state.accountRevision, account = state.account;
-  const active = () => revision === state.accountRevision && !state.locked && (state.open === open || state.windows.includes(open));
+  const token = open.olderToken = {};
+  const cursor = open.thread ? open.thread.cursor : open.messages[0].id;
+  const active = () => revision === state.accountRevision && account === state.account && !state.locked &&
+    open.olderToken === token && cursor === (open.thread ? open.thread.cursor : open.messages[0]?.id) &&
+    (state.open === open || state.windows.includes(open));
   const redraw = () => { if (state.open === open) drawMessages(false); else drawWindowMessages(open, false); };
   open.loadingOlder = true;
   open.olderRequest = (async () => {
@@ -6635,7 +6848,7 @@ function loadOlder(retry = false, open = state.open) {
     } catch {
       if (active()) { open.olderFailed = true; redraw(); }
       return false;
-    } finally { open.loadingOlder = false; open.olderRequest = null; }
+    } finally { if (open.olderToken === token) { open.loadingOlder = false; open.olderRequest = null; } }
   })();
   return open.olderRequest;
 }
@@ -7272,7 +7485,8 @@ async function refreshFloatingWindow(win, read = true, navigateForum = false) {
   const account = win.account;
   const request = win.request = (win.request || 0) + 1;
   const initialDraft = state.drafts[win.peer];
-  const initialMessages = win.messages, initialCount = win.messages.length;
+  const revision = state.accountRevision;
+  const pending = win.pendingPage = {changes:new Map()};
   const initialTranslation = win.translating;
   let data;
   try { data = await api('window_open', { peer: win.peer, account, read }); }
@@ -7283,18 +7497,26 @@ async function refreshFloatingWindow(win, read = true, navigateForum = false) {
     }
     return;
   }
-  if (data && state.account === account && !state.locked && state.windows.includes(win) && win.request === request) {
+  finally { if (win.pendingPage === pending) win.pendingPage = null; }
+  if (data && state.account === account && state.accountRevision === revision && !state.locked && state.windows.includes(win) && win.request === request) {
     if (data.forum || win.forumChat) {
       if (data.forum) showFloatingForum(win, data.chat);
       if (navigateForum) await openFloatingForum(win.forumChat, win);
       return;
     }
-    let redraw = !win.opened;
+    if (pending.canSend !== undefined) data.can_send = pending.canSend;
+    let redraw = !win.opened || (win.canSend === false) !== (data.can_send === false);
+    win.canSend = data.can_send;
     win.opened = true;
     win.loadFailed = false;
-    if (win.messages === initialMessages && win.messages.length === initialCount && (data.messages.length || !initialCount)) {
-      win.messages = data.messages;
-      if (data.messages.length) win.historyLoaded = true;
+    if (!pending.history && (data.messages.length || !win.messages.length)) {
+      const rows = new Map(data.messages.map(item => [item.id, item]));
+      for (const [id, delta] of pending.changes) {
+        if (!delta) rows.delete(id);
+        else if (delta.add || rows.has(id)) rows.set(id, delta.message);
+      }
+      win.messages = [...rows.values()].map(item => item.out && item.id <= pending.read ? {...item, read:true} : item);
+      if (win.messages.length) win.historyLoaded = true;
     }
     if (data.chat) {
       redraw ||= win.kind !== data.chat.kind || win.name !== data.chat.name || win.emojiStatus !== data.chat.emoji_status;
@@ -7340,7 +7562,7 @@ function drawWindow(win, asColumn = false) {
     ...draftGestures(), oninput: () => { saveWindowDraft(win); updateFormatUI(field); },
     onkeydown: (event) => { if (event.key === 'Enter' && !event.shiftKey && !TOUCH && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); sendFromWindow(win); } } });
   field.value = win.draft?.text || '';
-  field.readOnly = !win.opened || !win.draftReady || draftSends.has(draftKey(win.peer));
+  field.readOnly = !win.opened || win.canSend === false || !win.draftReady || draftSends.has(draftKey(win.peer));
   const tool = (label, title, action, attrs = {}) => h('button', { class: 'btn bare wintool', title, 'aria-label': title,
     onclick: (event) => { event.stopPropagation(); action(); }, ...attrs }, label);
   const bar = h('div', { class: 'winbar', onpointerdown: (event) => { if (!docked) dragWindow(event, win); } },
@@ -7355,7 +7577,7 @@ function drawWindow(win, asColumn = false) {
   const node = h('div', { class: 'chatwin ' + (docked ? 'docked pane' : 'floating') + (win.minimized && !docked ? ' min' : '') },
     bar, h('div', { class: 'winbody' }, win.forumChat ? button(t('Todos los temas'), () => openFloatingForum(win.forumChat, win))
       : win.opened ? null : win.loadFailed ? button(t('Reintentar'), () => refreshFloatingWindow(win, true, true)) : t('Cargando...')),
-    win.opened ? h('div', { class: 'wincompose' }, h('div', { class: 'context' }),
+    win.opened && win.canSend !== false ? h('div', { class: 'wincompose' }, h('div', { class: 'context' }),
       formatBar(field, win),
       h('div', { class: 'line' }, h('div', { class: 'composer-field' }, field, selectionFormat(field, win)),
         h('button', { class: 'btn primary', onclick: () => sendFromWindow(win) }, '>'))) : null,
@@ -7429,12 +7651,16 @@ function windowMessage(win, message) {
   return node;
 }
 function windowMessageMenu(win, message) {
+  const revision = state.accountRevision;
+  const valid = () => !state.locked && revision === state.accountRevision && state.windows.includes(win) &&
+    win.account === state.account && !win.protected && !win.chat?.protected &&
+    win.messages.find(row => row.id === message.id) === message && !message.protected;
   actionSheet('message', t('Mensaje'), [
     ['reply', t('Responder'), () => {
-      if (!win.opened || !win.draftReady || draftSends.has(draftKey(win.peer))) return;
+      if (!win.opened || win.canSend === false || !win.draftReady || draftSends.has(draftKey(win.peer))) return;
       win.reply = message; drawWindowContext(win); saveWindowDraft(win); win.node?.querySelector('textarea')?.focus();
     }],
-    !message.protected && !win.chat?.protected && !win.protected && ['copy', t('Copiar'), () => copy(message.visual ? message.caption || '' : message.text || '')],
+    !message.protected && !win.chat?.protected && !win.protected && ['copy', t('Copiar'), () => valid() && copy(message.visual ? message.caption || '' : message.text || '')],
     ...deletionItems(win, state.chats.find(chat => chat.id === win.peer) || win.chat || win, [message]),
   ], [...new Set([state.settings?.quick_reaction || '👍', ...QUICK])]
     .map(value => [reactionEmoji(value), () => react(message, value, win.peer)]));
@@ -7464,12 +7690,12 @@ function restoreWindowDraft(win, record) {
   if (field) {
     if (field.value !== win.draft.text) field.value = win.draft.text;
     updateFormatUI(field);
-    field.readOnly = !win.opened || !win.draftReady || draftSends.has(draftKey(win.peer));
+    field.readOnly = !win.opened || win.canSend === false || !win.draftReady || draftSends.has(draftKey(win.peer));
   }
   drawWindowContext(win);
 }
 function saveWindowDraft(win) {
-  if (!win.opened || !win.draftReady || win.account !== state.account || !state.windows.includes(win)
+  if (!win.opened || win.canSend === false || !win.draftReady || win.account !== state.account || !state.windows.includes(win)
       || draftSends.has(draftKey(win.peer))) return Promise.resolve(false);
   const field = win.node?.querySelector('textarea');
   if (!field) return Promise.resolve(true);
@@ -7493,7 +7719,7 @@ function saveWindowDraft(win) {
 async function sendFromWindow(win) {
   const field = win.node?.querySelector('textarea');
   const key = draftKey(win.peer);
-  if (!field || !win.opened || !win.draftReady || win.account !== state.account || draftSends.has(key)
+  if (!field || !win.opened || win.canSend === false || !win.draftReady || win.account !== state.account || draftSends.has(key)
       || (!field.value.trim() && !win.draft?.files.length)) return;
   const write = saveWindowDraft(win);
   const {text, reply, files, formats, custom} = win.draft;
@@ -7522,7 +7748,7 @@ function syncDraftReadOnly(peer) {
   const sending = draftSends.has(draftKey(peer));
   for (const win of state.windows) {
     const field = win.peer === peer && win.node?.querySelector('textarea');
-    if (field) field.readOnly = !win.opened || !win.draftReady || sending;
+    if (field) field.readOnly = !win.opened || win.canSend === false || !win.draftReady || sending;
     const quality = win.peer === peer && win.node?.querySelector('.photo-quality select');
     if (quality) quality.disabled = sending;
   }
@@ -8928,7 +9154,13 @@ function messageMenu(message) {
   items.push(['select', t('Select'), () => toggleSelected(message)]);
   if (!isSecret) items.push(['react', t('Reactions'), () => reactionPicker(message)]);
   items.push(...deletionItems(state.open, state.open.chat, [message]));
-  actionSheet('message', t('Mensaje'), items, isSecret ? [] : QUICK.map((emoji) => [emoji, () => react(message, emoji)]));
+  // The menu can outlive a deletion, an edit, protection or an account change.
+  const protectedAtOpen = !!chat.protected;
+  const valid = () => !state.locked && state.open === open && state.accountRevision === revision &&
+    !!open.chat.protected === protectedAtOpen && open.messages.find(row => row.id === message.id) === message;
+  const guarded = items.map(row => row && typeof row[2] === 'function'
+    ? [row[0], row[1], (...args) => valid() && row[2](...args), ...row.slice(3)] : row);
+  actionSheet('message', t('Mensaje'), guarded, isSecret ? [] : QUICK.map((emoji) => [emoji, () => valid() && react(message, emoji)]));
   if (packs) {
     const item = document.querySelector('#sheet-layer .message-packs');
     if (item) packs.then(groups => {
@@ -9082,6 +9314,7 @@ function activateSheet(layer) {
   layer.onkeydown = (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       layer.click();
       return;
     }
@@ -11686,7 +11919,7 @@ function lockSection() {
     h('div', { class: 'setting' }, h('span', {}, t('Lock after')), delay),
     button(t('Lock now'), async () => {
       await flushOpenDrafts();
-      await attempt(() => api('lock_now'), (locked) => { if (locked) { state.locked = true; render(); } });
+      await attempt(() => api('lock_now'), (locked) => { if (locked) EVENTS.lock(true); });
     }),
     button(t('Change app password'), changeLock),
     button(t('Disable app lock'), disableLock, 'danger'));
@@ -11703,11 +11936,11 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     // The core locks now or after the chosen delay (never for our own pickers).
     flushOpenDrafts();
-    api('app_hidden', { keep: state.keepUnlocked }).then((locked) => { if (locked && !state.locked) { state.locked = true; state.bioTried = false; render(); } }, () => {});
+    api('app_hidden', { keep: state.keepUnlocked }).then((locked) => { if (locked) EVENTS.lock(true); }, () => {});
     return;
   }
   api('app_visible').then((result) => {
-    if (result.locked) { if (!state.locked) { state.locked = true; state.bioTried = false; drawNativeCall(); drawGroupCall(); render(); } }
+    if (result.locked) EVENTS.lock(true);
     else if (state.started) resync().then(openAndroidNotification).catch(() => {});
   }, () => {});
 });
@@ -11746,7 +11979,10 @@ connectionAlert.onclick = reconnect;
   listen();
   for (let attemptNumber = 0; attemptNumber < 50; attemptNumber++) {
     try {
+      const revision = state.accountRevision;
       const snapshot = await api('state', { locale: navigator.language || '' });
+      // A stage or lock event can arrive before this first snapshot.
+      if (revision !== state.accountRevision) continue;
       adopt(snapshot);
       await loadStrings();
       break;
@@ -11754,7 +11990,11 @@ connectionAlert.onclick = reconnect;
   }
   history.replaceState({ view: 'chats' }, '');
   if (state.stage === 'ready' && !state.locked && !unavailableWindow()) {
-    attempt(() => api('chats'), (chats) => { state.chats = chats; drawChatList(); if (WINDOW_CHAT === null) restoreWindows(); });
+    const account = state.account, revision = state.accountRevision;
+    attempt(readChatList, () => {
+      if (state.locked || account !== state.account || revision !== state.accountRevision) return;
+      if (WINDOW_CHAT === null) restoreWindows();
+    });
     if (WINDOW_CHAT === null) refreshCallState();
   }
   // The first time the app opens, the welcome screen with the designs and the language comes first.

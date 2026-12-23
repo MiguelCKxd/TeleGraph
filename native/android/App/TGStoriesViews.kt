@@ -131,6 +131,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -618,6 +621,9 @@ private class TGStoryFace(val group: TGStoryGroup, val story: Int, val active: B
 internal fun TGStoryViewer(store: TGStore, stories: TGStories, state: TGStories.State, modern: Boolean, navigate: (TGChat, Boolean) -> Unit) {
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()
+    // A Dialog is a separate window above the root's verification cover.
+    val owner by store.rememberShell { if (it.locked || it.verifying || it.stage != TGStage.READY) null else it.account }
+    if (owner != stories.owner) return
     val shown = remember { Animatable(0f) }
     var leaving by remember { mutableStateOf(false) }
     val open by rememberUpdatedState(navigate)
@@ -689,6 +695,14 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl
+    val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    fun resumed() = lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
+    var visible by remember(lifecycle) { mutableStateOf(resumed()) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ -> visible = resumed() }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
     var paused by remember { mutableStateOf(false) }
     var holding by remember { mutableStateOf(false) }
     var typing by remember { mutableStateOf(false) }
@@ -708,8 +722,11 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
     val story = state.currentStory
     val key = if (group != null && story != null) "${group.peer}/${story.id}" else ""
     var progress by remember(key) { mutableFloatStateOf(0f) }
-    var ready by remember(key) { mutableStateOf(false) }
-    val stopped = paused || holding || typing || menu || swiping || state.sheet != null || state.question != null || appearing
+    var ready by remember(key, LocalTGResourceKey.current) { mutableStateOf(false) }
+    LaunchedEffect(key, ready, visible) {
+        if (ready && visible && resumed() && group != null && story != null && !state.closing) stories.read(group.peer, story.id)
+    }
+    val stopped = !visible || paused || holding || typing || menu || swiping || state.sheet != null || state.question != null || appearing
     val currentLeave by rememberUpdatedState(leave)
     val focus = LocalFocusManager.current
     // 5.1: another person: the reply being written goes with the page it was on. The field could leave while focused
@@ -733,6 +750,7 @@ private fun TGStoryViewerContent(store: TGStore, stories: TGStories, state: TGSt
         if (!ready || stopped || story?.video != false || story.live) return@LaunchedEffect
         while (true) {
             delay(50)
+            if (!resumed()) continue
             progress = (progress + 50f / TG_STORY_PHOTO_MILLIS).coerceAtMost(1f)
             if (progress >= 1f) {
                 stories.move(1)
@@ -1017,14 +1035,9 @@ private fun TGStoryPage(store: TGStore, stories: TGStories, face: TGStoryFace, m
                 val url = stories.url(group, next, java.util.UUID.randomUUID().toString())
                 store.launch { TGStoryPictures.load(memory, url) }
             }
-            if (!story.live) key(story.id) {
+            if (!story.live) key(story.id, LocalTGResourceKey.current) {
                 TGStoryMedia(store, stories, group, story, stopped, modern,
-                    ready = {
-                        if (face.active) {
-                            ready()
-                            stories.read(group.peer, story.id)
-                        }
-                    },
+                    ready = { if (face.active) ready() },
                     progress = onProgress,
                     ended = { if (face.active) stories.move(1) })
             }
@@ -1188,14 +1201,16 @@ private fun TGStoryReply(store: TGStore, stories: TGStories, story: Long, modern
     val focus = LocalFocusManager.current
     var reply by remember(story) { mutableStateOf("") }
     // 5.1: one reply at a time: a second tap on «Send» before the answer sent it twice.
-    var sending by remember { mutableStateOf(false) }
+    var sending by remember(story) { mutableStateOf(false) }
     val send: () -> Unit = send@{
         val text = reply
         if (sending || text.isBlank()) return@send
+        val peer = stories.state.value.currentGroup?.peer ?: return@send
+        fun showing() = stories.state.value.let { it.viewing && !it.closing && it.currentGroup?.peer == peer && it.currentStory?.id == story }
         sending = true
         store.launch {
             try {
-                if (stories.reply(text)) {
+                if (showing() && stories.reply(text) && showing() && reply == text) {
                     reply = ""
                     focus.clearFocus()
                 }
@@ -1230,9 +1245,9 @@ private fun TGStoryReply(store: TGStore, stories: TGStories, story: Long, modern
                 }
             })
         if (modern) {
-            IconButton(send, enabled = reply.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, store.t("Send"), tint = Color.White) }
+            IconButton(send, enabled = !sending && reply.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, store.t("Send"), tint = Color.White) }
         } else {
-            TGStoryClassicButton(store.t("Send"), store.t("Send"), action = send)
+            TGStoryClassicButton(store.t("Send"), store.t("Send"), enabled = !sending && reply.isNotBlank(), action = send)
         }
     }
 }
@@ -1267,8 +1282,18 @@ private fun TGStoryMedia(store: TGStore, stories: TGStories, group: TGStoryGroup
                 modifier = Modifier.fillMaxSize(),
             )
             if (!started) CircularProgressIndicator(Modifier.size(32.dp), color = Color.White, strokeWidth = 2.dp)
-            LaunchedEffect(stopped, player) { player?.play(!stopped) }
-            LaunchedEffect(player) {
+            // Pause synchronously, even if the host stops scheduling composition frames.
+            val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+            DisposableEffect(player, lifecycle, stopped) {
+                val current = player
+                fun sync() = current?.play(!stopped && lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true)
+                val observer = LifecycleEventObserver { _, _ -> sync() }
+                lifecycle?.addObserver(observer)
+                sync()
+                onDispose { lifecycle?.removeObserver(observer) }
+            }
+            LaunchedEffect(player, stopped) {
+                if (stopped) return@LaunchedEffect
                 val playing = player ?: return@LaunchedEffect
                 while (true) {
                     delay(100)
@@ -1382,12 +1407,10 @@ private class TGStoryVideo(context: Context, private val uri: Uri, private var p
 /** 5.0.1: story photos kept in memory a while, by account, person and story, and the next one fetched ahead:
  *  a tap shows it at once instead of a spinner. Decoded at screen size by the shared loader. */
 internal object TGStoryPictures {
-    val cache = object : android.util.LruCache<String, ImageBitmap>(48 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
-    }
+    val cache = TGImageCache(48, 96)
 
     fun key(stories: TGStories, peer: Long, story: Long) = "${stories.owner}/$peer/$story"
 
     suspend fun load(key: String, url: String): ImageBitmap? =
-        cache.get(key) ?: fetchImage(url, maxSide = 2560)?.also { cache.put(key, it) }
+        cache.get(key) ?: fetchImage(url, maxSide = 2560, fit = true)?.also { cache.keep(key, it, cache.maxSize()) }
 }

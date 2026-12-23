@@ -98,7 +98,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -134,7 +133,7 @@ internal fun TGNewsScreen(store: TGStore, modern: Boolean, openPost: (TGChat, Lo
     val revision by store.rememberShell { it.revision }
     // Another account has other news: the model starts again.
     val news = remember(account) { TGNews.feed(store) }
-    val state by news.state.collectAsState()
+    val state by key(news) { news.state.collectAsState() }
     val links = rememberLinkOpener()
     var preview by remember(news) { mutableStateOf<TGNewsPost?>(null) }
     // The store keeps the page request alive even if the user switches tabs.
@@ -177,16 +176,17 @@ private class TGNewsActions(
 /** A sponsored post wholly inside the feed counts as seen (news.js inspectAds). */
 @Composable
 private fun TGNewsAdWatch(list: LazyListState, news: TGNews, page: TGNewsPage) {
-    val items by rememberUpdatedState(page.items)
-    LaunchedEffect(list, news) {
+    val ads = remember(page.items) { page.items.filterIsInstance<TGNewsItem.Ad>().associateBy { it.key } }
+    if (ads.isEmpty()) return
+    LaunchedEffect(list, news, ads) {
         snapshotFlow {
             val info = list.layoutInfo
-            info.visibleItemsInfo.filter { item ->
-                item.offset >= info.viewportStartOffset && item.offset + item.size <= info.viewportEndOffset
-            }.mapNotNull { it.key as? String }.filter { it.startsWith("ad") }
-        }.collect { keys ->
-            keys.forEach { shown -> (items.firstOrNull { it.key == shown } as? TGNewsItem.Ad)?.let { news.adShown(it.ad) } }
-        }
+            info.visibleItemsInfo.mapNotNull { item ->
+                val key = item.key as? String ?: return@mapNotNull null
+                if (key.startsWith("ad") && item.offset >= info.viewportStartOffset &&
+                    item.offset + item.size <= info.viewportEndOffset) ads[key] else null
+            }
+        }.collect { visible -> visible.forEach { news.adShown(it.ad) } }
     }
 }
 
@@ -196,9 +196,13 @@ private val tgNewsPreviews = android.util.LruCache<String, androidx.compose.ui.g
 /** The feed measures its one thumbnail at both ends of the transition. */
 private data class TGNewsThumbnail(val heightPerWidth: Float?)
 
+@Composable
+private fun rememberNewsThumbnail(news: TGNews, post: TGNewsPost): String? =
+    remember(news, post, LocalTGResourceKey.current, LocalTGPreviewOwner.current) { news.thumbnail(post) }
+
 /** The picture of a post, or what is attached in words («[Foto]», «Vídeo»…). */
 @Composable
-private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: Boolean, url: String? = news.thumbnail(post),
+private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: Boolean, url: String? = rememberNewsThumbnail(news, post),
                         progress: State<Float>? = null, onHold: (() -> Unit)? = null) {
     val theme = LocalTGTheme.current
     val label = post.mediaLabel?.let { store.t(it) }
@@ -209,8 +213,12 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
         }
         return
     }
-    val picture by produceState(mediaCache.get(url), url) {
-        if (value == null) value = fetchImage(url)?.also { mediaCache.put(url, it) }
+    val decodeSide = tgPreviewSide(320.dp)
+    val picture by key(url) {
+        produceState(mediaCache.get(url), url) {
+            if (value == null) value = mediaCache.get(url)
+                ?: fetchImage(url, decodeSide, fit = true)?.also { mediaCache.keep(url, it) }
+        }
     }
     val shape = if (modern) RoundedCornerShape(10.dp) else theme.buttonShape
     // 4.0.2: a tap opens it in the viewer, as in the chat.
@@ -219,7 +227,7 @@ private fun TGNewsMedia(store: TGStore, news: TGNews, post: TGNewsPost, modern: 
     // Keep the decoded image (and its blurred preview) mounted while the frame grows and moves.
     // 5.1: the small preview was decoded (Base64 and BitmapFactory) on the main thread by every row as it came
     // into view; it is decoded apart once and kept by the post.
-    val previewKey = post.preview?.let { post.key + ":" + it.hashCode() }
+    val previewKey = post.preview?.let { url + ":" + it.hashCode() }
     val preview by produceState(previewKey?.let { tgNewsPreviews.get(it) }, previewKey) {
         val text = post.preview
         if (previewKey == null || text == null) { value = null; return@produceState }
@@ -635,20 +643,22 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
     val more = store.t("More like this")
     val less = store.t("Less like this")
     var shift by remember { mutableFloatStateOf(0f) }
+    // Read pixels in the layer only. Recompose at the two reveal boundaries, not on every frame.
+    val direction by remember { derivedStateOf { shift.compareTo(0f) } }
     val settle = rememberCoroutineScope()
     val hold = { actions.preview(post) }
     val chat = news.chat(post)
     val color = if (modern) theme.controlStrong else theme.strong
-    val thumbnail = news.thumbnail(post)
+    val thumbnail = rememberNewsThumbnail(news, post)
     var original by rememberSaveable { mutableStateOf(false) }
     var full by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().semantics {
+        Box(Modifier.fillMaxWidth().clipToBounds().semantics {
             customActions = listOf(
                 CustomAccessibilityAction(more) { news.more(post); true },
                 CustomAccessibilityAction(less) { news.less(post); true },
             )
-        }.pointerInput(news, post, theme.presentation.swipeScale) {
+        }.pointerInput(news, post, theme.presentation.swipeScale, theme.reduceMotion) {
             val threshold = 72.dp.toPx() * theme.presentation.swipeScale
             awaitEachGesture {
                 val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -668,6 +678,8 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                             shift = delta.x.coerceIn(-threshold * 1.65f, threshold * 1.65f)
                         }
                         if (!point.pressed) {
+                            // A tap on the settling row must never repeat the previous recommendation.
+                            if (!dragging) break
                             if (shift >= threshold) news.more(post)
                             if (shift <= -threshold) news.less(post)
                             break
@@ -676,27 +688,35 @@ private fun TGNewsRow(store: TGStore, news: TGNews, post: TGNewsPost, progress: 
                 } finally {
                     // 5.1: back from where the finger left it, with the theme's spring (it jumped back at once).
                     val from = shift
-                    if (from != 0f) settle.launch {
-                        androidx.compose.animation.core.animate(from, 0f, animationSpec = theme.spring()) { value, _ -> shift = value }
+                    if (dragging && from != 0f) {
+                        if (theme.reduceMotion) shift = 0f
+                        else settle.launch {
+                            androidx.compose.animation.core.animate(from, 0f, animationSpec = theme.spring()) { value, _ ->
+                                shift = if (from > 0f) value.coerceAtLeast(0f) else value.coerceAtMost(0f)
+                            }
+                        }
                     }
                 }
             }
         }) {
-            if (shift != 0f) {
-                val right = shift > 0
+            if (direction != 0) {
+                val right = direction > 0
                 // 5.1: the finger's shift is on screen, not in the layout's direction: in right-to-left layouts the
                 // hint showed on the side the post covered.
-                Column(Modifier.align(if (right) androidx.compose.ui.AbsoluteAlignment.CenterLeft else androidx.compose.ui.AbsoluteAlignment.CenterRight)
-                    .padding(6.dp).width(100.dp).clip(RoundedCornerShape(15.dp))
-                    .background(color.copy(alpha = 0.13f)).padding(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (right) "👍" else "👎")
-                    Text(if (right) more else less, textAlign = TextAlign.Center,
-                        style = if (modern) theme.style(TGTextStyle.CAPTION, color = color) else theme.small(0.8f, color))
+                // Keep the post as the sole source of row height, including at large font scales.
+                Box(Modifier.matchParentSize(), contentAlignment = if (right) androidx.compose.ui.AbsoluteAlignment.CenterLeft else androidx.compose.ui.AbsoluteAlignment.CenterRight) {
+                    Column(Modifier.padding(6.dp).width(100.dp).clip(RoundedCornerShape(15.dp))
+                        .background(color.copy(alpha = 0.13f)).padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(if (right) "👍" else "👎")
+                        Text(if (right) more else less, textAlign = TextAlign.Center, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = if (modern) theme.style(TGTextStyle.CAPTION, color = color) else theme.small(0.8f, color))
+                    }
                 }
             }
             TGNewsPostLayout(progress, Modifier.fillMaxWidth().graphicsLayer { translationX = shift }
-                .then(if (modern || shift != 0f) Modifier.tgBackground(theme) else Modifier)
+                .then(if (modern || direction != 0) Modifier.tgBackground(theme) else Modifier)
                 .combinedClickable(onClickLabel = store.t("Abrir publicación"), onClick = { actions.open(post) }, onLongClick = hold)
                 .padding(horizontal = 13.dp, vertical = 11.dp),
                 avatar = {
@@ -976,7 +996,7 @@ private fun TGNewsSettingLink(label: String, value: String, modern: Boolean, cli
 internal fun TGNewsSettingsScreen(store: TGStore, modern: Boolean, onGone: () -> Unit) {
     val account by store.rememberShell { it.account }
     val news = remember(account) { TGNews.feed(store) }
-    val state by news.state.collectAsState()
+    val state by key(news) { news.state.collectAsState() }
     val settings = state.settings
     val theme = LocalTGTheme.current
     val scope = rememberCoroutineScope()

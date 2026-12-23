@@ -155,14 +155,18 @@ internal fun TGModernChatScreen(store: TGStore, chats: TGChatsState, seed: TGCha
                                 topic: TGForumTopic? = null, comments: Long? = null) {
     // Phase 3j: a post's «Comments» and a bot's profile answer open over this screen.
     val channel = chats.chat(seed.id) ?: seed
-    val routes = remember(channel, open) {
-        TGChatRoutes(comments = { open(TGModernRoute.Comments(channel, it.id)) }, profile = { open(TGModernRoute.Profile(it)) })
+    // LocalTGChatRoutes is static. A new preview or unread count must not invalidate the entire chat.
+    val latestChannel by rememberUpdatedState(channel)
+    val latestOpen by rememberUpdatedState(open)
+    val routes = remember(channel.id) {
+        TGChatRoutes(comments = { latestOpen(TGModernRoute.Comments(latestChannel, it.id)) },
+            profile = { latestOpen(TGModernRoute.Profile(it)) })
     }
     CompositionLocalProvider(LocalTGChatRoutes provides routes) {
         TGChatAudioProvider(store) {
             TGTranslationProvider(store) {
                 val conversation = if (comments != null) rememberComments(store, channel.id, comments, channel.name)
-                    else rememberConversation(store, channel.id, topic)
+                    else rememberConversation(store, channel.id, topic, retainPreview = true)
                 TGProtectedWindow(channel.protected || conversation?.messages?.any { it.protected } == true)
                 TGChatThemeProvider(store, conversation?.peer ?: channel.id) {
                     TGVideoLayer(store, conversation) {
@@ -269,7 +273,7 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                     Row(verticalAlignment = Alignment.CenterVertically) {
                     if (comments == null && shownTopic == null) TGVerificationIcon(store, chat.verificationIcon)
                     val peerTitle = if (comments == null && shownTopic == null && !chat.isSelf)
-                        theme.peer(chat.peerStyle).nameColor(theme.dark) else null
+                        theme.peer(shell.peerPalette.apply(chat.peerStyle)).nameColor(theme.dark) else null
                     TGInlineLabel(store, if (comments != null) store.t("Comments") else shownTopic?.title ?: if (chat.isSelf) store.t("Saved Messages") else chat.name,
                         chat.nameEmoji, if (comments == null && shownTopic == null) chat.emojiStatus else null,
                         modifier = Modifier.semantics { heading() }, style = theme.style(TGTextStyle.HEADLINE, bold = true,
@@ -435,11 +439,15 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                 }
                 lines.size == 0 -> TGEmptyConversation(store, chat, conversation)
                 else -> TGRecomposeScope {
-                    TGLoadOlder(store, list, lines.size)
-                    TGLoadNewer(store, list, conversation)
-                    // Keep the first visible key stable as a history page is inserted.
-                    val fadeNewest = !conversation.detached && TGFollowNewest(list, lines.key(0), conversation.focusRevision)
-                    TGPlaceUnread(store, list, conversation, lines)
+                    // The lifted bubble is still drawn by its original row. Do not move
+                    // that row behind the menu or page a different chat under this one.
+                    val follow = LocalTGChatActive.current && !LocalTGChatCovered.current && menu.lifted == null
+                    val fadeNewest = if (follow) {
+                        TGLoadOlder(store, list, lines.size)
+                        TGLoadNewer(store, list, conversation)
+                        TGPlaceUnread(store, list, conversation, lines)
+                        !conversation.detached && TGFollowNewest(list, lines.key(0), conversation.focusRevision)
+                    } else false
                     val unreadRow = conversation.firstUnread?.let { lines.rowMessage(it) }
                     // 5.1: no swipe to answer where there is no composer to answer in (not a member, a closed topic).
                     val answers = conversation.composes
@@ -495,7 +503,7 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
                                             Box(row) {
                                                 TGModernMessageView(store, bubbleChat, message, conversation.message(message.replyTo),
                                                     modifier = Modifier.tgSwipeToReply(!message.service && answers, shell.rtl) { store.conversation.reply(message.id) },
-                                                    anchor = anchor, group = group, menu = { shownConversation?.let { anchor.show(bubbleChat, message, it) } },
+                                                    anchor = anchor, group = group, canReply = answers, menu = { shownConversation?.let { anchor.show(bubbleChat, message, it) } },
                                                     quickReact = { store.conversation.state.value.doubleTapReaction.let { value ->
                                                         scope.launch { store.conversation.react(reactor, value) } } },
                                                     react = { value -> scope.launch { store.conversation.react(reactor, value) } },
@@ -574,7 +582,8 @@ private fun TGModernChatScreenBody(store: TGStore, chats: TGChatsState, channel:
         if (conversation != null) TGChatSearchSwap(searching, "composer", search = { TGChatSearchBar(store, finder, modern = true) }) {
             val chosen = conversation.selection
             val readOnly = conversation.readOnly
-            if (chosen == null && conversation.canJoin && conversation.topic == null) {
+            if (conversation.awaitingThread) Unit
+            else if (chosen == null && conversation.canJoin && conversation.topic == null) {
                 TGJoinBar(store, conversation, modern = true)
             } else if (chosen == null && readOnly != null) {
                 // 5.1: a chat one cannot write in says why (a channel one reads offers to mute it) instead of a composer.
@@ -735,7 +744,7 @@ private fun TGModernFileBox(store: TGStore, peer: Long, message: TGMessage, ink:
 private fun TGModernMessageView(
     store: TGStore, chat: TGChat, message: TGMessage, replied: TGMessage?, modifier: Modifier = Modifier,
     menu: (() -> Unit)? = null, quickReact: () -> Unit = {}, react: (String) -> Unit = {}, view: (() -> Unit)? = null,
-    anchor: TGMessageAnchor? = null,
+    anchor: TGMessageAnchor? = null, canReply: Boolean = false,
     group: TGBubbleGroup = TGBubbleGroup.Alone,
     /** Goes to the message this one answers. */
     jump: (() -> Unit)? = null,
@@ -797,10 +806,10 @@ private fun TGModernMessageView(
                 } else Modifier)
                 .then(if (menu == null) Modifier else Modifier.semantics(mergeDescendants = true) {
                     onClick(store.t("More options")) { menu(); true }
-                    customActions = listOf(
-                        CustomAccessibilityAction(store.t("Responder")) { store.conversation.reply(message.id); true },
-                        CustomAccessibilityAction(store.t("React")) { quickReact(); true },
-                    )
+                    customActions = buildList {
+                        if (canReply) add(CustomAccessibilityAction(store.t("Responder")) { store.conversation.reply(message.id); true })
+                        add(CustomAccessibilityAction(store.t("React")) { quickReact(); true })
+                    }
                 }.combinedClickable(
                     onClick = { effect?.restart() },
                     onDoubleClick = quickReact,
@@ -1043,11 +1052,13 @@ internal fun TGModernMessageActions(
     val order = theme.presentation.menu(TGActionMenu.Message)
     val packs = if (order.hidden("pack")) null else tgMessagePacks(store, message)
     val available = TGEditableMenu().apply {
-        if (!message.service) {
-            row("reply").item(store.t("Responder"), TGModernIcons.Reply) { finish { store.conversation.reply(message.id) } }
+        if (!message.service && conversation.composes) {
+            row("reply").item(store.t("Responder"), TGModernIcons.Reply) {
+                finish { if (store.conversation.state.value.composes) store.conversation.reply(message.id) }
+            }
             // Pressed on one photo of an album: answer that photo alone, as Telegram.
             if (album && picture != null && picture in ids) {
-                row("reply_photo").item(store.t("Reply to photo"), TGModernIcons.Reply) { finish { store.conversation.reply(picture) } }
+                row("reply_photo").item(store.t("Reply to photo"), TGModernIcons.Reply) { finish { if (store.conversation.state.value.composes) store.conversation.reply(picture) } }
             }
         }
         if (!secret && exportable && message.gif) row("gif").item(store.t("Saved GIFs"), TGModernIcons.StickerPack) {
@@ -1208,6 +1219,10 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
     Column(Modifier.fillMaxWidth().background(if (theme.transparent) Color.Transparent else theme.fill(theme.bar))
         .padding(horizontal = 8.dp, vertical = 6.dp)) {
         if (conversation.draftUnsupported && conversation.editing == null) TGUnsupportedDraftNotice(store)
+        if (conversation.editing == null && !conversation.draftUnsupported) conversation.unsent.firstOrNull()?.let { draft ->
+            TGButton(store.t("Resume draft"), { store.conversation.resumeUnsent(draft) },
+                enabled = field.text.isEmpty() && conversation.uploading == 0 && conversation.attachments.isEmpty() && conversation.replyTo == null)
+        }
         TGPanelComposer(store, chat, conversation, field.text, modern = true)
         AnimatedVisibility(target != null) {
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1291,7 +1306,7 @@ private fun TGModernComposer(store: TGStore, chat: TGChat, conversation: TGConve
             }
             Spacer(Modifier.width(6.dp))
             val hasContent = conversation.hasContent(field.text)
-            val ready = sender?.state?.busy != true && !conversation.savingEdit && conversation.uploading == 0 && hasContent
+            val ready = conversation.composes && sender?.state?.busy != true && !conversation.savingEdit && conversation.uploading == 0 && hasContent
             val shown = animateFloatAsState(if (ready) 1f else 0.4f, theme.spring(), label = "send")
             val action = store.t(if (conversation.editing == null) "Enviar" else "Save")
             if (!hasContent && conversation.editing == null) {

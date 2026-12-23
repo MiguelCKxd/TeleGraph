@@ -17,6 +17,7 @@ struct WatchRoot: View {
     @StateObject private var phone = Phone.shared
     @StateObject private var engine = Engine.shared
     @StateObject private var appearance = Appearance.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.locale) private var deviceLocale
 
@@ -28,6 +29,8 @@ struct WatchRoot: View {
         return NavigationStack(path: $path) {
             ChatListView(openChat: { path.append($0) })
         }
+        // Recreate untyped links and sheets too, including Stories and News.
+        .id(engine.accountChanges)
         .onChange(of: engine.own) { _, _ in path.removeAll() }
         .onChange(of: engine.linked) { _, _ in path.removeAll() }
         // 5.1: a chat of an account that is no longer the active one closes instead of failing on every refresh.
@@ -42,7 +45,7 @@ struct WatchRoot: View {
         .environment(\.locale, language == WatchLanguage.device ? deviceLocale : Locale(identifier: language))
         // The phone's «Disable all animations»: screens change without motion.
         .transaction { transaction in
-            if appearance.look.reduce_animations == true {
+            if reduceMotion || appearance.look.reduce_animations == true {
                 transaction.animation = nil
                 transaction.disablesAnimations = true
             }
@@ -106,8 +109,12 @@ struct Look: Codable, Hashable {
     }
 
     /// Ask the phone again (at start and when the chat list is refreshed).
+    private var refreshID = 0
     func refresh() async {
-        guard var fresh = try? await Phone.shared.request(["op": "appearance"], as: Look.self) else { return }
+        refreshID += 1
+        let current = refreshID
+        guard var fresh = try? await Phone.shared.request(["op": "appearance"], as: Look.self),
+              current == refreshID, !Task.isCancelled else { return }
         fresh.large_emoji = fresh.large_emoji ?? look.large_emoji
         guard fresh != look else { return }
         UserDefaults.standard.set(fresh.language ?? "", forKey: "appLanguage")

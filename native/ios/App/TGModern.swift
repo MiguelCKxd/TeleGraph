@@ -622,6 +622,8 @@ struct TGModernChatListView: View {
     @State private var clockTick = 0
     @StateObject private var peek = TGPeekPresentation()
     @AppStorage(TGChatListMenuStyle.preference) private var chatListMenu: TGChatListMenuStyle = .telegraph
+    @AppStorage(TGPeekFeedback.preference) private var pressFeedback = false
+    private var showPressFeedback: Bool { pressFeedback && chatListMenu == .telegraph && !editingList }
     @State private var systemMenu: (chat: Int64, token: UUID, revision: Int)?
     @State private var menuFallback: TGChat?
     /// A direct swipe on «Silenciar» still uses its single-purpose system menu.
@@ -631,6 +633,7 @@ struct TGModernChatListView: View {
     @Environment(\.layoutDirection) private var direction
     @Namespace private var tabs
     @StateObject private var folderLens = TGFolderLens()
+    @Environment(\.accessibilityVoiceOverEnabled) private var folderVoiceOver
     @Environment(\.accessibilityReduceTransparency) private var reduceFolderTransparency
 
     @State private var storyPicker = false
@@ -645,20 +648,19 @@ struct TGModernChatListView: View {
     }
     private var editingList: Bool { !archive && editing.isEditing }
 
-    @State private var archiveQuery = ""
     @State private var searchRevision: Int?
     @StateObject private var history = TGChatHistory()
     @State private var searchPresented = false
     private var scope: String { archive ? "archived" : "chats" }
     private var showingHistory: Bool { searchPresented && query.isEmpty && (archive || !chats.globalFilter.active) }
-    private var query: String { archive ? archiveQuery : chats.query }
+    private var query: String { archive ? chats.archiveQuery : chats.query }
     /// 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is searched or chosen.
     private var showsArchiveRow: Bool {
         !archive && chats.folder == nil && chats.archiveSummary.shown && theme.presentation.archiveRow && chats.selection.isEmpty
             && !searching
     }
     private func search(_ text: String) {
-        if archive { archiveQuery = text } else { chats.search(text) }
+        if archive { chats.archiveQuery = text } else { chats.search(text) }
     }
     private func remember(_ value: String? = nil) {
         guard searchRevision == store.revision else { return }
@@ -776,7 +778,7 @@ struct TGModernChatListView: View {
                     }
                 }
                 // 5.1: another folder starts at its top, not at the place the last one was scrolled to.
-                .background(TGScrollToTop(value: chats.folder))
+                .background(TGScrollToTop(value: chats.folder, swipe: folderLens))
                 // 5.1: «Chats» touched again: back to the top, gliding.
                 .background(TGScrollToTop(value: scrollTopRequest, animated: !theme.reduceMotion))
                 .listRowInsets(EdgeInsets())
@@ -795,7 +797,10 @@ struct TGModernChatListView: View {
         .modifier(TGListStoryRefresh(deck: storyDeck, available: !archive, enabled: storyHeader, store: store, picker: $storyPicker) {
             if archive { await chats.loadArchived() } else { await chats.refresh() }
         })
-        .task(id: archive ? nil : chats.folder) { if !archive { await unjoined.load(store, chats: chats) } }
+        .task(id: archive ? nil : TGFolderUnjoinedModel.Key(folder: chats.folder, revision: store.revision,
+            shared: chats.folders.contains { $0.shared && $0.id == chats.folder })) {
+            if !archive { await unjoined.load(store, chats: chats) }
+        }
         .listStyle(.plain)
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
@@ -1013,7 +1018,7 @@ struct TGModernChatListView: View {
             }
             .menuOrder(theme.presentation.menuCSV["menu_chat"] == nil ? .automatic : .fixed)
         } else {
-            content.modifier(TGPeekGesture { if !editingList { peek.show(chat, in: store) } })
+            content.modifier(TGPeekGesture(feedback: showPressFeedback, glass: glassFolders) { if !editingList { peek.show(chat, in: store) } })
                 .background { TGPeekAnchor(presentation: peek, peer: chat.id).allowsHitTesting(false) }
         }
     }
@@ -1099,7 +1104,7 @@ struct TGModernChatListView: View {
         .accessibilityAddTraits(chats.selection.contains(chat.id) ? .isSelected : [])
         // 5.1: pressed, opened beside the list or just opened: the same full-width colour (the press was a rounded
         // card inside the row's margins, the open chat the whole row).
-        .buttonStyle(TGModernRowButtonStyle(bleed: insets))
+        .buttonStyle(TGModernRowButtonStyle(bleed: insets, customPress: showPressFeedback))
         .listRowBackground(openChat == chat.id || opened == chat.id ? theme.selected : fill)
         .background { if pinned { TGPinMarker(edge: pinEdge) } }
         .tgChatSeparator(theme, inset: separatorStart, bottom: room)
@@ -1286,6 +1291,10 @@ struct TGModernChatListView: View {
             && !searchPresented && !peek.blocking && menuFallback == nil && muting == nil && systemMenu == nil
     }
 
+    private var nativeFolderControl: Bool {
+        glassFolders && pageEnabled && !theme.reduceMotion && !reduceFolderTransparency && !folderVoiceOver
+    }
+
     private var folderTabs: some View {
         ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1296,27 +1305,37 @@ struct TGModernChatListView: View {
                     }
                 }
                 .padding(.horizontal, glassFolders ? 3 : 16)
+                .padding(.vertical, glassFolders ? 3 : 0)
+                .backgroundPreferenceValue(TGFolderSlot.self) { slots in
+                    if #available(iOS 26.0, *), nativeFolderControl {
+                        GeometryReader { proxy in
+                            TGFolderGlass(lens: folderLens, chats: chats, ids: chats.folderTabIDs,
+                                          frames: slots.mapValues { proxy[$0] }, selected: chats.folder ?? 0,
+                                          threshold: theme.presentation.gestures.drag(2), spring: theme.spring,
+                                          color: UIColor(theme.background).withAlphaComponent(0.55),
+                                          rtl: direction == .rightToLeft)
+                                .accessibilityHidden(true)
+                                .contextMenu { TGFolderTabActions(store: store, chats: chats, id: chats.folder ?? 0) }
+                        }
+                    }
+                }
             }
-            .onChange(of: chats.folder, initial: true) { _, id in
-                withAnimation(theme.spring) { reader.scrollTo(id ?? -1, anchor: .center) }
+            .onChange(of: chats.folder, initial: true) { previous, id in
+                if folderLens.consumeCentre(id ?? 0) { return }
+                withAnimation(previous == id || theme.reduceMotion ? nil : theme.spring) {
+                    reader.scrollTo(id ?? -1, anchor: .center)
+                }
             }
         }
         .tgFolderTabEditor(store: store, chats: chats, modern: true)
-        .padding(.vertical, glassFolders ? 3 : 6)
-        .modifier(TGFolderPill(enabled: glassFolders) {
-            if #available(iOS 26.0, *), glassFolders, !theme.reduceMotion, !reduceFolderTransparency {
-                TGFolderGlass(lens: folderLens, chats: chats, selected: chats.folder ?? 0,
-                              threshold: theme.presentation.gestures.drag(2), spring: theme.spring, enabled: pageEnabled)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        })
+        .padding(.vertical, glassFolders ? 0 : 6)
+        .modifier(TGFolderPill(enabled: glassFolders) { EmptyView() })
         // Measure the entire stationary header, including the capsule's
         // inner and outer padding. The page snapshot starts BELOW this box.
         .background {
             if folderMode != .actions {
                 TGFolderPaging(store: store, chats: chats, theme: theme, modern: true, openChat: openChat,
-                               mode: folderMode, rtl: direction == .rightToLeft, enabled: pageEnabled, lens: glassFolders ? folderLens : nil)
+                               storyDeck: storyDeck, mode: folderMode, rtl: direction == .rightToLeft, enabled: pageEnabled, lens: folderLens)
             }
         }
         .listRowInsets(EdgeInsets())
@@ -1339,12 +1358,10 @@ struct TGModernChatListView: View {
                 }
                 .padding(.horizontal, glassFolders ? 15 : 0)
                 .frame(minHeight: glassFolders ? 34 : 0)
+                .anchorPreference(key: TGFolderSlot.self, value: .bounds) { [id ?? 0: $0] }
                 .background {
-                    if glassFolders {
-                        TGFolderSlot(lens: folderLens, id: id ?? 0).allowsHitTesting(false)
-                    }
-                    if glassFolders && on {
-                        Capsule().fill(theme.background.opacity(folderLens.raised ? 0.05 : 0.55))
+                    if glassFolders && !nativeFolderControl && on {
+                        Capsule().fill(theme.background.opacity(0.55))
                             .matchedGeometryEffect(id: "selectedFolder", in: tabs)
                     }
                 }
@@ -1358,6 +1375,7 @@ struct TGModernChatListView: View {
             .fixedSize()
         }
         .tgFolderTabMenu(store: store, chats: chats, id: id)
+        .allowsHitTesting(!nativeFolderControl || !on)
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? [.isSelected] : [])
         .id(id ?? -1)
@@ -1619,6 +1637,7 @@ struct TGModernChatListView: View {
 struct TGScrollToTop<Value: Equatable>: UIViewRepresentable {
     let value: Value
     var animated = false
+    var swipe: TGFolderLens? = nil
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
@@ -1631,19 +1650,28 @@ struct TGScrollToTop<Value: Equatable>: UIViewRepresentable {
         guard context.coordinator.last != value else { return }
         context.coordinator.last = value
         // After the new rows are in.
+        let collapsed = swipe?.searchInset ?? 0
+        swipe?.searchInset = 0
         let animated = animated
-        DispatchQueue.main.async { [weak view] in
-            var node = view?.superview
+        let coordinator = context.coordinator
+        coordinator.request &+= 1
+        let request = coordinator.request
+        DispatchQueue.main.async { [weak view, weak coordinator] in
+            guard coordinator?.request == request, let view, view.window != nil else { return }
+            var node = view.superview
             while let current = node, !(current is UIScrollView) { node = current.superview }
-            guard let scroll = node as? UIScrollView else { return }
-            let top = -scroll.adjustedContentInset.top
+            guard let scroll = node as? UIScrollView, !scroll.isTracking, !scroll.isDragging else { return }
+            let top = -scroll.adjustedContentInset.top + collapsed
             if scroll.contentOffset.y > top { scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: top), animated: animated) }
         }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator { var last: Value? }
+    final class Coordinator {
+        var last: Value?
+        var request = 0
+    }
 }
 
 /// A row that dims under the finger, without the chevron of a settings list.
@@ -1651,19 +1679,30 @@ struct TGScrollToTop<Value: Equatable>: UIViewRepresentable {
 struct TGModernRowButtonStyle: ButtonStyle {
     /// 5.1: a list's row: the press fills the whole row out to these margins, as its open chat does.
     var bleed: EdgeInsets? = nil
+    var customPress = false
     @Environment(\.tgTheme) private var theme
 
+    @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background {
-                if let bleed {
-                    Rectangle().fill(configuration.isPressed ? theme.selected : .clear)
-                        .padding(EdgeInsets(top: -bleed.top, leading: -bleed.leading, bottom: -bleed.bottom, trailing: -bleed.trailing))
-                } else {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(configuration.isPressed ? theme.selected : .clear)
-                }
+        if customPress {
+            if #available(iOS 18.0, *) {
+                // TGPeekHold observes the same touch as the menu, including cancellation during a drag.
+                configuration.label
+            } else {
+                configuration.label.modifier(TGPeekPressEffect(pressing: configuration.isPressed, glass: false))
             }
-            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
+        } else {
+            configuration.label
+                .background {
+                    if let bleed {
+                        Rectangle().fill(configuration.isPressed ? theme.selected : .clear)
+                            .padding(EdgeInsets(top: -bleed.top, leading: -bleed.leading, bottom: -bleed.bottom, trailing: -bleed.trailing))
+                    } else {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous).fill(configuration.isPressed ? theme.selected : .clear)
+                    }
+                }
+                .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
+        }
     }
 }
 

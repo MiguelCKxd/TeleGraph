@@ -907,8 +907,16 @@ struct TGGalleryTile: View {
         let record: TGGalleryWallpaper
     }
     private var key: Key { Key(owner: wallpapers.store.account, record: record) }
+    private struct Request: Equatable {
+        let key: Key
+        let scale: CGFloat
+        let endpoint: URL
+    }
     @State private var loadedKey: Key?
-    @MainActor private static var places: [Key: URL] = [:]
+    @State private var loadedScale: CGFloat = 0
+    // A cached address contains an expiring local port and token. Keep only
+    // the file name and build a fresh account-bound URL on every retry.
+    @MainActor private static var places: [Key: String] = [:]
     private static let side: CGFloat = 180
 
     private var fill: some View {
@@ -924,10 +932,12 @@ struct TGGalleryTile: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: modern ? 10 : 2, style: .continuous)
+        let request = Request(key: key, scale: scale, endpoint: wallpapers.store.wallpaperURL("", preview: true))
+        let known = Self.places[key].map { wallpapers.store.wallpaperURL($0, preview: true) }
         Color.clear
             .aspectRatio(9.0 / 16.0, contentMode: .fit)
             .overlay {
-                if let shown = (loadedKey == key ? picture : nil) ?? Self.places[key].flatMap({ TGPictureCache.cached($0, side: Self.side) }) {
+                if let shown = (loadedKey == key ? picture : nil) ?? known.flatMap({ TGPictureCache.cached($0, side: Self.side, scale: scale) }) {
                     Image(uiImage: shown).resizable().scaledToFill()
                 } else {
                     fill
@@ -936,22 +946,28 @@ struct TGGalleryTile: View {
             .clipShape(shape)
             .overlay(shape.stroke(theme.text.opacity(0.12), lineWidth: 1))
             .contentShape(shape)
-            .task(id: key) {
-                let key = self.key
-                guard loadedKey != key || picture == nil else { return }
+            .task(id: request) {
+                let key = request.key
+                guard loadedKey != key || picture == nil || loadedScale != scale else { return }
                 if Self.places.count > 768 { Self.places.removeAll(keepingCapacity: true) }
                 let url: URL
-                if let known = Self.places[key] {
+                if let known {
                     url = known
                 } else {
                     guard let found = await wallpapers.preview(record) else { return }
-                    guard !Task.isCancelled else { return }
-                    Self.places[key] = found
+                    guard !Task.isCancelled, key == self.key else { return }
+                    if let file = URLComponents(url: found, resolvingAgainstBaseURL: false)?
+                        .queryItems?.first(where: { $0.name == "name" })?.value {
+                        Self.places[key] = file
+                    }
                     url = found
                 }
                 if let image = await TGPictureCache.load(url, side: Self.side, scale: scale), !Task.isCancelled {
                     loadedKey = key
+                    loadedScale = scale
                     picture = image
+                } else if !Task.isCancelled {
+                    Self.places.removeValue(forKey: key)
                 }
             }
     }

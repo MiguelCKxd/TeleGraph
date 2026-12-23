@@ -333,21 +333,7 @@ private struct TGFolderTabMenu: ViewModifier {
             }
         } else {
             Menu {
-                if id == 0 {
-                    Button { manager.tabSheet = .settings } label: {
-                        Label(store.t("Edit folders"), systemImage: "folder.badge.gearshape")
-                    }
-                    if chats.chats.contains(where: \.hasUnread) { showUnread }
-                } else if let folder = chats.folders.first(where: { $0.id == id }) {
-                    actions(folder)
-                }
-                if chats.folders.count > 1 || chats.canMoveAllChats {
-                    Divider()
-                    Button { withAnimation(theme.spring) { chats.beginFolderOrder() } } label: {
-                        Label(store.t("Reorder tabs"), systemImage: "arrow.left.arrow.right")
-                    }
-                    .disabled(manager.busy)
-                }
+                TGFolderTabActions(store: store, chats: chats, id: id)
             } label: {
                 content.contentShape(Rectangle())
             } primaryAction: {
@@ -358,41 +344,6 @@ private struct TGFolderTabMenu: ViewModifier {
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
         }
-    }
-
-    @ViewBuilder private var showUnread: some View {
-        if !chats.showingUnread {
-            Button { withAnimation(theme.spring) { chats.showUnread(in: id) } } label: {
-                Label(store.t("Show unread"), systemImage: "envelope.badge")
-            }
-        }
-    }
-
-    @ViewBuilder private func actions(_ folder: TGFolder) -> some View {
-        let unread = (folder.unreadCount ?? chats.unread(in: folder)) > 0
-        Button { manager.tabSheet = .folder(id, .edit) } label: { Label(store.t("Edit folder"), systemImage: "pencil") }
-        Button { manager.tabSheet = .folder(id, .add) } label: { Label(store.t("Add chats"), systemImage: "plus") }
-        if unread { bulkButton(folder, .read, "checkmark.message") }
-        if (1...200).contains(folder.chats.count) {
-            bulkButton(folder, folder.mutedAll ? .unmute : .mute, folder.mutedAll ? "bell" : "bell.slash")
-        }
-        if unread && !folder.excludeRead { showUnread }
-        if folder.canShare {
-            Button { manager.tabSheet = .folder(id, .share) } label: {
-                Label(store.t("Share folder"), systemImage: "square.and.arrow.up")
-            }
-        }
-        Button(role: .destructive) { manager.askToDelete(folder) } label: {
-            Label(store.t("Delete"), systemImage: "trash")
-        }
-        .disabled(manager.busy)
-    }
-
-    private func bulkButton(_ folder: TGFolder, _ action: TGFolderBulkRequest.Action, _ icon: String) -> some View {
-        let request = TGFolderBulkRequest(folder: folder, action: action)
-        return Button { manager.bulk = request } label: {
-            Label(store.t(request.label), systemImage: icon)
-        }.disabled(manager.busy)
     }
 
     /// A short hold distinguishes moving a tab from scrolling the strip. Use the actual positions:
@@ -447,6 +398,69 @@ private struct TGFolderTabMenu: ViewModifier {
                 manager.tabFrames[id] = frame
             }
             .onDisappear { manager.tabFrames[id] = nil }
+    }
+}
+
+/// Shared by the original tab menu and the native segmented folder strip.
+@available(iOS 17.0, *)
+struct TGFolderTabActions: View {
+    let store: TGStore
+    @ObservedObject var chats: TGChatList
+    let id: Int64
+    @EnvironmentObject private var manager: TGFolderManager
+    @Environment(\.tgTheme) private var theme
+
+    var body: some View {
+        if id == 0 {
+            Button { manager.tabSheet = .settings } label: {
+                Label(store.t("Edit folders"), systemImage: "folder.badge.gearshape")
+            }
+            if chats.chats.contains(where: \.hasUnread) { showUnread }
+        } else if let folder = chats.folders.first(where: { $0.id == id }) {
+            actions(folder)
+        }
+        if chats.folders.count > 1 || chats.canMoveAllChats {
+            Divider()
+            Button { withAnimation(theme.spring) { chats.beginFolderOrder() } } label: {
+                Label(store.t("Reorder tabs"), systemImage: "arrow.left.arrow.right")
+            }
+            .disabled(manager.busy)
+        }
+    }
+
+    @ViewBuilder private var showUnread: some View {
+        if !chats.showingUnread {
+            Button { withAnimation(theme.spring) { chats.showUnread(in: id) } } label: {
+                Label(store.t("Show unread"), systemImage: "envelope.badge")
+            }
+        }
+    }
+
+    @ViewBuilder private func actions(_ folder: TGFolder) -> some View {
+        let unread = (folder.unreadCount ?? chats.unread(in: folder)) > 0
+        Button { manager.tabSheet = .folder(id, .edit) } label: { Label(store.t("Edit folder"), systemImage: "pencil") }
+        Button { manager.tabSheet = .folder(id, .add) } label: { Label(store.t("Add chats"), systemImage: "plus") }
+        if unread { bulkButton(folder, .read, "checkmark.message") }
+        if (1...200).contains(folder.chats.count) {
+            bulkButton(folder, folder.mutedAll ? .unmute : .mute, folder.mutedAll ? "bell" : "bell.slash")
+        }
+        if unread && !folder.excludeRead { showUnread }
+        if folder.canShare {
+            Button { manager.tabSheet = .folder(id, .share) } label: {
+                Label(store.t("Share folder"), systemImage: "square.and.arrow.up")
+            }
+        }
+        Button(role: .destructive) { manager.askToDelete(folder) } label: {
+            Label(store.t("Delete"), systemImage: "trash")
+        }
+        .disabled(manager.busy)
+    }
+
+    private func bulkButton(_ folder: TGFolder, _ action: TGFolderBulkRequest.Action, _ icon: String) -> some View {
+        let request = TGFolderBulkRequest(folder: folder, action: action)
+        return Button { manager.bulk = request } label: {
+            Label(store.t(request.label), systemImage: icon)
+        }.disabled(manager.busy)
     }
 }
 
