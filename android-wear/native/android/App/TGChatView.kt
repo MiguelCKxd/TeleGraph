@@ -120,14 +120,27 @@ internal val LocalTGChatCovered = compositionLocalOf { false }
  * Null until the conversation is this chat's.
  */
 @Composable
-internal fun rememberConversation(store: TGStore, peer: Long, topic: TGForumTopic? = null): TGConversationState? {
+internal fun rememberConversation(store: TGStore, peer: Long, topic: TGForumTopic? = null,
+                                  retainPreview: Boolean = false): TGConversationState? {
     val state by store.conversation.state.collectAsState()
     val active = LocalTGChatActive.current
     val thread = topic?.id
-    LaunchedEffect(peer, thread, state.peer, state.topic?.id, active) {
+    // Only the active layer may record its mode. A nested chat uses the same store and
+    // consumes previewNext, even though Back must restore this layer without reading.
+    val previewOwner = remember(store, peer, thread) { mutableStateOf<String?>(null) }
+    val mine = state.takeIf { it.peer == peer && it.topic?.id == thread && it.discussion == null }
+    if (retainPreview && active && mine != null) SideEffect {
+        previewOwner.value = mine.account.takeIf { mine.preview }
+    }
+    LaunchedEffect(peer, thread, state.peer, state.topic?.id, state.discussion != null, active) {
         // A group the core answered «forum» for: its screen shows its topics instead (phase 3e).
         if (topic == null && peer in store.forums.state.value.known) return@LaunchedEffect
-        if (active && (state.peer != peer || state.topic?.id != thread || state.discussion != null)) store.conversation.open(peer, topic)
+        if (active && mine == null) {
+            val shell = store.state.value
+            if (retainPreview && thread == null && !shell.locked && shell.account != null && previewOwner.value == shell.account)
+                store.conversation.previewNext = peer
+            store.conversation.open(peer, topic)
+        }
     }
     DisposableEffect(peer, thread) {
         onDispose {
@@ -135,8 +148,7 @@ internal fun rememberConversation(store: TGStore, peer: Long, topic: TGForumTopi
             if (now.peer == peer && now.topic?.id == thread && now.discussion == null) store.conversation.close()
         }
     }
-    val mine = state.takeIf { it.peer == peer && it.topic?.id == thread && it.discussion == null }
-    val shown = remember(peer, thread) { mutableStateOf<TGConversationState?>(null) }
+    val shown = remember(LocalTGAvatarOwner.current, peer, thread) { mutableStateOf<TGConversationState?>(null) }
     return tgResumed(mine, shown, active)
 }
 
@@ -145,15 +157,24 @@ internal fun rememberConversation(store: TGStore, peer: Long, topic: TGForumTopi
  *  again, the screen keeps the ones it last showed (without the sheet, selection or article that were open). */
 @Composable
 private fun tgResumed(mine: TGConversationState?, shown: MutableState<TGConversationState?>, active: Boolean): TGConversationState? {
-    val blank = mine == null || (mine.loading && mine.messages.isEmpty())
+    // An empty cache response may precede the live page. Retain the prior
+    // drawing only in this account and visit, never after a confirmed empty page.
+    val owner = LocalTGAvatarOwner.current ?: return null
+    if (mine != null && mine.account != owner) return null
+    val kept = shown.value?.takeIf { it.account == owner }
+    val awaiting = mine != null && !mine.historyConfirmed && !mine.openFailed &&
+        mine.topic == null && mine.discussion == null && !mine.detached && mine.messages.isEmpty() && mine.pending.isEmpty()
+    val blank = mine == null || (mine.loading && mine.messages.isEmpty()) ||
+        (awaiting && kept != null && kept.messages.isNotEmpty())
     SideEffect { if (mine != null && !blank) shown.value = mine }
-    val kept = shown.value
-    val resumed = remember(kept) { kept?.copy(tool = null, reading = null, selection = null) }
-    return when {
-        !blank -> mine
-        !active -> kept ?: mine
-        else -> resumed ?: mine
+    if (!blank) return mine
+    val resumed = remember(kept, mine) {
+        // Keep fresh draft, pending writes, permissions and composer even during a cache miss.
+        if (mine != null && kept != null && awaiting) mine.copy(messages = kept.messages,
+            loading = false, reachedStart = kept.reachedStart, unreadPlaced = kept.unreadPlaced)
+        else kept?.copy(tool = null, reading = null, selection = null)
     }
+    return (if (active) resumed else kept) ?: mine
 }
 
 /** Phase 3j: the same for the comments of the channel [source]'s [post] (its discussion group's messages). */
@@ -169,7 +190,7 @@ internal fun rememberComments(store: TGStore, source: Long, post: Long, channel:
         onDispose { if (store.conversation.state.value.ours()) store.conversation.close() }
     }
     val mine = state.takeIf { it.ours() }
-    val shown = remember(source, post) { mutableStateOf<TGConversationState?>(null) }
+    val shown = remember(LocalTGAvatarOwner.current, source, post) { mutableStateOf<TGConversationState?>(null) }
     return tgResumed(mine, shown, active)
 }
 
@@ -248,7 +269,12 @@ internal class TGChatLines(
 
 @Composable
 internal fun rememberChatLines(conversation: TGConversationState?): TGChatLines {
-    val albums = remember(conversation?.peer, conversation?.threadRoot) { HashMap<Long, TGMessage>() }
+    val albums = remember(conversation?.account, conversation?.peer, conversation?.threadRoot) {
+        // Jumping between disjoint history pages must not retain every visited album.
+        object : LinkedHashMap<Long, TGMessage>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, TGMessage>?) = size > 32
+        }
+    }
     return remember(conversation?.messages, conversation?.pending, albums) {
         TGChatLines(conversation?.messages.orEmpty(), conversation?.pending.orEmpty(), albums)
     }
@@ -259,6 +285,8 @@ internal fun rememberChatLines(conversation: TGConversationState?): TGChatLines 
 @Composable
 internal fun rememberBubbleChat(chat: TGChat): TGChat {
     val trimmed = chat.copy(unread = 0, unreadMark = false, preview = "", previewEmoji = emptyList(), out = false, date = null,
+        previewId = 0L, previewRevision = "", previewMedia = "", previewThumb = false, previewFormats = emptyList(),
+        author = null, mentions = 0, reactions = 0, pollVotes = 0,
         status = "", draft = "", draftEmoji = emptyList(), pinned = false, pinFolder = null, online = false)
     return remember(trimmed) { trimmed }
 }
@@ -293,7 +321,7 @@ internal fun TGLoadOlder(store: TGStore, list: LazyListState, count: Int) {
         snapshotFlow {
             val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             if (active && last >= 0 && last >= total - 6) total else 0
-        }.collect { if (it > 0) store.conversation.older() }
+        }.collect { if (it > 0 && store.conversation.state.value.olderFailed == 0) store.conversation.older() }
     }
 }
 
@@ -335,10 +363,10 @@ internal fun TGFollowNewest(list: LazyListState, newest: String, revision: Int):
     SideEffect { previous[0] = newest }
     val reduced = LocalTGTheme.current.reduceMotion
     LaunchedEffect(list, revision, newest) {
-        if (old == newest || list.isScrollInProgress || list.firstVisibleItemIndex > 2) return@LaunchedEffect
-        if (reduced || old.startsWith("p") || (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0)) {
-            list.requestScrollToItem(0)
-        } else list.animateScrollToItem(0)
+        // Row zero may be a very tall article. Only follow while actually at
+        // the end, never interrupt someone reading it or the previous message.
+        if (old != newest && !list.isScrollInProgress && list.firstVisibleItemIndex == 0 &&
+            list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
     }
     // A pending message is already visible. Crossed network events must not fade it in twice.
     return !reduced && old != newest && !old.startsWith("p")
@@ -447,7 +475,9 @@ internal fun TGPlaceUnread(store: TGStore, list: LazyListState, conversation: TG
  *  an old message. It was only there after going to one. */
 @Composable
 internal fun rememberShowsDown(list: LazyListState, detached: Boolean): Boolean {
-    val away by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 2 } }
+    val away by remember(list) { derivedStateOf {
+        list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > list.layoutInfo.viewportSize.height / 3
+    } }
     return detached || away
 }
 
@@ -525,13 +555,6 @@ internal fun Modifier.tgSwipeToReply(enabled: Boolean, rtl: Boolean, onReply: ()
         }
 }
 
-/** «Eliminar para todos» where Telegram allows it (app.js deleteChoices). */
-internal fun TGChat.deletesForEveryone(message: TGMessage): Boolean =
-    kind == "user" || kind == "bot" || kind == "secret" || (kind in setOf("group", "channel") && (message.out || deleteReceived))
-
-/** «Delete for me» where there is a copy of one's own (not in channels). */
-internal fun TGChat.deletesForMe(): Boolean = deleteLocal && kind != "channel"
-
 /** Who wrote [this]: «Tú» for mine, the sender, or the chat's name in a private chat. */
 internal fun TGMessage.who(store: TGStore, chat: TGChat): String =
     if (out) store.t("Tú") else sender.ifEmpty { chat.name }
@@ -558,7 +581,7 @@ internal fun TGChatScreen(store: TGStore, chats: TGChatsState, seed: TGChat, ope
         TGChatAudioProvider(store) {
             TGTranslationProvider(store) {
                 val conversation = if (comments != null) rememberComments(store, channel.id, comments, channel.name)
-                    else rememberConversation(store, channel.id, topic)
+                    else rememberConversation(store, channel.id, topic, retainPreview = true)
                 TGProtectedWindow(channel.protected || conversation?.messages?.any { it.protected } == true)
                 TGChatThemeProvider(store, conversation?.peer ?: channel.id) {
                     TGVideoLayer(store, conversation) {
@@ -716,11 +739,15 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
                 }
                 lines.size == 0 -> TGEmptyConversation(store, chat, conversation)
                 else -> {
-                    TGLoadOlder(store, list, lines.size)
-                    TGLoadNewer(store, list, conversation)
-                    // Keep the first visible key stable as a history page is inserted.
-                    val fadeNewest = !conversation.detached && TGFollowNewest(list, lines.key(0), conversation.focusRevision)
-                    TGPlaceUnread(store, list, conversation, lines)
+                    // The lifted bubble is still drawn by its original row. Do not move
+                    // that row behind the menu or page a different chat under this one.
+                    val follow = LocalTGChatActive.current && !LocalTGChatCovered.current && menu.lifted == null
+                    val fadeNewest = if (follow) {
+                        TGLoadOlder(store, list, lines.size)
+                        TGLoadNewer(store, list, conversation)
+                        TGPlaceUnread(store, list, conversation, lines)
+                        !conversation.detached && TGFollowNewest(list, lines.key(0), conversation.focusRevision)
+                    } else false
                     val unreadRow = conversation.firstUnread?.let { lines.rowMessage(it) }
                     // 5.1: no swipe to answer where there is no composer to answer in (not a member, a closed topic).
                     val answers = conversation.composes
@@ -841,7 +868,8 @@ private fun TGChatScreenBody(store: TGStore, chats: TGChatsState, channel: TGCha
         // 5.1.1: while searching, the bar of results takes the place of the composer (or «Join», or why one cannot write).
         if (conversation != null) TGChatSearchSwap(searching, "composer", search = { TGChatSearchBar(store, finder, modern = false) }) {
             val readOnly = conversation.readOnly
-            if (conversation.canJoin && conversation.topic == null) TGJoinBar(store, conversation, modern = false)
+            if (conversation.awaitingThread) Unit
+            else if (conversation.canJoin && conversation.topic == null) TGJoinBar(store, conversation, modern = false)
             // 5.1: a chat one cannot write in says why (a channel one reads offers to mute it) instead of a composer.
             else if (readOnly != null) TGReadOnlyBar(store, chat, readOnly, modern = false)
             else if (conversation.canWrite) TGChatComposer(store, chat, conversation, menu, sender)
@@ -937,7 +965,7 @@ internal fun tgChatViewer(store: TGStore, chat: TGChat, message: TGMessage): TGV
             !store.conversation.state.value.reachedStart
         },
         // 4.3: «Responder» answers the picture shown (one photo of an album alone, as Telegram).
-        reply = if (store.conversation.state.value.canWrite) { picture -> store.conversation.reply(picture.id) } else null)
+        reply = if (store.conversation.state.value.composes) { picture -> store.conversation.reply(picture.id) } else null)
 
 /** Phase 3h: a sticker opens its whole pack instead of the viewer (app.js mediaNode), and its menu offers «View pack». */
 internal fun TGMessage.packTool(): TGMessageTool.Pack? =
@@ -1042,10 +1070,10 @@ private fun TGChatMessageView(
                 } else Modifier)
                 .semantics(mergeDescendants = true) {
                     onClick(store.t("More options")) { menu(); true }
-                    customActions = listOf(
-                        CustomAccessibilityAction(store.t("Responder")) { reply(); true },
-                        CustomAccessibilityAction(store.t("React")) { quickReact(); true },
-                    )
+                    customActions = buildList {
+                        if (swipe) add(CustomAccessibilityAction(store.t("Responder")) { reply(); true })
+                        add(CustomAccessibilityAction(store.t("React")) { quickReact(); true })
+                    }
                 }
                 .combinedClickable(
                     onClick = { effect?.restart() },
@@ -1238,10 +1266,10 @@ internal fun TGClassicMessageActions(
             finish { store.conversation.showTool(TGMessageTool.SavedTags(chat.id, target)) }
         }
         if (!secret && shown.editable) row("edit").item(store.t("Editar")) { finish { store.conversation.startEditing(shown.id) } }
-        if (!message.service) row("reply").item(store.t("Responder")) { finish { store.conversation.reply(message.id) } }
+        if (!message.service && conversation.composes) row("reply").item(store.t("Responder")) { finish { if (store.conversation.state.value.composes) store.conversation.reply(message.id) } }
         // Held on one photo of an album: answer that photo alone, as Telegram.
-        if (!message.service && album && picture != null && picture in ids) {
-            row("reply_photo").item(store.t("Reply to photo")) { finish { store.conversation.reply(picture) } }
+        if (!message.service && conversation.composes && album && picture != null && picture in ids) {
+            row("reply_photo").item(store.t("Reply to photo")) { finish { if (store.conversation.state.value.composes) store.conversation.reply(picture) } }
         }
         if (!secret && exportable && message.gif) row("gif").item(store.t("Saved GIFs")) {
             finish { store.openPanel("gif", chat.id, conversation.topic?.id, org.json.JSONObject().put("message_id", message.id)) }
@@ -1344,6 +1372,10 @@ private fun TGChatComposer(store: TGStore, chat: TGChat, conversation: TGConvers
     Column(Modifier.fillMaxWidth().tgTopLine(theme.line).padding(theme.emDp(0.4f)),
         verticalArrangement = Arrangement.spacedBy(theme.emDp(0.3f))) {
         if (conversation.draftUnsupported && conversation.editing == null) TGUnsupportedDraftNotice(store)
+        if (conversation.editing == null && !conversation.draftUnsupported) conversation.unsent.firstOrNull()?.let { draft ->
+            TGButton(store.t("Resume draft"), { store.conversation.resumeUnsent(draft) },
+                enabled = field.text.isEmpty() && conversation.uploading == 0 && conversation.attachments.isEmpty() && conversation.replyTo == null)
+        }
         TGPanelComposer(store, chat, conversation, field.text, modern = false)
         if (chat.kind == "bot" && conversation.editing == null) TGMiniAppButton(store, chat, modern = false)
         if (conversation.composesAttachments) TGAttachmentsBar(store, conversation)
@@ -1382,7 +1414,7 @@ private fun TGChatComposer(store: TGStore, chat: TGChat, conversation: TGConvers
                 art = writer.observe(tgComposerArt(store, conversation, field)))
             // Holding it: without sound, for later, the messages for later (app.js sendOptions).
             val hasContent = conversation.hasContent(field.text)
-            val ready = sender?.state?.busy != true && !conversation.savingEdit && conversation.uploading == 0 && hasContent
+            val ready = conversation.composes && sender?.state?.busy != true && !conversation.savingEdit && conversation.uploading == 0 && hasContent
             if (!hasContent && conversation.editing == null) {
                 TGVideoButton(store, conversation, modern = false, secret = chat.kind == "secret") { recording = true }
             } else TGButton(if (conversation.editing == null) ">" else "✓",

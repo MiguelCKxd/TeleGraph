@@ -170,7 +170,10 @@ def popup_menu(parent, entries, anchor=None, event=None):
         if getattr(root, '_context_menu', None) is menu: root._context_menu = None
         if chosen[0] is not None:
             callback = chosen[0]; chosen[0] = None
-            root.after_idle(callback)
+            def run():
+                if owner.winfo_exists() and not locked_parent(owner):
+                    callback()
+            root.after_idle(run)
 
     def queue_finish(_=None):
         if not queued[0] and not disposed[0]:
@@ -201,7 +204,9 @@ def popup_menu(parent, entries, anchor=None, event=None):
     else: x, y = owner.winfo_pointerxy()
 
     def show():
-        if locked_parent(parent):dismiss();return
+        if not menu.winfo_exists() or not parent.winfo_exists() or locked_parent(parent):
+            dismiss()
+            return
         if closed[0] or disposed[0] or getattr(root, '_context_menu', None) is not menu:
             dismiss(); return
         if getattr(root, '_native_menu_tracking', None) is not None:
@@ -263,6 +268,19 @@ def menu_position(x, y, width, height, screen_w, screen_h, anchor_top=None, orig
     return max(left, min(x, left + screen_w - width)), max(top, min(y, top + screen_h - height))
 
 
+def _reveal_menu_row(canvas, body, button):
+    """Move only as far as necessary, including keyboard focus via Tab."""
+    height = canvas.winfo_height()
+    if height <= 1 or not button.winfo_exists():
+        return
+    top = canvas.canvasy(0)
+    start = button.winfo_y()
+    end = start + button.winfo_height()
+    if start < top or end > top + height:
+        target = start if start < top or end - start >= height else end - height
+        canvas.yview_moveto(target / max(1, body.winfo_height()))
+
+
 def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
     """App-owned dropdown: never invoke Tk/Cocoa's native menu tracking loop."""
     from .themes import _palette
@@ -300,10 +318,13 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
     def close():
         if menu.winfo_exists(): menu.destroy()
     def invoke(callback):
-        if selected[0]: return 'break'
+        if selected[0] or not menu.winfo_exists() or locked_parent(owner): return 'break'
         selected[0] = True
         close()
-        root.after_idle(callback)
+        def run():
+            if owner.winfo_exists() and not locked_parent(owner):
+                callback()
+        root.after_idle(run)
         return 'break'
     def cancel(_=None):
         close()
@@ -334,14 +355,16 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
             button = ttk.Button(body, text=label, command=lambda fn=callback:invoke(fn), state='normal' if enabled else 'disabled', takefocus=enabled,
                                 style=button_style)
         button.pack(fill='x')
-        if enabled: buttons.append(button)
+        if enabled:
+            buttons.append(button)
+            button.bind('<FocusIn>', lambda event: _reveal_menu_row(canvas, body, event.widget), add='+')
     def move(step):
         current = menu.focus_get()
         if buttons:
-            index = buttons.index(current) if current in buttons else -1
+            index = buttons.index(current) if current in buttons else (-1 if step > 0 else 0)
             button=buttons[(index + step) % len(buttons)]
             button.focus_set()
-            canvas.yview_moveto(button.winfo_y()/max(1,body.winfo_reqheight()))
+            _reveal_menu_row(canvas, body, button)
         return 'break'
     menu.bind('<Down>', lambda _:move(1))
     menu.bind('<Up>', lambda _:move(-1))
@@ -357,6 +380,13 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
             for sequence in ('<ButtonPress-1>', '<ButtonPress-3>', '<Unmap>'):
                 subscriptions.append((target, sequence, target.bind(sequence, outside, add='+')))
     menu.update_idletasks()
+    # update_idletasks can run a queued close, switch, or replacement popup.
+    if not menu.winfo_exists():
+        return None
+    if (getattr(root, '_context_menu', None) is not menu or not parent.winfo_exists()
+            or locked_parent(parent) or (anchor and not event and not anchor.winfo_exists())):
+        close()
+        return None
     if event: x,y=event.x_root,event.y_root
     elif anchor: x,y=anchor.winfo_rootx(),anchor.winfo_rooty()+anchor.winfo_height()
     else: x,y=owner.winfo_pointerxy()
@@ -366,11 +396,12 @@ def rich_popup_menu(parent, entries, anchor=None, event=None, kind=None):
     limit_w,limit_h=menu_limits(screen_w,screen_h)
     width=min(int(custom.get('max_width') or limit_w),body.winfo_reqwidth()+2,screen_w-24)
     height=min(int(custom.get('max_height') or limit_h),body.winfo_reqheight()+2,screen_h-80)
-    canvas.configure(width=width,height=height,scrollregion=canvas.bbox(item))
-    if body.winfo_reqheight()>height:
+    if body.winfo_reqheight() > height - 2:
         bar=ttk.Scrollbar(menu,command=canvas.yview)
         canvas.configure(yscrollcommand=bar.set)
         bar.pack(side='right',fill='y',before=canvas)
+        width = min(width + bar.winfo_reqwidth(), int(custom.get('max_width') or limit_w), screen_w - 24)
+    canvas.configure(width=max(1, width - 2), height=max(1, height - 2), scrollregion=canvas.bbox(item))
     top=anchor.winfo_rooty() if anchor and not event else None
     x,y=menu_position(x,y,width,height,screen_w,screen_h,top,(left,top_edge))
     menu.geometry(f'{width}x{height}+{x}+{y}')
@@ -405,10 +436,11 @@ def scrollable(parent):
 def popover(parent,title,anchor=None,size=(370,420)):
     """Small dismissible palette; never grabs the entire application."""
     context=getattr(parent._root(),'_context_menu',None)
-    if context: context.destroy()
+    if context:
+        getattr(context, '_dismiss', context.destroy)()
     previous=getattr(parent,'_popover',None)
     if previous and previous.winfo_exists(): previous.destroy()
-    top=tk.Toplevel(parent); top.transient(parent); top.overrideredirect(True)
+    top=tk.Toplevel(parent); top.withdraw(); top.transient(parent); top.overrideredirect(True)
     parent._popover=top
     from .themes import _palette,apply_widget
     top.configure(bg=_palette['line'])
@@ -419,7 +451,7 @@ def popover(parent,title,anchor=None,size=(370,420)):
     left,top_edge,right,bottom=area(parent,x,y)  # The monitor it opens on.
     grow=max(1,min(1.5,(bottom-top_edge)/900))
     width=min(int(size[0]*grow),right-left-24)
-    height=min(int(size[1]*grow),max(240,parent.winfo_height()-40))
+    height=min(int(size[1]*grow),max(240,parent.winfo_height()-40),max(1,bottom-top_edge-52))
     if anchor and y+height>bottom-40 and anchor.winfo_rooty()-height>=top_edge+12:
         y=anchor.winfo_rooty()-height
     x=max(left+12,min(x,right-width-12))
@@ -446,5 +478,6 @@ def popover(parent,title,anchor=None,size=(370,420)):
     top.bind('<Destroy>',cleanup)
     top.bind('<Escape>',lambda _:top.destroy())
     top._root().after_idle(lambda:apply_widget(top) if top.winfo_exists() else None)
+    top.deiconify()
     top.focus_set()
     return top,frame

@@ -11,6 +11,8 @@ def app(**values):
                             show_chats=Mock(), show_note=Mock(), toast=Mock(), open_chat=Mock(),
                             open_notification_chat=Mock())
     state.__dict__.update(values)
+    state.core = SimpleNamespace(account='a', stage='loading', locked=False)
+    state.show_note.side_effect = lambda text: setattr(state, 'screen', 'note')
     state.run = Mock()
     state.show_kept_chats = lambda: TgAsciiWatch.show_kept_chats(state)
     state.open_list_chat = lambda *args: TgAsciiWatch.open_list_chat(state, *args)

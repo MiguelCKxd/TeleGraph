@@ -320,11 +320,13 @@ final class TGSharedModel: ObservableObject {
     let store: TGStore
     let peer: Int64
     private let account: String?
+    private let ownerRevision: Int
+    private var current: Bool { store.account == account && store.revision == ownerRevision && !store.locked }
     @Published private(set) var kind: String
     @Published private(set) var items: [TGMessage]?
     @Published private(set) var done = false
     @Published private(set) var loading = false
-    /// 5.1: the first page did not arrive; the screen offers to ask again instead of a spinner for good.
+    /// Retry the first page when items is nil, or continue from the last successful page.
     @Published private(set) var failed = false
     private var generation = 0
 
@@ -335,6 +337,7 @@ final class TGSharedModel: ObservableObject {
         self.peer = peer
         self.kind = kind
         account = store.account
+        ownerRevision = store.revision
     }
 
     var visual: Bool { ["photos", "photos_only", "videos"].contains(kind) }
@@ -352,13 +355,13 @@ final class TGSharedModel: ObservableObject {
         // Saved rows are addressed by their origin but belong to the self chat.
         if kind == "saved" { return }
         let found = await page(before: nil)
-        guard mine == generation else { return }
-        if found == nil, !Task.isCancelled { failed = true }
+        guard current, mine == generation, !Task.isCancelled else { return }
+        if found == nil { failed = true }
         // 5.1: a first page that failed or was cancelled leaves the list unloaded, so the next appearance
         // asks again. It used to become an empty list for good («no media»).
         guard let found else { return }
-        items = found
-        done = found.count < 50
+        items = found.rows
+        done = !found.full || found.rows.isEmpty
     }
 
     /// The viewer from a picture of the grid; it pages through the same list (and loads more of it).
@@ -379,28 +382,34 @@ final class TGSharedModel: ObservableObject {
 
     /// The page before the last one shown, when the end of the list comes into view.
     func more() async {
-        guard !loading, !done, let before = items?.last?.id else { return }
+        guard current, !Task.isCancelled, !loading, !done, let before = items?.last?.id else { return }
         loading = true
+        failed = false
         let mine = generation
         let found = await page(before: before)
         guard mine == generation else { return }
         loading = false
-        guard let found else { return }
-        let older = found.filter { $0.id < before }
+        guard current, !Task.isCancelled else { return }
+        guard let found else { failed = true; return }
+        let older = found.rows.filter { $0.id < before }
         items?.append(contentsOf: older)
-        done = older.isEmpty || found.count < 50
+        done = older.isEmpty || !found.full
     }
 
-    private func page(before: Int64?) async -> [TGMessage]? {
+    private func page(before: Int64?) async -> (rows: [TGMessage], full: Bool)? {
+        guard current, !Task.isCancelled else { return nil }
+        let mine = generation
         do {
             let answer = try await store.client.sharedMedia(peer: .number(Double(peer)), kind: .string(kind),
                                                             offset: before.map { .number(Double($0)) },
                                                             account: account.map(JSONValue.string))
-            guard store.account == account, !store.locked else { return nil }
-            return (answer.array ?? []).compactMap { TGMessage($0) }
+            guard current, generation == mine, !Task.isCancelled, let rows = answer.array else { return nil }
+            // Keep the 50-slot transport boundary independent of row identity.
+            var seen = Set<Int64>()
+            let unique = rows.compactMap { TGMessage($0) }.filter { seen.insert($0.id).inserted }
+            return (unique.sorted { $0.id > $1.id }, rows.count >= 50)
         } catch {
-            // A screen that closed cancels its page: that is not a failure to report.
-            if store.account == account, !store.locked, !Task.isCancelled {
+            if current, generation == mine, !Task.isCancelled {
                 store.toast = store.failureText(error) ?? store.toast
             }
             return nil
@@ -513,9 +522,9 @@ struct TGSharedCell: View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                if store.inlineMedia {
-                    // 5.0: through the shared cache, so the grid does not fade in again on every scroll or visit.
-                    TGCachedImage(url: store.client.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "1"]),
+                if store.inlineMedia, !store.locked, store.account != nil {
+                    // Use the same account and edit revision as the chat and viewer.
+                    TGCachedImage(url: TGMediaPreview.thumbnail(store, peer: peer, message: message),
                                   side: 160, fade: theme.reduceMotion ? nil : .easeOut(duration: 0.15)) { Color.clear }
                 } else {
                     Text(label).font(modern ? theme.font(.footnote) : theme.ems(0.85)).foregroundStyle(theme.muted)

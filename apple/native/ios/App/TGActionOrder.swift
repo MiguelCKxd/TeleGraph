@@ -130,6 +130,16 @@ struct TGMenuOrder: Equatable, Sendable {
     private(set) var hidden: Set<String>
     var custom: Bool { !hidden.isEmpty || order != original }
 
+    // Accessibility may ask every visible chat for its commands during scrolling.
+    // Share only the immutable default order. Row permissions are evaluated live.
+    private static let classicChat = TGMenuOrder("", items: TGMenuSurface.chat.items(modern: false))
+    private static let modernChat = TGMenuOrder("", items: TGMenuSurface.chat.items(modern: true))
+
+    static func layout(_ surface: TGMenuSurface, modern: Bool, csv: String?) -> Self {
+        if surface == .chat, csv?.isEmpty != false { return modern ? modernChat : classicChat }
+        return Self(csv ?? "", items: surface.items(modern: modern))
+    }
+
     init(_ csv: String, items: [String]) {
         original = items
         let available = Set(items)
@@ -150,7 +160,7 @@ struct TGMenuOrder: Equatable, Sendable {
         hidden = off
     }
 
-    var visible: [String] { order.filter { !hidden.contains($0) } }
+    var visible: [String] { hidden.isEmpty ? order : order.filter { !hidden.contains($0) } }
 
     mutating func toggle(_ id: String) {
         guard known.contains(id), id != "settings" else { return }
@@ -259,7 +269,7 @@ extension TGTheme {
     }
 
     func menuOrder(_ surface: TGMenuSurface) -> TGMenuOrder {
-        TGMenuOrder(presentation.menuCSV[surface.rawValue] ?? "", items: surface.items(modern: modern))
+        TGMenuOrder.layout(surface, modern: modern, csv: presentation.menuCSV[surface.rawValue])
     }
 }
 

@@ -312,7 +312,6 @@ struct TGChatListView: View {
     }
     private var editingList: Bool { !archive && editing.isEditing }
 
-    @State private var archiveQuery = ""
     @State private var searchRevision: Int?
     @StateObject private var history = TGChatHistory()
     /// 5.1: the chat opened from this list, lit until the list shows again and then faded, as iOS lists do.
@@ -329,14 +328,14 @@ struct TGChatListView: View {
     @State private var listShown = false
     private var scope: String { archive ? "archived" : "chats" }
     private var showingHistory: Bool { (focused || searchFocused) && query.isEmpty && (archive || !chats.globalFilter.active) }
-    private var query: String { archive ? archiveQuery : chats.query }
+    private var query: String { archive ? chats.archiveQuery : chats.query }
     /// 5.1: the archive with news, as a row over «Todos los chats» (as in Telegram), while nothing is searched or chosen.
     private var showsArchiveRow: Bool {
         !archive && chats.folder == nil && chats.archiveSummary.shown && theme.presentation.archiveRow && chats.selection.isEmpty
             && !searching
     }
     private func search(_ text: String) {
-        if archive { archiveQuery = text } else { chats.search(text) }
+        if archive { chats.archiveQuery = text } else { chats.search(text) }
     }
     private func remember(_ value: String? = nil) {
         guard searchRevision == store.revision else { return }
@@ -650,15 +649,17 @@ struct TGChatListView: View {
                 .padding(.horizontal, theme.emLength(0.5))
                 .padding(.vertical, theme.emLength(0.3))
             }
-            .onChange(of: chats.folder, initial: true) { _, id in
-                withAnimation(theme.spring) { reader.scrollTo(id ?? -1, anchor: .center) }
+            .onChange(of: chats.folder, initial: true) { previous, id in
+                withAnimation(previous == id || theme.reduceMotion ? nil : theme.spring) {
+                    reader.scrollTo(id ?? -1, anchor: .center)
+                }
             }
         }
         .tgFolderTabEditor(store: store, chats: chats, modern: false)
         .background {
             if folderMode != .actions {
                 TGFolderPaging(store: store, chats: chats, theme: theme, modern: false, openChat: openChat,
-                               mode: folderMode, rtl: direction == .rightToLeft, enabled: pageEnabled)
+                               storyDeck: storyDeck, mode: folderMode, rtl: direction == .rightToLeft, enabled: pageEnabled)
             }
         }
         .background { TGListSurface(edge: pinEdge, base: theme.barStyle, pins: showPins) }
@@ -1452,31 +1453,35 @@ struct TGChatAvatar: View {
         cache.totalCostLimit = ProcessInfo.processInfo.physicalMemory <= 4_294_967_296 ? 24 * 1024 * 1024 : 48 * 1024 * 1024
         return cache
     }()
-    private static var loading: [NSString: Task<UIImage?, Never>] = [:]
+    struct Request: Hashable, Sendable {
+        let url: URL
+        let side: CGFloat
+        let scale: CGFloat
+    }
+    private static let loading = TGImageRequests<Request, UIImage>()
 
     /// The picture's path and query without the server's port and token, which change when iOS restarts the
     /// local server: the pictures already shown stay on screen instead of loading again.
-    static func key(_ url: URL, side: CGFloat) -> NSString {
+    static func key(_ url: URL, side: CGFloat, scale: CGFloat = 1) -> NSString {
         var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let kept = parts?.queryItems?.filter { $0.name != "t" }
         parts?.queryItems = kept
         let place = (parts?.path ?? url.path) + "?" + (parts?.percentEncodedQuery ?? "")
-        return "\(place)#\(Int(side.rounded()))" as NSString
+        return "\(place)#\(Int((side * scale).rounded()))" as NSString
     }
 
-    static func cached(_ url: URL, side: CGFloat) -> UIImage? { pictures.object(forKey: key(url, side: side)) }
+    static func cached(_ url: URL, side: CGFloat, scale: CGFloat) -> UIImage? { pictures.object(forKey: key(url, side: side, scale: scale)) }
     static func cached(_ key: NSString) -> UIImage? { pictures.object(forKey: key) }
 
     /// The picture, from memory or loaded once however many rows ask for it at the same time; nil when it fails.
     static func load(_ url: URL, side: CGFloat, scale: CGFloat) async -> UIImage? {
-        let name = key(url, side: side)
+        let name = key(url, side: side, scale: scale)
         if let image = pictures.object(forKey: name) { return image }
-        if let running = loading[name] { return await running.value }
         let pixels = side * scale
-        let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+        let image = await loading.value(for: Request(url: url, side: side, scale: scale)) {
             guard let (data, response) = try? await URLSession.shared.data(from: url),
                   ((response as? HTTPURLResponse)?.statusCode ?? 200) < 400,
-                  let image = UIImage(data: data) else { return nil }
+                  !Task.isCancelled, let image = UIImage(data: data) else { return nil }
             // Scaled and decoded here, off the main thread, so drawing it while scrolling costs nothing.
             let smallest = min(image.size.width * image.scale, image.size.height * image.scale)
             guard smallest > pixels, pixels > 0 else { return await image.byPreparingForDisplay() ?? image }
@@ -1485,9 +1490,6 @@ struct TGChatAvatar: View {
                               height: (image.size.height * image.scale * ratio).rounded())
             return await image.byPreparingThumbnail(ofSize: size) ?? image
         }
-        loading[name] = task
-        let image = await task.value
-        loading[name] = nil
         if let image { pictures.setObject(image, forKey: name, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0) }
         return image
     }
@@ -1514,7 +1516,7 @@ struct TGCachedImage<Placeholder: View>: View {
     var body: some View {
         // 5.1: the address is read once per redraw (it was parsed twice), and a picture already in memory is drawn
         // from there without writing it into the state as well (one more redraw of every row scrolling in).
-        let key = TGPictureCache.key(url, side: side)
+        let key = TGPictureCache.key(url, side: side, scale: scale)
         let image = loaded?.image(for: key) ?? held.picture?.image(for: key) ?? TGPictureCache.cached(key)
         Group {
             if let image {
@@ -1523,7 +1525,9 @@ struct TGCachedImage<Placeholder: View>: View {
                 placeholder()
             }
         }
-        .task(id: key) {
+        // The memory key survives a local server restart. A failed transfer,
+        // however, has to start again against the current port and token.
+        .task(id: TGPictureCache.Request(url: url, side: side, scale: scale)) {
             if let cached = TGPictureCache.cached(key) {
                 held.picture = TGHeldPicture(key: key, image: cached)
                 return

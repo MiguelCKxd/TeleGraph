@@ -115,11 +115,10 @@ internal class TGStoryStudio(val store: TGStore, val stories: TGStories, val own
                     return
                 }
                 val collage = cells.toList() + source.file
-                val output = withContext(NonCancellable + Dispatchers.IO) {
-                    tgStoryEncode(context, collage, if (layout <= 3) 1 else 2)
-                }
+                val columns = if (layout <= 3) 1 else 2
+                val output = tgStoryOutput { TGStorySource(tgStoryEncode(context, collage, columns)) }
                 source.file.delete()
-                incoming = TGStorySource(output)
+                incoming = output
                 clearCells()
                 layout = 1
             }

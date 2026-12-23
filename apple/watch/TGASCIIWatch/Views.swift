@@ -1,5 +1,44 @@
 import AVFoundation
 import SwiftUI
+import ImageIO
+
+// At most six 25-message pages in a live chat. Dropping the newest
+// rows while paging up freezes the window until the user requests the most recent messages.
+private enum WatchHistory {
+    static let limit = 150
+
+    static func page(_ rows: [MessageItem], before: Int64? = nil) -> [MessageItem] {
+        var seen = Set<Int64>()
+        return rows.filter { item in
+            !item.expired && (before.map { item.id < $0 } ?? true) && seen.insert(item.id).inserted
+        }
+    }
+
+    static func latest(_ fresh: [MessageItem], after current: [MessageItem]) -> [MessageItem] {
+        guard let first = fresh.first else { return [] }
+        // No overlap after a long disconnect. Older rows must be fetched
+        // from the new boundary, otherwise there is a silent hole.
+        guard let last = current.last, first.id <= last.id else { return fresh }
+        return current.filter { !$0.expired && $0.id < first.id } + fresh
+    }
+}
+
+private struct PortraitRequest: Equatable {
+    let uid: Int64
+    let active: Bool
+    let reachable: Bool
+}
+
+private func watchThumbnail(_ data: Data, pixels: Int) -> UIImage? {
+    guard !data.isEmpty, data.count <= 40_000,
+          let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                   kCGImageSourceCreateThumbnailWithTransform: true,
+                   kCGImageSourceThumbnailMaxPixelSize: pixels] as CFDictionary
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+    return UIImage(cgImage: image)
+}
+
 
 struct ChatListView: View {
     let openChat: (ChatItem) -> Void
@@ -103,7 +142,9 @@ struct ChatListView: View {
             }
         }
         .refreshable { await load() }
-        .onChange(of: phone.reachable) { _, reachable in if reachable && !engine.own { Task { await load() } } }
+        .onChange(of: phone.reachable) { _, reachable in
+            if reachable && !engine.own && !loading { Task { await load() } }
+        }
         .onChange(of: engine.own) { _, own in
             chats = WatchCache.chats(own: own) ?? []
             problem = nil
@@ -134,7 +175,7 @@ struct ChatListView: View {
         let own = engine.own
         do {
             let fresh = try await engine.request(["op": "chats"], as: [ChatItem].self)
-            guard current == generation, own == engine.own else { return }
+            guard current == generation, own == engine.own, !Task.isCancelled else { return }
             problem = nil
             // 5.1: an unchanged list is neither drawn nor written again (it comes back on every return and reconnection).
             if fresh != chats {
@@ -273,8 +314,9 @@ struct WatchTopicsView: View {
             guard !Task.isCancelled else { return }
             if update {
                 let fresh = Dictionary(page.topics.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                let known = Set(topics.map(\.id))
-                topics = page.topics.filter { !known.contains($0.id) } + topics.map { fresh[$0.id] ?? $0 }
+                var known = Set(topics.map(\.id))
+                topics = page.topics.filter { known.insert($0.id).inserted } + topics.map { fresh[$0.id] ?? $0 }
+                if cursor == nil { cursor = page.next_cursor }
             } else {
                 var ids = Set(more ? topics.map(\.id) : [])
                 topics = (more ? topics : []) + page.topics.filter { ids.insert($0.id).inserted }
@@ -427,9 +469,13 @@ struct ChatView: View {
     }
     @State private var secretInfo: SecretInfoItem?
     @State private var showingSecret = false
+    @State private var changingTTL = false
     @State private var loaded = false
     @State private var loadingOlder = false
     @State private var noOlder = false
+    @State private var readingEarlier = false
+    @State private var recent: [MessageItem] = []
+    @State private var returning = false
     @State private var recordingVoice = false
     /// 5.1: the chat opened at its latest message once; coming back to it (from the contact card, after lowering
     /// the wrist) keeps the place being read.
@@ -438,6 +484,7 @@ struct ChatView: View {
     @State private var generation = 0
     /// 5.1: what is being sent shows at once at the end, as in Telegram, until the chat has it.
     @State private var pending: [PendingMessage] = []
+    @State private var failedDrafts: [PendingMessage] = []
     private let quick = ["👍", "❤️", "😂", "OK", "¿?"]
     private var isSecret: Bool { chat.kind == "secret" || chat.id < -2_000_000_000_000 }
 
@@ -476,19 +523,29 @@ struct ChatView: View {
                         }
                         Text("Layer \(info.layer ?? 144) · TTL \(info.ttl ?? 0)s")
                             .font(Theme.mono(10)).foregroundStyle(Theme.muted)
-                        HStack {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: min(96, max(52, 36 * Theme.textScale * CGFloat(appearance.look.scale)))))]) {
                             ForEach([0, 30, 60, 3600], id: \.self) { sec in
-                                Button(sec == 0 ? "Off" : (sec < 60 ? "\(sec)s" : (sec < 3600 ? "1m" : "1h"))) {
+                                Button {
                                     Task { await setSecretTTL(sec) }
-                                }.font(Theme.mono(10))
+                                } label: {
+                                    Text(sec == 0 ? L("No", "Off") : (sec < 60 ? "\(sec)s" : (sec < 3600 ? "1m" : "1h")))
+                                        .font(Theme.mono(10)).lineLimit(1).minimumScaleFactor(0.75)
+                                        .frame(maxWidth: .infinity, minHeight: 40)
+                                }.buttonStyle(.bordered)
                             }
-                        }
+                        }.disabled(changingTTL)
                     }
                     .listRowBackground(Theme.panel)
                 }
-                if loaded && !messages.isEmpty && !noOlder && !isSecret && topic == nil {
+                if loaded && !messages.isEmpty && !noOlder && !isSecret {
                     Button(loadingOlder ? L("Cargando...", "Loading...") : L("Mensajes anteriores", "Earlier messages")) {
-                        Task { await loadOlder() }
+                        Task {
+                            let anchor = messages.first?.id
+                            await loadOlder()
+                            if let anchor, messages.first?.id != anchor, messages.contains(where: { $0.id == anchor }) {
+                                withAnimation(nil) { proxy.scrollTo(anchor, anchor: .top) }
+                            }
+                        }
                     }
                     .font(Theme.mono(11)).disabled(loadingOlder)
                 }
@@ -506,15 +563,16 @@ struct ChatView: View {
                         Text(L("No hay mensajes.", "No messages yet.")).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                     }
                 }
-                ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                let snapshot = messages
+                ForEach(Array(snapshot.enumerated()), id: \.element.id) { index, message in
                     let group = chat.kind == "group" && !message.out
                     let size = appearance.look.large_emoji != false && translations[String(message.id)] == nil
                         ? message.emojiSize : nil
                     let bubble = appearance.look.bubbles && size == nil && message.preview_kind != "sticker"
                     let paint = bubble ? appearance.look.gradients?[message.out ? "bubble_out" : "bubble_in"] : nil
                     let clock = message.clock(seconds: appearance.look.show_seconds)
-                    let first = !group || !message.joins(index > 0 ? messages[index - 1] : nil)
-                    let last = group && (index == messages.count - 1 || !messages[index + 1].joins(message))
+                    let first = !group || !message.joins(index > 0 ? snapshot[index - 1] : nil)
+                    let last = group && (index == snapshot.count - 1 || !snapshot[index + 1].joins(message))
                     HStack(alignment: .bottom, spacing: 4) {
                     if group {
                         if last {
@@ -524,13 +582,13 @@ struct ChatView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         if first {
                             if group, let tag = message.member_tag, !tag.isEmpty {
-                                Text(tag).font(Theme.mono(10, bold: true)).foregroundStyle(Theme.muted).privacySensitive()
+                                Text(tag).font(Theme.mono(10, bold: true)).foregroundStyle(paint?.foreground ?? Theme.muted).privacySensitive()
                             }
                             Text(message.sender).font(Theme.mono(10, bold: group)).foregroundStyle(paint?.foreground ?? Theme.muted)
                         }
                         if !appearance.look.bubbles { Text(clock).font(Theme.mono(9)).foregroundStyle(Theme.muted) }
                         if let quote = message.reply_quote, !quote.isEmpty {
-                            Text("❯ " + quote).font(Theme.mono(10)).foregroundStyle(Theme.muted).lineLimit(2).privacySensitive()
+                            Text("❯ " + quote).font(Theme.mono(10)).foregroundStyle(paint?.foreground ?? Theme.muted).lineLimit(2).privacySensitive()
                         }
                         if !isSecret, message.protected != true, chat.protected != true, appearance.look.photo_previews != false, message.preview_kind != nil {
                             WatchMessagePreview(chat: chat, message: message).id(message.edited_at)
@@ -563,6 +621,26 @@ struct ChatView: View {
                     .listRowBackground(Theme.bubbleBackground(paint, visible: bubble))
                     .id(message.id)
                 }
+                if readingEarlier {
+                    Button(L("Más recientes", "Recent")) {
+                        Task {
+                            returning = true
+                            defer { returning = false }
+                            await load(latestOnly: true)
+                            if !readingEarlier { proxy.scrollTo("composer", anchor: .bottom) }
+                        }
+                    }.disabled(returning || loadingOlder)
+                }
+                ForEach(failedDrafts) { item in
+                    VStack(alignment: .leading) {
+                        Text(item.text).font(Theme.mono(13)).privacySensitive()
+                        Button(L("Retomar borrador", "Resume draft")) {
+                            guard draft.isEmpty else { return }
+                            draft = item.text
+                            failedDrafts.removeAll { $0.id == item.id }
+                        }.disabled(!draft.isEmpty)
+                    }
+                }
                 ForEach(pending) { item in
                     let paint = appearance.look.bubbles ? appearance.look.gradients?["bubble_out"] : nil
                     VStack(alignment: .leading, spacing: 1) {
@@ -593,19 +671,28 @@ struct ChatView: View {
                     }
                 }
                 if topic?.can_send != false {
-                    LazyVGrid(columns: [GridItem(), GridItem(), GridItem()]) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: max(44, 32 * Theme.textScale * CGFloat(appearance.look.scale))))]) {
                         ForEach(quick, id: \.self) { item in
-                            Button(item) { send(item, typed: false) }.font(Theme.mono(14))
+                            Button { send(item, typed: false) } label: {
+                                Text(item).font(Theme.mono(14)).lineLimit(1).minimumScaleFactor(0.65)
+                                    .frame(maxWidth: .infinity, minHeight: 40)
+                            }.buttonStyle(.bordered)
                         }
                     }
                     .listRowBackground(Color.clear)
                     TextField(L("Mensaje", "Message"), text: $draft)
                         .font(Theme.mono(13))
+                        .privacySensitive()
                         .onSubmit { send(draft, typed: true) }
                         .id("composer")
                         .onAppear { atBottom = true }
                         .onDisappear { atBottom = false }
-                } else { Text(L("Este tema es de solo lectura.", "This topic is read-only.")) }
+                } else {
+                    Text(L("Este tema es de solo lectura.", "This topic is read-only."))
+                        .id("composer")
+                        .onAppear { atBottom = true }
+                        .onDisappear { atBottom = false }
+                }
             }
             .navigationTitle(topic?.title ?? chat.name)
             .sheet(item: $translationPrompt) { plan in
@@ -646,8 +733,8 @@ struct ChatView: View {
                                     page: "gif", title: "GIF", args: ["message_id": .number(message.id)]))
                             }
                         }
-                        if message.effect_id != nil {
-                            let emoji = message.effect_emoji ?? "✨"
+                        if let effect = message.effect_id, !effect.isEmpty {
+                            let emoji = message.effect_emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "✨"
                             NavigationLink(emoji) {
                                 WatchTelegramPanel(chat: chat, topic: topic, initial: WatchTelegramAction(
                                     page: "effects", title: emoji, args: ["message_id": .number(message.id)]))
@@ -703,10 +790,13 @@ struct ChatView: View {
     /// The first time: the last messages kept on the watch at once, then the fresh ones, opened at the latest.
     private func open(_ proxy: ScrollViewProxy) async {
         // 3.6: the last messages kept on the watch at once, then the fresh ones.
+        var showedCache = false
         if messages.isEmpty, let cached = WatchCache.messages(chat, topic: topic, own: engine.own), !cached.isEmpty {
             messages = cached
             loaded = true
             try? await Task.sleep(nanoseconds: 50_000_000)
+            guard !Task.isCancelled else { return }
+            showedCache = true
             withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
         }
         await load()
@@ -717,7 +807,7 @@ struct ChatView: View {
         guard !Task.isCancelled else { return }
         if loaded && messages.isEmpty && problem == nil && chat.kind == "user" && chat.id > 0 && topic == nil && chat.account != nil {
             proxy.scrollTo("greeting", anchor: .top)
-        } else {
+        } else if !showedCache || atBottom {
             withAnimation(nil) { proxy.scrollTo("composer", anchor: .bottom) }
         }
     }
@@ -727,7 +817,7 @@ struct ChatView: View {
         let newest = messages.last?.id
         let follow = atBottom
         await load(quiet: true)
-        if follow, messages.last?.id != newest {
+        if !Task.isCancelled, follow, atBottom, !readingEarlier, messages.last?.id != newest {
             withAnimation { proxy.scrollTo("composer", anchor: .bottom) }
         }
     }
@@ -753,16 +843,37 @@ struct ChatView: View {
             }
         }
         .frame(width: 24, height: 24).clipShape(Circle()).accessibilityHidden(true)
-        .task(id: uid) {
-            guard uid != 0, requestedPortraits.insert(uid).inserted else { return }
-            if let portrait = try? await engine.request(chat.request("avatar", parameters: ["peer": uid]), as: SenderPortrait.self),
-               let data = portrait.image, let image = UIImage(data: data) { portraits[uid] = image }
+        .task(id: PortraitRequest(uid: uid, active: scenePhase == .active, reachable: engine.own || phone.reachable)) {
+            guard scenePhase == .active, engine.own || phone.reachable, uid != 0, portraits[uid] == nil,
+                  requestedPortraits.insert(uid).inserted else { return }
+            defer { requestedPortraits.remove(uid) }
+            guard let portrait = try? await engine.request(chat.request("avatar", parameters: ["peer": uid]), as: SenderPortrait.self),
+                  !Task.isCancelled, let data = portrait.image, messages.contains(where: { $0.sender_id == uid }),
+                  let image = watchThumbnail(data, pixels: 72) else { return }
+            portraits[uid] = image
         }
     }
 
-    /// The latest page. Older pages already loaded stay above it; a quiet refresh keeps the
-    /// current messages when the phone cannot answer for a moment.
-    func load(quiet: Bool = false) async {
+    /// Drop images and translations which no longer belong to the displayed window.
+    private func replaceRows(_ rows: [MessageItem]) {
+        let visible = Set(rows.compactMap(\.sender_id))
+        if portraits.keys.contains(where: { !visible.contains($0) }) {
+            portraits = portraits.filter { visible.contains($0.key) }
+        }
+        if !translations.isEmpty {
+            let before = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            var kept: [String: String] = [:]
+            for item in rows where item.canTranslate && before[item.id]?.text == item.text && before[item.id]?.edited_at == item.edited_at {
+                kept[String(item.id)] = translations[String(item.id)]
+            }
+            translations = kept
+        }
+        if let selectedMessage, !rows.contains(where: { $0.id == selectedMessage.id }) { self.selectedMessage = nil }
+        messages = rows
+    }
+
+    func load(quiet: Bool = false, latestOnly: Bool = false) async {
+        guard !quiet || !returning else { return }
         if !quiet { problem = nil }
         generation += 1
         let current = generation
@@ -770,42 +881,55 @@ struct ChatView: View {
         do {
             let latest = try await engine.request(chat.request("messages", topic: topic), as: [MessageItem].self)
             guard current == generation else { return }  // a newer request answers instead
-            let oldest = latest.first?.id ?? Int64.max
-            // A successful empty history invalidates older cached messages. Transport errors are handled below.
-            let merged = latest.isEmpty ? [] : (messages.filter { $0.id < oldest } + latest).filter { !$0.expired }
+            guard !Task.isCancelled, own == engine.own else { return }
             problem = nil
-            // 5.1: an unchanged page is neither drawn nor written again (every 15 s while the chat is open).
-            if merged != messages {
-                if !translations.isEmpty {
-                    let before = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-                    var kept: [String: String] = [:]
-                    for item in merged where item.canTranslate && before[item.id]?.text == item.text && before[item.id]?.edited_at == item.edited_at {
-                        kept[String(item.id)] = translations[String(item.id)]
-                    }
-                    translations = kept
+            let newest = WatchHistory.page(latest)
+            if latestOnly || newest.isEmpty { readingEarlier = false; noOlder = false }
+            let joined = WatchHistory.latest(newest, after: latestOnly || isSecret ? [] : messages)
+            if !isSecret && !latestOnly && (!atBottom || loadingOlder) {
+                if joined.count > WatchHistory.limit { readingEarlier = true }
+                if quiet, let first = newest.first, let last = messages.last, first.id > last.id {
+                    readingEarlier = true
                 }
-                messages = merged
+            }
+            if readingEarlier {
+                // Keep validating the account and refreshing the offline page.
+                if newest != recent {
+                    recent = newest
+                    WatchCache.save(messages: newest, of: chat, topic: topic, own: own)
+                }
+                return
+            }
+            let merged = Array(joined.suffix(WatchHistory.limit))
+            if merged != messages {
+                if messages.first?.id != merged.first?.id { noOlder = false }
+                replaceRows(merged)
+                recent = newest
                 WatchCache.save(messages: merged, of: chat, topic: topic, own: own)
             }
         } catch {
             guard current == generation else { return }
             if PhoneError.isCancellation(error) { return }
-            if PhoneError.isLocked(error) { messages = [] }
+            if PhoneError.isLocked(error) { replaceRows([]); recent = []; readingEarlier = false }
             if !quiet || messages.isEmpty { problem = error.localizedDescription }
         }
         loaded = true
     }
 
     func loadOlder() async {
-        guard let first = messages.first, !loadingOlder, topic == nil else { return }
+        guard let first = messages.first, !loadingOlder, !returning, !isSecret else { return }
         loadingOlder = true
         defer { loadingOlder = false }
         do {
-            let older = try await engine.request(chat.request("messages", parameters: ["before": first.id]), as: [MessageItem].self)
-            let known = Set(messages.map(\.id))
-            let added = older.filter { !known.contains($0.id) }
+            let older = try await engine.request(chat.request("messages", topic: topic, parameters: ["before": first.id]), as: [MessageItem].self)
+            guard !Task.isCancelled, messages.first?.id == first.id else { return }
+            let added = WatchHistory.page(older, before: first.id)
             noOlder = added.isEmpty
-            if !added.isEmpty { messages = added.filter { !$0.expired } + messages }
+            if !added.isEmpty {
+                let joined = added + messages
+                if joined.count > WatchHistory.limit { readingEarlier = true }
+                replaceRows(Array(joined.prefix(WatchHistory.limit)))
+            }
         } catch {
             if !PhoneError.isCancellation(error) { problem = error.localizedDescription }
         }
@@ -867,6 +991,9 @@ struct ChatView: View {
     }
 
     func setSecretTTL(_ seconds: Int) async {
+        guard !changingTTL else { return }
+        changingTTL = true
+        defer { changingTTL = false }
         do {
             secretInfo = try await engine.request(chat.request("secret_ttl", parameters: ["seconds": seconds]), as: SecretInfoItem.self)
             await load()
@@ -888,7 +1015,17 @@ struct ChatView: View {
     func send(_ text: String, typed: Bool) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, topic?.can_send != false else { return }
-        let item = PendingMessage(text: text)
+        let textLimit = 4096
+        guard text.unicodeScalars.count <= textLimit else {
+            problem = L("Texto demasiado largo. Límite: ", "Text too long. Limit: ") + String(textLimit)
+            return
+        }
+        let queueLimit = 5
+        if pending.count >= queueLimit || (typed && failedDrafts.count + pending.filter({ $0.typed }).count >= queueLimit) {
+            problem = L("Límite alcanzado", "Limit reached") + " (\(queueLimit))"
+            return
+        }
+        let item = PendingMessage(text: text, typed: typed)
         pending.append(item)
         if typed && draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
         Task {
@@ -896,11 +1033,15 @@ struct ChatView: View {
             do {
                 var request = chat.request("send", topic: topic)
                 request["text"] = text
-                _ = try await engine.request(request, as: [String: Bool].self)
+                let answer = try await engine.request(request, as: [String: Bool].self)
+                guard answer["ok"] == true else { throw PhoneError.failed(L("No disponible", "Unavailable")) }
                 try? await Task.sleep(nanoseconds: 700_000_000)
-                await load()
+                await load(latestOnly: readingEarlier)
             } catch {
-                if typed && draft.isEmpty { draft = text }
+                if typed && !PhoneError.isCancellation(error) && !PhoneError.isLocked(error) {
+                    if draft.isEmpty { draft = text }
+                    else { failedDrafts.append(item) }
+                }
                 problem = error.localizedDescription
             }
         }
@@ -911,6 +1052,7 @@ struct ChatView: View {
 struct PendingMessage: Identifiable {
     let id = UUID()
     let text: String
+    let typed: Bool
 }
 
 /// 3.6: the microphone for a voice message. Opus in CAF, as the iPhone app records (the iPhone
@@ -1051,8 +1193,8 @@ struct WatchVoiceView: View {
         }
         let request = chat.request("voice", topic: topic, parameters: ["duration": file.seconds])
         do {
-            var delivered = true
-            if engine.own {
+            let local = engine.own
+            if local {
                 var local = request
                 local["path"] = file.url.path
                 _ = try await engine.request(local, as: [String: Bool].self)
@@ -1060,10 +1202,11 @@ struct WatchVoiceView: View {
             } else {
                 // The iPhone checks the account and the chat first; the audio goes as a file
                 // transfer (too large for a WatchConnectivity message) and its outbox sends it.
-                _ = try await Phone.shared.request(chat.request("voice_check", topic: topic), as: [String: Bool].self)
-                delivered = try await Phone.shared.transfer(file.url, request: request)
+                _ = try await engine.request(chat.request("voice_check", topic: topic), as: [String: Bool].self)
+                _ = try await Phone.shared.transfer(file.url, request: request)
             }
-            sent = delivered ? L("Enviado.", "Sent.") : L("En cola", "Queued")
+            // WCSession transfer completion only confirms delivery to the phone.
+            sent = local ? L("Enviado.", "Sent.") : L("En cola", "Queued")
             try? await Task.sleep(nanoseconds: 900_000_000)
             dismiss()
         } catch {
@@ -1095,7 +1238,7 @@ private struct WatchMessagePreview: View {
             let request = chat.request("message_thumbnail", parameters: ["id": message.id])
             guard let answer = try? await engine.request(request, as: SenderPortrait.self),
                   let data = answer.image, !Task.isCancelled else { return }
-            image = UIImage(data: data)
+            image = watchThumbnail(data, pixels: 360)
         }
     }
 }

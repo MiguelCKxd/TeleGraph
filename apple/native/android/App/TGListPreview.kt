@@ -55,7 +55,7 @@ private fun tgPreviewSymbol(kind: String): String = when (kind) {
 internal fun TGListThumbnail(store: TGStore, chat: TGChat, side: Dp) {
     if (chat.previewMedia.isEmpty()) return
     val symbol = tgPreviewSymbol(chat.previewMedia)
-    val owner by store.rememberShell { if (it.inlineMedia && !it.locked) it.account else null }
+    val owner = LocalTGPreviewOwner.current
     val fetch = owner != null && chat.previewThumb && chat.previewId > 0 && !chat.protected && chat.kind != "secret"
         && chat.previewFormats.none { it.style == "spoiler" }
     if (!fetch && symbol.isEmpty()) return

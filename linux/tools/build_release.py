@@ -627,7 +627,12 @@ def build(output, credentials=None, demo_only=False, keep_app=False, mac_push_pr
         manifest = {'app': EXECUTABLE_NAME, 'version': __version__, 'target': system + '-' + architecture}
         (app / 'release.json' if system != 'darwin' else work / 'dist' / 'release.json').write_text(json.dumps(manifest), encoding='utf-8')
         readme = app / 'READ-ME.txt' if system != 'darwin' else work / 'dist' / 'READ-ME.txt'
-        shutil.copyfile(ROOT / 'FOR-FRIENDS.txt', readme)
+        if system == 'linux':
+            from tools.package_deb import linux_readme
+            guide = (ROOT / 'FOR-FRIENDS.txt').read_text(encoding='utf-8')
+            readme.write_text(linux_readme(app, architecture) + guide.split('\n\n', 2)[-1], encoding='utf-8')
+        else:
+            shutil.copyfile(ROOT / 'FOR-FRIENDS.txt', readme)
         for path in app.rglob('*'):
             if path.is_file() and ('.session' in path.name or path.name in ('config.json', '.env')):
                 raise RuntimeError('No se publica: se detecto un archivo de datos personales.')

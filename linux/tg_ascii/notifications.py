@@ -167,6 +167,21 @@ class WindowsCenter:
             title, body, reply = APP_NAME, tr('New message'), None
         from winrt.windows.data.xml.dom import XmlDocument
         from winrt.windows.ui.notifications import ToastNotification
+        from winrt.windows.ui.notifications import NotificationSetting
+        try:
+            setting = self.notifier.setting
+        except OSError as error:
+            # A fresh portable AUMID has no notification settings record until
+            # its first toast. ERROR_NOT_FOUND is not a denial: let Windows
+            # enforce its policy when showing the toast instead of permanently
+            # preventing that first delivery. Other failures remain visible.
+            code = getattr(error, 'winerror', 0) or 0
+            if code & 0xffffffff != 0x80070490:
+                raise
+            setting = None
+        if setting is not None and setting != NotificationSetting.ENABLED:
+            report('Notifications are disabled in Windows settings.')
+            return False
         token = uuid.uuid4().hex if reply else None
         if reply:
             with self.lock:
@@ -199,20 +214,6 @@ class WindowsCenter:
             toast.add_activated(activated)
         self.retained[key] = toast
         while len(self.retained) > 500: self.retained.popitem(last=False)
-        from winrt.windows.ui.notifications import NotificationSetting
-        try:
-            setting = self.notifier.setting
-        except OSError as error:
-            # A fresh portable AUMID has no notification settings record until
-            # its first toast. ERROR_NOT_FOUND is not a denial: let Windows
-            # enforce its policy when showing the toast instead of permanently
-            # preventing that first delivery. Other failures remain visible.
-            code = getattr(error, 'winerror', 0) or 0
-            if code & 0xffffffff != 0x80070490:
-                raise
-            setting = None
-        if setting is not None and setting != NotificationSetting.ENABLED:
-            report('Notifications are disabled in Windows settings.'); return
         self.notifier.show(toast)
 
 
@@ -427,6 +428,8 @@ class LinuxCenter:
         self.lock = threading.Lock()
         self.ids = OrderedDict()      # key -> notification id
         self.waiting = OrderedDict()  # key -> process waiting for a click
+        self._close_queue = OrderedDict()
+        self._close_worker = None
         self.privacy_locked = False
         self.privacy_generation = 0
 
@@ -443,26 +446,49 @@ class LinuxCenter:
                 process.terminate()
             except OSError:
                 pass
-        for ident in ids:
+        # gdbus can time out once per card. Lock the UI immediately and
+        # serialize the subprocesses on one worker, including repeated locks.
+        if ids and self.gdbus:
+            with self.lock:
+                self._close_queue.update((ident, None) for ident in ids)
+                if self._close_worker is None:
+                    self._close_worker = threading.Thread(target=self._drain_closes,
+                                                          name='tg-linux-withdraw', daemon=True)
+                    self._close_worker.start()
+
+    def _drain_closes(self):
+        while True:
+            with self.lock:
+                if not self._close_queue:
+                    self._close_worker = None
+                    return
+                ident, _ = self._close_queue.popitem(last=False)
             self._close(ident)
 
     def withdraw_all(self):
         self.set_locked(True)
+        with self.lock:
+            worker = self._close_worker
+        if worker is not None:
+            worker.join(timeout=2)
 
     def _close(self, ident):
         if not self.gdbus or not ident:
             return
         import subprocess
+        from .linux_runtime import system_environment
         try:
             subprocess.run([self.gdbus, 'call', '--session', '--dest', 'org.freedesktop.Notifications',
                             '--object-path', '/org/freedesktop/Notifications',
                             '--method', 'org.freedesktop.Notifications.CloseNotification', str(ident)],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                           env=system_environment() if getattr(sys, 'frozen', False) else None)
         except (OSError, subprocess.SubprocessError):
             pass
 
     def show(self, title, body, key, report, reply=None, activate=None, *, sound=False):
         import subprocess
+        from .linux_runtime import system_environment
         clean = lambda value: ''.join(c for c in str(value) if c >= ' ' or c in '\n\t')
         command = [self.tool, f'--app-name={APP_NAME}', f'--icon={self.icon}', '--print-id']
         with self.lock:
@@ -484,7 +510,8 @@ class LinuxCenter:
             except OSError:
                 pass
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
+                                   stderr=subprocess.PIPE, text=True,
+                                   env=system_environment() if getattr(sys, 'frozen', False) else None)
         with self.lock:
             if activate is not None:
                 self.waiting[key] = process
@@ -497,23 +524,33 @@ class LinuxCenter:
 
         def watch():
             ident = process.stdout.readline().strip()
+            retired = []
             if ident.isdigit():
                 with self.lock:
-                    stale = generation != self.privacy_generation
-                    if not stale:
+                    current = self.ids.get(key)
+                    stale = (generation != self.privacy_generation or
+                             (activate is not None and self.waiting.get(key) is not process))
+                    if stale:
+                        if ident != current:
+                            retired.append(ident)
+                    else:
+                        if current and current != ident:
+                            retired.append(current)
                         self.ids[key] = ident
                         self.ids.move_to_end(key)
                         while len(self.ids) > 64:
-                            self.ids.popitem(last=False)
-                if stale:
-                    self._close(ident)
+                            retired.append(self.ids.popitem(last=False)[1])
+                for expired in retired:
+                    self._close(expired)
             action = process.stdout.readline().strip() if activate is not None else ''
             code = process.wait()
             with self.lock:
-                if self.waiting.get(key) is process:
+                owner = self.waiting.get(key) is process
+                if owner:
                     self.waiting.pop(key, None)
-            if (action == 'default' and activate is not None and not self.privacy_locked
-                    and generation == self.privacy_generation):
+                allowed = (owner and not self.privacy_locked and generation == self.privacy_generation
+                           and self.ids.get(key) == ident)
+            if action == 'default' and activate is not None and allowed:
                 activate()
             elif code not in (0, -15) and not ident:
                 report('Linux: ' + (process.stderr.read().strip()[:200] or f'notify-send {code}'))
@@ -534,7 +571,9 @@ class NotificationCenter:
         try:
             # A lock also clears this app's notifications from an earlier run.
             # Adapter construction itself does not request notification consent.
-            if self.adapter is None and locked:
+            # Linux cannot withdraw cards from a prior process. Connecting
+            # to its session bus here needlessly blocks the lock screen.
+            if self.adapter is None and locked and not sys.platform.startswith('linux'):
                 self._create_adapter()
             if self.adapter is not None:
                 self.adapter.set_locked(self.locked)
@@ -601,8 +640,8 @@ class NotificationCenter:
                 self.adapter.set_locked(self.locked)
             if self.locked:
                 title, body, reply = APP_NAME, tr('New message'), None
-            self.adapter.show(title, body, key, failed, reply, activate, sound=sound)
-            return True
+            accepted = self.adapter.show(title, body, key, failed, reply, activate, sound=sound)
+            return accepted is not False
         except Exception as exc:
             # No modal error and no desktop-popup fallback. The app remains usable.
             self.unavailable = True
@@ -626,7 +665,7 @@ def clear_locked_notification_history(report=None):
 
 def app_foreground(root):
     try:
-        return root.state() == 'normal' and root.focus_displayof() is not None
+        return root.state() in ('normal', 'zoomed') and root.focus_displayof() is not None
     except Exception:
         return False
 

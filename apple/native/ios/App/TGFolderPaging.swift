@@ -271,12 +271,20 @@ private struct TGNextFolder: View {
     let rows: [TGChat]
     let modern: Bool
     let openChat: Int64?
+    let storyDeck: TGListStoryDeck
 
     var body: some View {
         VStack(spacing: 0) {
             if folder == nil, chats.archiveSummary.shown, theme.presentation.archiveRow {
-                TGArchiveRow(store: store, summary: chats.archiveSummary, modern: modern)
-                    .padding(.horizontal, modern ? 16 : 0)
+                Group {
+                    if modern {
+                        TGArchiveRow(store: store, summary: chats.archiveSummary, modern: true)
+                            .tgChatSeparator(theme, inset: inset)
+                            .padding(.leading, 16).padding(.trailing, 14)
+                    } else {
+                        TGArchiveRow(store: store, summary: chats.archiveSummary, modern: false)
+                    }
+                }
                     .background(store.listOptions.pinnedBackground ? theme.pinnedFill : .clear)
             }
             if rows.isEmpty {
@@ -291,14 +299,23 @@ private struct TGNextFolder: View {
                     if modern {
                         TGModernChatRow(store: store, looks: store.rowLooks, chat: chat, typing: chats.isTyping(chat.id),
                                         doing: chats.activity(chat.id, store.t), tags: tags, ring: color)
-                            .tgChatSeparator(theme, inset: inset, bottom: theme.listPadding(modern: true))
-                            .padding(.vertical, theme.listPadding(modern: true))
-                            .padding(.leading, 16).padding(.trailing, 14)
                     } else {
                         TGChatRow(store: store, looks: store.rowLooks, chat: chat, typing: chats.isTyping(chat.id),
                                   doing: chats.activity(chat.id, store.t), tags: tags, ring: color)
                     }
                 }
+                // Keep the text column and overlays in exactly the same place
+                // as the real row that replaces this inert page at completion.
+                .padding(.trailing, chat.botHasMainApp ? 80 : 0)
+                .overlay(alignment: .leading) {
+                    if theme.presentation.listAvatars {
+                        TGListStoryRing(deck: storyDeck, chat: chat, modern: modern)
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if chat.botHasMainApp { TGOpenBotApp(store: store, peer: chat.id, name: chat.name) }
+                }
+                .modifier(TGFolderInsets(theme: theme, inset: inset, modern: modern))
                 .background(color)
             }
             Spacer(minLength: 0)
@@ -316,12 +333,31 @@ private struct TGNextFolder: View {
 }
 
 @available(iOS 17.0, *)
+private struct TGFolderInsets: ViewModifier {
+    let theme: TGTheme
+    let inset: CGFloat
+    let modern: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if modern {
+            let room = theme.listPadding(modern: true)
+            content.tgChatSeparator(theme, inset: inset, bottom: room)
+                .padding(.vertical, room)
+                .padding(.leading, 16).padding(.trailing, 14)
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 17.0, *)
 struct TGFolderPaging: UIViewRepresentable {
     let store: TGStore
     let chats: TGChatList
     let theme: TGTheme
     let modern: Bool
     let openChat: Int64?
+    let storyDeck: TGListStoryDeck
     let mode: TGFolderSwipeMode
     let rtl: Bool
     let enabled: Bool
@@ -341,6 +377,7 @@ struct TGFolderPaging: UIViewRepresentable {
         private var owner: String?
         private var ids: [Int64] = []
         private var size = CGSize.zero
+        private var incomingSign: CGFloat = 1
         private var searchInset: CGFloat = 0
         private var settling = false
 
@@ -401,6 +438,7 @@ struct TGFolderPaging: UIViewRepresentable {
             return config.enabled && !config.store.locked && config.store.stage == .ready
                 && config.store.account == owner && config.store.revision == revision
                 && !config.chats.reorderingFolders && config.chats.selection.isEmpty
+                && size.width > 0 && size.height > 0
                 && list.bounds.size == size && config.chats.folderTabIDs == ids
         }
 
@@ -476,18 +514,23 @@ struct TGFolderPaging: UIViewRepresentable {
                     let rows = config.chats.previewRows(in: folder, limit: limit)
                     let view = UIHostingConfiguration {
                         TGNextFolder(store: config.store, chats: config.chats, theme: config.theme, folder: folder,
-                                     rows: rows, modern: config.modern, openChat: config.openChat)
+                                     rows: rows, modern: config.modern, openChat: config.openChat,
+                                     storyDeck: config.storyDeck)
                             .environment(\.layoutDirection, config.rtl ? .rightToLeft : .leftToRight)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }.margins(.all, 0).makeContentView()
-                    view.frame = CGRect(origin: .zero, size: CGSize(width: size.width, height: canvas.bounds.height + 400))
+                    view.frame = CGRect(origin: .zero, size: CGSize(width: size.width, height: canvas.bounds.height))
                     view.isUserInteractionEnabled = false
                     canvas.addSubview(view)
                     incoming = view
                 }
             }
-            let x = TGFolderSwipeMode.offset(distance, hasPage: next != nil, width: size.width)
+            let raw = TGFolderSwipeMode.offset(distance, hasPage: next != nil, width: size.width)
+            let scale = max(1, canvas.traitCollection.displayScale)
+            let x = (raw * scale).rounded() / scale
             let sign: CGFloat = distance < 0 ? 1 : -1
+            incomingSign = sign
             if !config.theme.reduceMotion {
                 config.lens?.followPage?(home, next ?? home, abs(x) / size.width)
             }
@@ -519,7 +562,9 @@ struct TGFolderPaging: UIViewRepresentable {
                 let change = pan.state == .ended && page != nil && page == destination &&
                     TGFolderSwipeMode.settles(distance: pan.delta, velocity: pan.speed, width: size.width,
                                               scale: config.theme.presentation.gestures.swipe(1))
-                let sign: CGFloat = pan.delta < 0 ? 1 : -1
+                // A last touch sample can cross zero without another .changed.
+                // Return the preview to the side where we actually drew it.
+                let sign = incomingSign
                 settling = true
                 let remaining = max(1, change ? size.width - abs(pan.delta) : abs(pan.delta))
                 let speed = min(3, abs(pan.speed) / remaining)
@@ -598,6 +643,13 @@ extension View {
 @available(iOS 17.0, *)
 @MainActor final class TGFolderLens: ObservableObject {
     var searchInset: CGFloat = 0
+    // A native swipe already centred the destination. A second spring from the
+    // SwiftUI reader after switching pages causes a visible sideways kick.
+    fileprivate var centred: Int64?
+    func consumeCentre(_ id: Int64) -> Bool {
+        defer { centred = nil }
+        return centred == id
+    }
     fileprivate var followPage: ((Int64, Int64, CGFloat) -> Void)?
     fileprivate var settlePage: ((Int64, TimeInterval, CGFloat) -> Void)?
 }
@@ -756,6 +808,7 @@ struct TGFolderGlass: UIViewRepresentable {
         private func settle(_ key: Int64, _ duration: TimeInterval, _ speed: CGFloat) {
             guard initialTab != nil, let frame = configuration?.frames[key] else { return }
             landing = key
+            configuration?.lens.centred = key == initialTab ? nil : key
             let current = serial
             UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: speed,
                            options: [.allowUserInteraction, .beginFromCurrentState]) {
@@ -772,6 +825,7 @@ struct TGFolderGlass: UIViewRepresentable {
 
         private func finish() {
             serial &+= 1
+            if configuration?.selected != landing { configuration?.lens.centred = nil }
             initialTab = nil
             landing = nil
             flat.layer.removeAllAnimations()

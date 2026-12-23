@@ -298,14 +298,26 @@ final class TGNews: ObservableObject {
     /// News' requests until then.
     /// 5.1: the background start runs once per account and session. The tab bar that asks for it is rebuilt on
     /// every return to a tab, and each time it fetched News's settings again.
-    private var warmed = false
+    private var warmedRevision: Int?
+    private var settingsChecked: (revision: Int, at: ContinuousClock.Instant)?
     private var starting: Int?
     private var activeRevision: Int?
+
+    static func prefetch(_ store: TGStore) async {
+        guard store.account != nil, store.stage == .ready, !store.locked,
+              existing(store)?.warmedRevision != store.revision else { return }
+        let revision = store.revision
+        // Let the first chat-list requests start first. A disappearing tab
+        // cancels only the delay, not work already shared with the feed.
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        guard !Task.isCancelled, revision == store.revision else { return }
+        await warm(store)
+    }
 
     static func warm(_ store: TGStore) async {
         guard store.account != nil, !store.locked, store.stage == .ready else { return }
         let model = feed(store)
-        guard !model.warmed else { return }
+        guard model.warmedRevision != store.revision else { return }
         await model.start()
     }
 
@@ -370,7 +382,13 @@ final class TGNews: ObservableObject {
     func start() async {
         guard current(), account != nil, store.stage == .ready else { return }
         let revision = store.revision
-        warmed = true
+        warmedRevision = revision
+        // Entering an already warmed tab used to fetch its settings twice.
+        // Live updates still apply immediately; don't cache a cancelled read.
+        if let checked = settingsChecked, checked.revision == revision,
+           checked.at.duration(to: .now) < .seconds(30) {
+            return await appear()
+        }
         // The tab, its warm-up and a reconnection can arrive in the same frame.
         guard starting != revision else { return await appear() }
         starting = revision
@@ -398,7 +416,8 @@ final class TGNews: ObservableObject {
                 }
                 return
             }
-            problem = nil
+            if !details { settingsChecked = (revision, .now) }
+            if problem != nil { problem = nil }
             merge(value, syncSection: !details && selection == selectionSerial)
         } catch {
             if details, current(), token == settingsSerial { problem = store.failureText(error) }
@@ -559,6 +578,9 @@ final class TGNews: ObservableObject {
     private func refreshNow() async {
         guard current() else { return }
         let key = pageKey(section)
+        // Repeated pulls while the first page is in flight share that page.
+        // An older session or pagination may still be superseded.
+        if activeRevision == store.revision, let page = pages[key], page.loading && page.first { return }
         asking[key] = nil
         var fresh = TGNewsPage()
         if let shown = pages[key], !shown.items.isEmpty {
@@ -811,9 +833,13 @@ final class TGNews: ObservableObject {
         }, more: nil)
     }
 
+    func showsThumbnail(_ post: TGNewsPost) -> Bool {
+        post.previewSafe && (post.photo || post.video) && store.inlineMedia
+    }
+
     /// Its picture, when there is one to show (news.js post).
     func thumbnail(_ post: TGNewsPost) -> URL? {
-        guard post.previewSafe, post.photo || post.video, store.inlineMedia else { return nil }
+        guard showsThumbnail(post) else { return nil }
         return api.resource("/media", ["peer": String(post.peer), "id": String(post.id), "thumb": "1"])
     }
 
@@ -828,7 +854,7 @@ final class TGNews: ObservableObject {
             formatter.timeStyle = .short
             dateFormatter = (store.language, formatter)
         }
-        dateFormatter?.formatter.timeZone = .current
+        if dateFormatter?.formatter.timeZone != .current { dateFormatter?.formatter.timeZone = .current }
         return dateFormatter?.formatter.string(from: Date(timeIntervalSince1970: post.date)) ?? ""
     }
 

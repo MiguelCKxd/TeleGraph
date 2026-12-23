@@ -237,7 +237,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.wallpapers = getattr(app, 'wallpapers', {})
         self.popups = []
         if hasattr(app, '_suppressed_thread_peers'):
-            app._suppressed_thread_peers.discard(peer)
+            app._suppressed_thread_peers.discard((account, peer))
         if thread and hasattr(app, 'active') and hasattr(app, 'chat_translations'):
             channel_lang = app.chat_translations.get(f'{account}:{app.active}')
             if channel_lang and f'{account}:{peer}' not in self.chat_translations:
@@ -339,6 +339,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.send_button = ttk.Button(controls, text=tr('Enviar >'), command=self.send)
         self.send_button.pack(side='right')
         self.job = FrameJob(self.window, self.render)
+        self._read_job = FrameJob(self.window, self.acknowledge, delay=250)
         self.draft_job = FrameJob(self.window, self.persist_draft, delay=600)
         self.draft_store = getattr(getattr(app, 'draft_manager', None), 'store', None)
         used = {getattr(window, 'draft_account', '') for window in getattr(app, '_chat_windows', ()) if window.peer == peer}
@@ -413,6 +414,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         return self.valid() and self.visible()
 
     def scroll_position(self, *args):
+        if not self.closed and hasattr(self, '_read_job'):
+            self._read_job.request()
         if getattr(self, '_canvas_chat_view', False) and hasattr(self, 'bubble_view'):
             from .interface_background import pin_canvas_background
             pin_canvas_background(self.bubble_view)
@@ -912,7 +915,9 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             return
         merged = {item.id: item for item in (*self.messages, message)}
         self.messages = sorted(merged.values(), key=lambda item: item.id)[-200:]
-        self.request_render(follow=message.outgoing or self.history.yview()[1] >= .98)
+        from .scrolling import near_bottom
+        target = self.bubble_view if getattr(self, '_canvas_chat_view', False) else self.history
+        self.request_render(follow=message.outgoing or near_bottom(target))
         self.schedule_translations()
 
     def change(self, account, kind, payload):
@@ -1134,7 +1139,7 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             first, last = target.yview()
         except (tk.TclError, AttributeError):
             return 0.0, True
-        return float(first), float(last) >= .98
+        return float(first), float(last) >= 1.0
 
     def insert_photo(self, path, marker, tag, epoch, size, tint=None):
         def current():
@@ -1174,7 +1179,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
         self.app.fetch_art(key, fetch, loaded)
 
     def acknowledge(self):
-        if not self.valid() or not self.visible() or self.app.demo or not self.messages or self.read_pending:
+        from .app_lock import is_locked
+        if is_locked(self.app) or not self.valid() or not self.visible() or self.app.demo or not self.messages or self.read_pending:
             return
         focused = self.window.focus_displayof()
         if focused is None or focused.winfo_toplevel() is not self.window.winfo_toplevel():
@@ -1183,19 +1189,31 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             self.reaction_nav.schedule()
         if hasattr(self, 'mention_nav'):
             self.mention_nav.schedule()
-        latest = max(message.id for message in self.messages)
+        from .read_visibility import visible_message_ids
+        latest = max(visible_message_ids(self), default=0)
         if latest <= self.read_max:
             return
         self.read_pending = True
-        def done(_):
+        async def mark():
+            # Only inspect model state here, never a Tk widget on the worker.
+            if not self.valid() or is_locked(self.app):
+                return False
+            if self.topic_id:
+                await self.backend.forum_mark_read(self.peer, self.topic_id, latest)
+            elif self.thread_id:
+                await self.backend.read_discussion(self.peer, self.thread_id, latest)
+            else:
+                await self.backend.mark_read(self.peer, latest)
+            return True
+        def done(sent):
             self.read_pending = False
+            if not sent:
+                return
             self.read_max = latest
             self.acknowledge()
         def failed(_):
             self.read_pending = False
-        self.call(self.backend.forum_mark_read(self.peer, self.topic_id, latest) if self.topic_id
-                  else self.backend.read_discussion(self.peer, self.thread_id, latest)
-                  if self.thread_id else self.backend.mark_read(self.peer, latest), done, failed)
+        self.call(mark(), done, failed)
 
     def reply(self, message):
         self.reply_to = message.id if message else None
@@ -1405,7 +1423,8 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
             message_option(self, message, self.peer, entries, self.valid)
             entries.append((tr('Reactions'), lambda: self.react(message)))
         from .app_dialogs import popup_menu
-        self.context_menu = popup_menu(self.window, entries, event=event)
+        from .desktop_composition import guard_row
+        self.context_menu = popup_menu(self.window, guard_row(entries, self, message, self.valid), event=event)
         return 'break'
 
     def double_click(self, event):
@@ -1442,10 +1461,6 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
     def close(self, destroy=True, discard_draft=False):
         if self.closed:
             return
-        if self.thread:
-            if not hasattr(self.app, '_suppressed_thread_peers'):
-                self.app._suppressed_thread_peers = set()
-            self.app._suppressed_thread_peers.add(self.peer)
         publish = not self.thread_id and not self.topic_id and not discard_draft and not self.app.demo and self.valid() and self.composer_focused()
         if not discard_draft:
             try:
@@ -1454,8 +1469,14 @@ class LinkedChatWindow(DesktopAdvancedMixin, DesktopTools):
                 if destroy:
                     self.app.show_error(error)
                     return
+        if self.thread:
+            if not hasattr(self.app, '_suppressed_thread_peers'):
+                self.app._suppressed_thread_peers = set()
+            self.app._suppressed_thread_peers.add((self.account, self.peer))
         self.closed = True
         self.job.cancel()
+        if hasattr(self, '_read_job'):
+            self._read_job.cancel()
         self.draft_job.cancel()
         for future in tuple(self.pending):
             future.cancel()
@@ -1539,6 +1560,15 @@ class WindowWorker:
             self.pending.clear()
         for future in pending:
             future.cancel()
+        # A retired view generation suppresses both callbacks. The corresponding
+        # image slots and listeners therefore cannot be released by delivery.
+        for name in ('_photo_active', '_photo_requests', '_avatar_pending',
+                     '_avatar_status_pending', 'preview_pending', 'media_requests'):
+            requests = getattr(self.app, name, None)
+            if requests is not None:
+                requests.clear()
+        self.app._refresh_token = None
+        self.app._refresh_pending = False
 
 
 def open_linked_app_window(app,initial_chat=None):

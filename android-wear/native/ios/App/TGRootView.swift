@@ -56,6 +56,7 @@ public struct TGRootView: View {
         // 5.1: the system's Reduce Motion counts here too, as it does on every other screen.
         .animation(reduceMotion ? nil : store.theme.spring, value: screen)
         .environment(\.tgTheme, store.theme)
+        .environment(\.tgListPreviewOwner, store.listPreviewOwner)
         .modifier(TGColorStopClock(enabled: store.theme.animateColorStops && !store.locked && store.stage == .ready))
         .environment(\.layoutDirection, store.rtl ? .rightToLeft : .leftToRight)
         .preferredColorScheme(store.theme.dark ? .dark : .light)

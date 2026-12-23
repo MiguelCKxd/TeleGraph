@@ -575,11 +575,9 @@ class DesktopTools:
                     ttk.Button(frame, text=tr('Add to profile'), command=add_song).pack(fill='x', pady=4)
             def save_audio():
                 if media_lease is not None and (not media_lease.active() or media_lease.export_blocked):return
-                import shutil
+                from .desktop_downloads import save_export
                 destination = filedialog.asksaveasfilename(parent=window, initialfile=Path(filename).name if filename else 'audio.ogg')
-                if destination:
-                    try: shutil.copyfile(path, destination)
-                    except OSError as exc: self.show_error(exc)
+                save_export(self, window, path, destination, account, backend, media_lease)
             ttk.Button(frame, text=tr('Save'), command=save_audio,state='disabled' if media_lease is not None and media_lease.export_blocked else 'normal').pack(fill='x', pady=4)
         def destroyed(event):
             if event.widget == window:
@@ -828,8 +826,11 @@ class DesktopTools:
                 from .themes import resolve_theme
                 icon = self.selected_logo_path(resolve_theme(self.preferences.values['logo_theme']))
                 self.background = Background(lambda action: self.worker.events.put((lambda _: action(), None)), self.reopen_window, self.close, icon_path=icon)
-            # run_detached signals visibility asynchronously on some platforms.
-            self.root.after(300, self.hide_if_tray_ready)
+            # The Dock can reopen immediately, even before a tray icon is ready.
+            if sys.platform == 'darwin':
+                self.hide_if_tray_ready()
+            else:
+                self.root.after(300, self.hide_if_tray_ready)
         elif sys.platform == 'darwin':
             self.hide_if_tray_ready()
         else: self.close()
@@ -841,7 +842,8 @@ class DesktopTools:
         if sys.platform == 'darwin' or (self.background and self.background.ready):
             # 1.5.0.1: keep dialogs and chat windows as they were; hide them
             # with the main window and bring them back on reopen.
-            hidden=[]
+            # Repeated close events must retain the first visibility snapshot.
+            hidden=list(getattr(self, '_hidden_windows', ()))
             for window in [*self.popups,*(view.root for view in getattr(self,'_app_windows',()) if not view.closed)]:
                 try:
                     if window.winfo_exists() and window.state()!='withdrawn':

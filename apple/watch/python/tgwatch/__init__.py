@@ -42,6 +42,8 @@ def request(text):
     future = None
     try:
         body = json.loads(text)
+        if 'peer' in body and not body.get('account'):
+            raise PermissionError('The active account changed.')
         timeout = float(body.get('timeout', 60))
         if body.get('op') == 'login_wait':
             timeout += 15  # Allow the last Telegram request to complete.
@@ -316,7 +318,14 @@ async def _load_restrictions(client):
         pass
 
 
+def _private(message):
+    return bool(getattr(message, 'noforwards', False) or getattr(getattr(message, 'chat', None), 'noforwards', False)
+                or getattr(message, 'ttl_period', None) or getattr(getattr(message, 'media', None), 'ttl_seconds', None))
+
+
 def _text(message):
+    if _private(message):
+        return '🔒'
     hidden = _restricted(message, getattr(message, 'chat', None))
     if hidden is not None:
         return hidden
@@ -328,6 +337,8 @@ def _text(message):
 
 
 def _message_features(message, peer, client):
+    if _private(message):
+        return {'protected': True}
     if _restricted(message, getattr(message, 'chat', None)) is not None:
         return {'ordinary_text': True}
     from .watch_messages import metadata
@@ -340,6 +351,8 @@ def _you():
 
 
 def _chat_preview(dialog):
+    if getattr(dialog.entity, 'noforwards', False):
+        return ''
     hidden = _restricted(dialog.entity)
     if hidden is not None:
         return hidden
@@ -347,8 +360,6 @@ def _chat_preview(dialog):
 
 
 async def _handle(body):
-    global _client, _qr, _secret_mgr
-    from telethon import errors
     op = body.get('op')
     os.environ['TGWATCH_LANGUAGE'] = 'es' if body.get('interface_language') == 'es' else 'en'
     if op == 'news_close':
@@ -356,6 +367,28 @@ async def _handle(body):
         # Closing only releases local memory, even with no transport or login.
         return await watch_news_request(sys.modules[__name__], None, None, body)
     client = await _ensure_client()
+    # ChatItem carries its original owner, including when restored from disk.
+    # Check before touching the client and again after any suspension.
+    if op in ('avatar', 'message_dates', 'move_pin', 'linked_discussion', 'voice', 'topics', 'messages',
+              'translate', 'send', 'secret_info', 'secret_ttl', 'secret_start') and 'account' in body:
+        uid = getattr(client, '_self_id', None) or getattr(await client.get_me(), 'id', None)
+
+        def validate():
+            if (not uid or client is not _client or body['account'] != f'watch:{uid}'
+                    or getattr(client, '_self_id', uid) not in (None, uid)):
+                raise PermissionError('The active account changed.')
+
+        validate()
+        result = await _dispatch(client, body, validate)
+        validate()
+        return result
+    return await _dispatch(client, body, lambda: None)
+
+
+async def _dispatch(client, body, validate):
+    global _client, _qr, _secret_mgr, _ignored_restrictions
+    from telethon import errors
+    op = body.get('op')
     if op == 'status':
         authorized = await client.is_user_authorized()
         name = ''
@@ -385,7 +418,7 @@ async def _handle(body):
             return {'ok': False}
         if _secret_mgr:
             _secret_mgr.purge_all()
-        _client = _qr = _secret_mgr = None
+        _client = _qr = _secret_mgr = _ignored_restrictions = None
         sys.modules[__name__]._watch_news = None
         return {'ok': True}
     if op in ('news', 'news_source', 'news_ad', 'news_options'):
@@ -505,7 +538,9 @@ async def _handle(body):
                           'mentions': getattr(raw, 'unread_mentions_count', 0) or 0,
                           'reactions': getattr(raw, 'unread_reactions_count', 0) or 0,
                           'poll_votes': getattr(raw, 'unread_poll_votes_count', 0) or 0,
-                          'preview': _chat_preview(dialog), 'kind': kind, 'is_self': dialog.id == uid,
+                          'protected': bool(getattr(dialog.entity, 'noforwards', False)),
+                          'forum_as_messages': bool(getattr(raw, 'view_forum_as_messages', False)),
+                          'preview': _chat_preview(dialog)[:180], 'kind': kind, 'is_self': dialog.id == uid,
                           'can_send_as': bool(dialog.is_channel),
                           'account': owner, 'forum': bool(getattr(dialog.entity, 'forum', False)), 'has_link': bool(getattr(dialog.entity, 'has_link', False))})
         return sorted(items, key=lambda chat: not chat.get('pinned', False))
@@ -517,6 +552,13 @@ async def _handle(body):
     if op == 'voice':
         return await _send_voice(client, body)
     if op in ('topics', 'messages', 'send'):
+        if op == 'send':
+            text = str(body.get('text', ''))
+            if not text.strip() or len(text) > 4096:
+                raise ValueError('Invalid message.')
+        before = body.get('before')
+        if before is not None and (op != 'messages' or type(before) is not int or before <= 0):
+            raise ValueError('Invalid message.')
         peer = int(body['peer'])
         topic = body.get('topic_id')
         if op == 'topics' or topic is not None:
@@ -528,11 +570,21 @@ async def _handle(body):
                 raise ValueError('Invalid topic.')
             forums = WatchForums.for_client(client)
             if op == 'send':
-                await forums.send_text(peer, topic, str(body.get('text', ''))[:4096])
+                await forums.send_text(peer, topic, text)
                 return {'ok': True}
-            page = await forums.forum_history(peer, topic, limit=25)
-            if page:
+            page = await forums.forum_history(peer, topic, before=before or 0, limit=25)
+            validate()
+            if page and before is None:
                 await forums.forum_mark_read(peer, topic, page[-1].id)
+            cursor = before or 0
+            while len(page) == 25 and all(m.raw.action for m in page):
+                oldest = min(m.id for m in page)
+                if oldest <= 0 or cursor and oldest >= cursor:
+                    raise ConnectionError('Invalid history cursor')
+                cursor = oldest
+                validate()
+                page = await forums.forum_history(peer, topic, before=cursor, limit=25)
+                validate()
             return [dict(id=m.id, sender=forums.names.get(m.raw.sender_id) or (_you() if m.outgoing else ''),
                          sender_id=m.raw.sender_id, text=_text(m.raw), time=_clock(m.raw.date), out=m.outgoing,
                          date=m.raw.date.timestamp(), edited_at=m.raw.edit_date.timestamp() if m.raw.edit_date and not m.raw.edit_hide else None,
@@ -546,12 +598,19 @@ async def _handle(body):
             return [{'id': m.id, 'sender': m.sender, 'text': m.text, 'time': m.time,
                      'out': bool(m.outgoing), 'translatable': False} for m in _secret_mgr.history(peer)[-25:]]
         from telethon import functions, types, utils
-        before = body.get('before')
-        if before is not None and (type(before) is not int or before <= 0):
-            raise ValueError('Invalid message.')
         if before is not None and peer < -2_000_000_000_000:
             return []
         messages = await client.get_messages(peer, limit=25, offset_id=before or 0)
+        validate()
+        latest = max((m.id for m in messages), default=0)
+        cursor = before or 0
+        while len(messages) == 25 and all(m.action is not None for m in messages):
+            oldest = min(m.id for m in messages)
+            if oldest <= 0 or cursor and oldest >= cursor:
+                raise ConnectionError('Invalid history cursor')
+            cursor = oldest
+            messages = await client.get_messages(peer, limit=25, offset_id=cursor)
+            validate()
         read_max = None
         try:
             info = await client(functions.messages.GetPeerDialogsRequest([
@@ -560,9 +619,10 @@ async def _handle(body):
                 read_max = info.dialogs[0].read_outbox_max_id
         except (OSError, errors.RPCError):
             pass
+        validate()
         try:
-            if before is None:
-                await client.send_read_acknowledge(peer)
+            if before is None and latest:
+                await client.send_read_acknowledge(peer, max_id=latest)
         except Exception:
             pass
         result = []
@@ -595,11 +655,11 @@ async def _handle(body):
         return {str(ident): row.text for ident, row in result.items() if row.text}
     if op == 'send':
         peer = int(body['peer'])
-        text = str(body.get('text', ''))[:4096]
+        validate()
         if _secret_mgr and peer < -2_000_000_000_000:
             await _secret_mgr.send_text(peer, text)
             return {'ok': True}
-        await client.send_message(peer, text)
+        await client.send_message(peer, text, parse_mode=None)
         return {'ok': True}
     if op == 'secret_info' and _secret_mgr:
         return _secret_mgr.session_info(int(body['peer'])) or {'error': 'not_found'}

@@ -514,12 +514,16 @@ class _IOSReplyActions:
         import time
         now = time.monotonic()
         key = (owner, peer, message, identifier)
-        while self.sent and next(iter(self.sent.values())) <= now:
+        # A system action is single-use. Do not acknowledge different text
+        # with the result of a previous callback for the same card.
+        fingerprint = hash(text)
+        while self.sent and next(iter(self.sent.values()))[0] <= now:
             del self.sent[next(iter(self.sent))]
         if key in self.sent:
-            return 'sent'
+            return 'sent' if self.sent[key][1] == fingerprint else 'unavailable'
         if key in self.pending:
-            return await asyncio.shield(self.pending[key])
+            prior, task = self.pending[key]
+            return await asyncio.shield(task) if prior == fingerprint else 'unavailable'
         if now >= deadline or len(self.pending) >= 32:
             return 'offline'
 
@@ -531,7 +535,7 @@ class _IOSReplyActions:
                 if result == 'sent':
                     if len(self.sent) >= 256:
                         del self.sent[next(iter(self.sent))]
-                    self.sent[key] = time.monotonic() + 300
+                    self.sent[key] = (time.monotonic() + 300, fingerprint)
                 return result
             except TimeoutError:
                 return 'offline'
@@ -539,7 +543,7 @@ class _IOSReplyActions:
                 self.pending.pop(key, None)
 
         task = asyncio.create_task(send())
-        self.pending[key] = task
+        self.pending[key] = (fingerprint, task)
         return await asyncio.shield(task)
 
 
@@ -735,11 +739,15 @@ def install_ios(app):
         decorate = None
         print('communication presentation:', type(error).__name__)
 
-    async def post(account, peer, title, body, count, sound, *, sender=None, picture=None, conversation='', message_id=None, tone_file=None):
+    async def post(account, peer, title, body, count, sound, *, sender=None, picture=None, conversation='',
+                   message_id=None, tone_file=None, can_reply=True):
         import asyncio
+        from tg_ascii.i18n import tr
         loop = asyncio.get_running_loop()
         accepted = loop.create_future()
-        recipient = getattr(core.accounts, 'identities', {}).get(account)
+        status = None
+        accounts = core.accounts
+        recipient = getattr(accounts, 'identities', {}).get(account)
         identity = str(recipient or account)
 
         def submitted(error):
@@ -749,30 +757,47 @@ def install_ios(app):
                     if error:
                         accepted.set_exception(RuntimeError('iOS could not schedule the notification'))
                     else:
-                        accepted.set_result(None)
+                        accepted.set_result(status)
             loop.call_soon_threadsafe(complete)
 
         def run():
+            nonlocal status
             try:
+                # A cancelled or timed-out coroutine can still have a UIKit
+                # operation queued. Do not post or donate stale account data.
+                if accepted.done():
+                    return
+                pref = getattr(core, 'notify_pref', None)
+                if (core.accounts is not accounts or getattr(accounts, 'identities', {}).get(account) != recipient
+                        or account in getattr(core, '_push_logging_out', ()) or getattr(core, '_push_stopped', False)
+                        or (pref and not pref('notifications', account))):
+                    status = 'suppressed'
+                    submitted(None)
+                    return
+                private = (getattr(core, 'locked', False) or (pref and not pref('notify_preview', account))
+                           or (getattr(core, 'lock_record', None) and core.lock_record() is not None))
+                if private:
+                    status = 'redacted'
                 content = ObjCClass('UNMutableNotificationContent').alloc().init()
-                content.title = title
-                content.body = body
-                content.threadIdentifier = f'{identity}:{peer}'
-                identified = bool(sender and message_id and recipient)
+                content.title = 'TeleGraph' if private else title
+                content.body = tr('New message') if private else body
+                content.threadIdentifier = '' if private else f'{identity}:{peer}'
+                identified = (not private and bool(sender) and type(message_id) is int and 0 < message_id <= 0x7fffffff
+                              and type(recipient) is int and 0 < recipient < 2**53 and type(peer) is int and 0 < abs(peer) < 2**53)
                 request_id = f'tgas-{notification_id(account, peer)}'
                 if identified:
                     route = [recipient, peer, message_id]
                     metadata = {'TeleGraphLocalMessage': route}
-                    content.categoryIdentifier = 'TeleGraphReply'
+                    content.categoryIdentifier = 'TeleGraphReply' if can_reply else ''
                     request_id = f'tgas-msg-{recipient}:{peer}:{message_id}'
                     if carplay:
-                        content.categoryIdentifier = 'TeleGraphMessage'
+                        content.categoryIdentifier = 'TeleGraphMessage' if can_reply else 'TeleGraphReadOnly'
                         metadata['TeleGraphMessageRoute'] = route
                     content.userInfo = metadata
                 if sound:
                     sounds = ObjCClass('UNNotificationSound')
                     content.sound = sounds.soundNamed_(tone_file) if tone_file else sounds.defaultSound
-                if sender and decorate is not None:
+                if not private and sender and decorate is not None:
                     try:
                         # Shared with the NSE: real sender photo, or presentation-only
                         # initials; no network and no wait for Siri donation completion.
@@ -795,8 +820,11 @@ def install_ios(app):
 
         block = Block(submitted, None, objc_id)
         keep.add(block)
-        app.on_main_thread(run)
-        await asyncio.wait_for(accepted, 8)
+        try:
+            app.on_main_thread(run)
+            return await asyncio.wait_for(accepted, 8)
+        finally:
+            keep.discard(block)
 
     def clear(account, peer):
         def run():

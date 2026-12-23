@@ -210,14 +210,21 @@ function storyViewer(groups, groupIndex, storyIndex = null) {
       if (group.kind === 'user') {
         const field = h('input', { type: 'text', maxlength: 4096, placeholder: t('Reply privately…'), autocomplete: 'off',
           onfocus: () => { paused = true; clearTimeout(timer); if (video) media.pause(); } });
-        const send = () => {
-          const text = field.value.trim();
-          if (!text || !current()) return;
-          attempt(() => api('story_reply', {account, peer: group.peer, id: story.id, text}), () => {
-            if (!current()) return;
-            field.value = '';
+        const peer = group.peer, id = story.id;
+        let sending = false, edits = 0;
+        field.oninput = () => { edits++; };
+        const send = async () => {
+          const value = field.value, text = value.trim(), revision = edits;
+          if (!text || sending || !current() || field.isConnected === false) return;
+          sending = true;
+          try {
+            await api('story_reply', {account, peer, id, text});
+            if (!current() || field.isConnected === false) return;
+            if (edits === revision && field.value === value) field.value = '';
             toast(t('Reply sent.'));
-          });
+          } catch (error) {
+            if (current() && field.isConnected !== false) toast(error.message, 'error');
+          } finally { sending = false; }
         };
         field.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); send(); } });
         footer.append(h('div', { class: 'story-reply' }, field, button(t('Send'), send, 'primary')));

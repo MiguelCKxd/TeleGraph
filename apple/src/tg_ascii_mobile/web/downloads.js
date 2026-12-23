@@ -145,8 +145,8 @@ function createDownloadController() {
       entry.error.hidden = !item.error;
       entry.error.textContent = item.error ? t(errors[item.error] || errors.unexpected) : '';
       if (item.state === 'ready' && pendingActions.has(item.id)) {
-        const action = pendingActions.get(item.id); pendingActions.delete(item.id);
-        openResult(item.id, action);
+        const pending = pendingActions.get(item.id); pendingActions.delete(item.id);
+        if (pending.attempt === item.attempt) openResult(item.id, pending.action);
       }
     }
     list.hidden = !items.size;
@@ -218,7 +218,7 @@ function createDownloadController() {
       const current = items.get(item.id);
       if (starting.get(key) === request && target === panel && live() &&
           current.attempt === item.attempt && ['queued', 'downloading', 'ready'].includes(current.state))
-        pendingActions.set(item.id, action);
+        pendingActions.set(item.id, {action, attempt:item.attempt});
       draw();
       return true;
     } catch (_) {
@@ -237,11 +237,16 @@ function createDownloadController() {
     if (item.state !== 'ready') return control(id, 'delete');  // Only a partial file.
     const account = owner, generation = accountRevision, attempt = item.attempt;
     confirmThen(t('¿Eliminar el archivo descargado? No se puede deshacer.'), async () => {
-      if (!context() || account !== owner || generation !== accountRevision) return;
+      const current = () => context() && account === owner && generation === accountRevision;
+      if (!current()) return;
+      const previous = currentSheetPanel;
       try {
         await api('download_delete', {id, account, attempt});
+        if (!current()) return;
         items.delete(id);
+        if (currentSheetPanel !== previous) { draw(); return; }
       } catch (_) {
+        if (!current() || currentSheetPanel !== previous) return;
         show();
         announce(t('No se pudo completar esta acción. Vuelve a intentarlo.'));
         return;
@@ -273,7 +278,10 @@ function createDownloadController() {
     const account = owner, generation = accountRevision;
     keepUnlocked(120);
     try {
-      const result = await api('download_open', {id, action, account});
+      const attempt = items.get(id)?.attempt;
+      if (!items.has(id)) return;
+      const result = await api('download_open', {id, action, account, attempt});
+      if (items.get(id)?.attempt !== attempt) return;
       if (!context() || generation !== accountRevision || !live()) return;
       if (result.cancelled) return;  // The user closed the system file picker.
       if (!result.opened) announce(t(errors.open_failed));

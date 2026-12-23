@@ -8,8 +8,8 @@ bandwidth, CPU and, above all, Telegram rate limits (FLOOD_WAIT) at startup.
 Entries are keyed by Telegram's immutable media identifiers (photo/document id
 plus thumbnail type), never by chat or message, so a cached file can never be
 "stale": Telegram never changes the bytes behind an existing photo/document id.
-Avatars, wallpapers, themes and other mutable art keep their previous
-per-session behaviour and are not routed through this cache.
+Small avatars also use their Telegram photo id. Mutable art without a stable
+media identifier is not routed through this cache.
 
 Location: <data dir>/media-cache/<account key>/v1/. The data directory is
 already private (0700) and holds the far more sensitive .session files. The
@@ -101,6 +101,36 @@ def emoji_base(backend, document_id):
     except OSError:
         return None
     return folder / f'emoji-{document_id}'
+
+
+async def read_through(backend, entry, target, download):
+    """One writer per account and immutable preview, including on cold starts.
+
+    Each reader still owns its destination. If the first one goes away or its
+    transfer fails, the next reader can use its own Telegram file reference.
+    Nothing is retained after the last waiter, including cancelled waiters.
+    """
+    if entry is None:
+        return await download()
+    import asyncio
+    from weakref import WeakValueDictionary
+    from .transfers import owned_thread
+    locks = getattr(backend, '_preview_locks', None)
+    if locks is None:
+        backend._preview_locks = locks = WeakValueDictionary()
+    lock = locks.get(entry)
+    if lock is None:
+        locks[entry] = lock = asyncio.Lock()
+    async with lock:
+        if await owned_thread(fetch, entry, target):
+            return target
+        result = await download()
+        if result is None:
+            return None
+        added = await owned_thread(store, entry, result)
+    if added:
+        await prune_once(backend, added)
+    return result
 
 
 def _replace_from(source, target):

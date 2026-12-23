@@ -46,6 +46,14 @@ async def _public_card(client, entity):
         return []
 
 
+def _concealed(message):
+    # The TV has no reveal gesture or paid-media viewer. Filter before indexing.
+    from telethon import types
+    return (getattr(message.media, 'spoiler', False)
+            or isinstance(message.media, types.MessageMediaPaidMedia)
+            or any(isinstance(item, types.MessageEntitySpoiler) for item in getattr(message, 'entities', None) or ()))
+
+
 async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False, include_contact_card=False):
     from tg_ascii.secret_chats import is_secret_peer
     peer = int(peer)
@@ -54,15 +62,41 @@ async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False,
     if connection is None:
         raise ValueError('Conecta primero este teléfono desde TeleGraph en el Apple TV.')
     backend = core.backend
-    def available():
-        return (core.stage == 'ready' and core.account == account and core.backend is backend
-                and backend is not None and not core.locked and not core.in_background)
-    if not available() or is_secret_peer(peer):
+    if (core.stage != 'ready' or core.account != account or backend is None or core.locked
+            or core.in_background or is_secret_peer(peer)):
         raise ValueError('Este chat no está disponible para compartir.')
+    if topic_id is not None and (type(topic_id) is not int or not 0 < topic_id <= 0x7fffffff):
+        raise ValueError('Selecciona un tema del foro.')
     chat = next((item for item in core.chats if item.id == peer), None)
     if chat is None:
         raise ValueError('El chat ya no está disponible.')
+
+    # A slow history or contact card must not restore older consent. Keep only
+    # in-flight intents on Core's loop. Other topics and connections are independent.
+    active = core.__dict__.setdefault('_tv_shares', {})
+    key = (str(connection), account, peer, topic_id)
+    active[key] = intent = object()
+
+    def available():
+        return (active.get(key) is intent and core.stage == 'ready' and core.account == account
+                and core.backend is backend and core.tv_link is link and not core.locked and not core.in_background)
+
+    try:
+        return await _share_chat(core, chat, peer, account, topic_id, allow_replies, include_contact_card,
+                                 backend, link, str(connection), available)
+    finally:
+        if active.get(key) is intent:
+            del active[key]
+
+
+async def _share_chat(core, chat, peer, account, topic_id, allow_replies, include_contact_card,
+                      backend, link, connection, available):
+    def require_current():
+        if not available():
+            raise ValueError('La cuenta, el bloqueo o la solicitud ha cambiado.')
+
     entity = await backend.client.get_entity(peer)
+    require_current()
     restrict = getattr(core, 'restriction', None)
     if (any(getattr(item, 'noforwards', False) or getattr(item, 'protected', False)
             for item in (entity, chat, getattr(chat, 'entity', None)))
@@ -72,14 +106,16 @@ async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False,
     title = core.text(chat.name)
     stream = {'limit': 50}
     if topic_id is not None:
-        if not is_forum or type(topic_id) is not int or not 0 < topic_id <= 0x7fffffff:
+        if not is_forum:
             raise ValueError('Selecciona un tema del foro.')
         selected = await backend.forum_topic(peer, topic_id)
+        require_current()
         title += ' · ' + core.text(selected['title'])
         # Resolve General and named topics through the same validated history as
         # the chat. Fetch the raw rows by those IDs to inspect Telegram's TTL and
         # content-protection flags, including deletions since the history load.
         history = await backend.forum_history(peer, topic_id, limit=50)
+        require_current()
         stream = {'ids': [row.id for row in reversed(history)]}
     messages = []
     mentions, days = [], {}
@@ -88,11 +124,12 @@ async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False,
         from tg_ascii.forum_topics import message_topic
     from .shared_poll import shared_poll
     async for message in backend.client.iter_messages(entity, **stream):
+        require_current()
         origin = (message, getattr(message, 'sender', None), getattr(message, 'chat', None))
         if (message is not None and not getattr(message, 'action', None)
                 and not any(getattr(item, 'noforwards', False) or getattr(item, 'protected', False) for item in origin)
                 and not getattr(message, 'ttl_period', None) and not getattr(message, 'expires_at', None)
-                and not getattr(message.media, 'ttl_seconds', None)
+                and not getattr(message.media, 'ttl_seconds', None) and not _concealed(message)
                 and (not restrict or restrict(message, getattr(message, 'chat', None)) is None)):
             topic = message_topic(message, True) if is_forum else None
             if topic_id is None or topic == topic_id:
@@ -107,13 +144,14 @@ async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False,
                             and not getattr(message, 'out', False)):
                         mentions.append(index)
                     if ((getattr(message, 'photo', None) or getattr(message, 'video', None))
-                            and not getattr(message.media, 'spoiler', False) and getattr(message, 'date', None)):
+                            and getattr(message, 'date', None)):
                         days[index] = message.date.astimezone().date().isoformat()
                     messages.append((topic, text[:1000], pending))
     if is_forum and topic_id is None and messages:
         from telethon import functions, types, utils
         roots = sorted({topic for topic, _, _ in messages})
         result = await backend.client(functions.messages.GetForumTopicsByIDRequest(entity, roots))
+        require_current()
         labels = {row.id: core.text(row.title) for row in result.topics if isinstance(row, types.ForumTopic)
                   and utils.get_peer_id(row.peer) == peer}
     lines = [text if topic is None or topic_id is not None else f"{labels.get(topic) or '#' + str(topic)} · {text}"
@@ -137,34 +175,35 @@ async def share_chat(core, peer, account, topic_id=None, *, allow_replies=False,
                 rows.extend(await _public_card(backend.client, entity))
             if rows:
                 packet['contact_card'] = {'title': tr('Contact card'), 'rows': rows}
-    if not available():
-        raise ValueError('La cuenta o el bloqueo ha cambiado.')
+    require_current()
     if topic_id is not None:
         packet['topic_id'] = topic_id
     # The TV gets an opaque reference only for this shared chat and connection.
     # Its requests never supply an account, peer, path or archive destination.
-    connection = str(connection)
     token = str(uuid4())
     packet['export_token'] = token
+    context = getattr(core, '_tv_export_context', None)
+    same = context and context[:2] == (connection, account) and context[2] is backend
+    grants = core._tv_export_grants if same else {}
+    previous = next((key for key, value in grants.items() if value == (peer, topic_id)), None)
+    if previous is None and len(grants) >= 24:
+        # The TV also keeps news and preserves the open page. Its eviction
+        # order need not match ours. Retire actions even on a retained page.
+        previous = next(iter(grants))
+        packet['revoked_token'] = previous
     result = _send_packet(core, link, connection, packet)
-    grant_context = (connection, account, backend)
-    if getattr(core, '_tv_export_context', None) != grant_context:
-        core._tv_export_context = grant_context
-        core._tv_export_grants = {}
+    if not same:
+        core._tv_export_context = (connection, account, backend)
+        core._tv_export_grants = grants
         core._tv_reply_chats = set()
         core._tv_notices = {}
-    grants = core._tv_export_grants
-    previous = next((key for key, value in grants.items() if value == (peer, topic_id)), None)
     if previous is not None:
         del grants[previous]
         core._tv_reply_chats.discard(previous)
+        core._tv_notices = {key: n for key, n in core._tv_notices.items() if n.chat_token != previous}
     grants[token] = (peer, topic_id)
     if allow_replies is True and not getattr(entity, 'broadcast', False):
         core._tv_reply_chats.add(token)
-    if len(grants) > 24:
-        oldest = next(iter(grants))
-        del grants[oldest]
-        core._tv_reply_chats.discard(oldest)
     return result
 
 
@@ -185,15 +224,16 @@ async def share_news(core, account, peer, ident):
     if not available() or type(peer) is not int or type(ident) is not int or not 0 < ident <= 0x7fffffff:
         raise ValueError('Publicación no disponible.')
     entity = await backend.client.get_entity(peer)
+    restrict = getattr(core, 'restriction', None)
     if (not available() or not isinstance(entity, types.Channel) or not entity.broadcast
-            or entity.noforwards or utils.get_peer_id(entity) != peer):
+            or entity.noforwards or utils.get_peer_id(entity) != peer
+            or (restrict and restrict(entity) is not None)):
         raise ValueError('Esta publicación no se puede compartir.')
     message = await backend.client.get_messages(entity, ids=ident)
     if (not available() or not isinstance(message, types.Message) or message.id != ident
             or utils.get_peer_id(message.peer_id) != peer or message.noforwards
             or message.ttl_period or getattr(message.media, 'ttl_seconds', None)
-            or getattr(message.media, 'spoiler', False) or isinstance(message.media, types.MessageMediaPaidMedia)
-            or any(isinstance(item, types.MessageEntitySpoiler) for item in message.entities or ())
+            or _concealed(message) or (restrict and restrict(entity, message) is not None)
             or not message.raw_text):
         raise ValueError('Esta publicación no se puede compartir.')
     return _send_packet(core, link, connection, {
@@ -209,12 +249,15 @@ def _send_packet(core, link, connection, packet):
     image = png_bytes(mark['variant'], mark['theme'], 128, color=mark['color'])
     appearance = {key: look[key] for key in ('name', 'bg', 'text', 'strong', 'font', 'scale')}
     appearance['large_emoji'] = look.get('large_emoji') is not False
+    appearance['reduce_animations'] = look.get('reduce_animations') is True
     # TV is a text reader, without sender metadata. Its navigation bar can follow the accent.
     if accent := look.get('gradients', {}).get('accent'):
         appearance['accent_gradient'] = [accent['start'], accent['end']]
     appearance['logo'] = base64.b64encode(image).decode('ascii')
     packet['appearance'] = appearance
-    payload = json.dumps(packet, ensure_ascii=False)
+    payload = json.dumps(packet, ensure_ascii=False, separators=(',', ':'))
+    if len(payload.encode('utf-8')) > 262144:
+        raise ValueError('El contenido supera el límite de 256 KiB del Apple TV.')
     if not link.share_connection_(payload, str(connection)):
         raise ValueError('El Apple TV se ha desconectado.')
     return True
@@ -299,6 +342,7 @@ def notify_shared_chat(core, account, backend, peer, message):
 
 
 async def _reply_to_notice(core, link, connection, grant, text):
+    from .notification_reply import account_allows
     notice = getattr(core, '_tv_notices', {}).get(grant)
     if notice is None or not isinstance(text, str) or not text.strip() or len(text.encode('utf-16-le')) > 8192:
         return 'unavailable'
@@ -307,7 +351,8 @@ async def _reply_to_notice(core, link, connection, grant, text):
         return bool(context and core._tv_export_context is context and context[0] == connection == str(link.connectionID())
                     and core.account == context[1] and core.backend is context[2] and core.stage == 'ready'
                     and not core.locked and not core.in_background and core.lock_record() is None
-                    and core.prefs.values.get('notifications', True) and core.prefs.values.get('notify_preview', True)
+                    and account_allows(core, 'notifications', context[1])
+                    and account_allows(core, 'notify_preview', context[1])
                     and core.accounts.identities.get(context[1]) == notice.user_id
                     and core._tv_notices.get(grant) is notice and notice.chat_token in core._tv_reply_chats
                     and time.monotonic() < notice.expires)

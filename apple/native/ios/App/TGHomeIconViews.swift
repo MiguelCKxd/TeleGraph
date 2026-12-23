@@ -408,6 +408,8 @@ private struct TGHomeIconEditor: View {
 
 @available(iOS 17.0, *)
 private struct TGHomeIconAdjustments: View {
+    @State private var firstOrigin = TGWindowReference()
+    @State private var lastOrigin = TGWindowReference()
     @Binding var icon: TGHomeIcon
     let image: UIImage
     let text: (String) -> String
@@ -459,8 +461,9 @@ private struct TGHomeIconAdjustments: View {
 
     private func color(_ binding: Binding<String>, index: Int) -> some View {
         let title = text("Color") + " \(index)"
+        let origin = index == 1 ? firstOrigin : lastOrigin
         return Button {
-            TGColourPicker.present(title: title, colour: Color(hex: binding.wrappedValue)) { hex in
+            TGColourPicker.present(title: title, colour: Color(hex: binding.wrappedValue), in: origin.window) { hex in
                 binding.wrappedValue = hex
                 return true
             }
@@ -472,6 +475,7 @@ private struct TGHomeIconAdjustments: View {
                 Circle().fill(Color(hex: binding.wrappedValue)).frame(width: 28, height: 28)
             }.contentShape(Rectangle())
         }.buttonStyle(.plain)
+        .background { TGWindowAnchor(owner: origin).frame(width: 0, height: 0) }
     }
 }
 

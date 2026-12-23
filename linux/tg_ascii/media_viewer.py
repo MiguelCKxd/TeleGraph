@@ -70,8 +70,11 @@ class FrameRenderer:
     def request(self,index,size,scale,pan,fast=False):
         if self.closed:return
         request=(index,tuple(size),scale,tuple(pan))+((True,) if fast else ())
-        if self.future is not None:self.pending=request
-        else:self.future=self.executor.submit(self.render,*request)
+        if self.future is not None:
+            self.pending = None if request == self._running else request
+        else:
+            self._running = request
+            self.future = self.executor.submit(self.render, *request)
 
     def _release_levels(self):
         levels,self._levels=self._levels,[]
@@ -116,11 +119,21 @@ class FrameRenderer:
     def poll(self):
         if self.closed or self.future is None or not self.future.done():return None
         future,self.future=self.future,None
+        finished = self._running
+        self.last_request = finished[2:4]
         if self.pending is not None:
             request,self.pending=self.pending,None
-            try:future.result()[0].close()
-            except Exception:pass  # A newer viewport superseded this result.
+            self._running = request
             self.future=self.executor.submit(self.render,*request)
+            # During continuous zoom/pan the next request can arrive before
+            # every frame. Publish progress only for the same frame and size.
+            try:
+                result = future.result()
+            except Exception:
+                return None  # The latest request will report a persistent error.
+            if finished[:2] == request[:2]:
+                return result
+            result[0].close()
             return None
         return future.result()
 
@@ -156,11 +169,26 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
         size=(min(820,int(window.winfo_screenwidth())-48),min(680,int(window.winfo_screenheight())-80))
     except (TypeError,ValueError,tk.TclError):
         size=(820,680)
-    window.geometry(f'{max(420,size[0])}x{max(360,size[1])}')
-    label = tk.Canvas(window, bg='#08100c', highlightthickness=0)
-    label.pack(fill='both', expand=True, padx=16, pady=16)
-    caption_label=ttk.Label(window,text=caption,wraplength=760)
-    caption_label.pack(padx=16)
+    window.geometry(f'{max(1,size[0])}x{max(1,size[1])}')
+    # Tk Canvas otherwise reserves 7 cm even when the toolbars need the space.
+    label = tk.Canvas(window, bg='#08100c', highlightthickness=0, width=1, height=1)
+    label.pack(fill='both', expand=True, padx=8, pady=4)
+    caption_label=ttk.Frame(window)
+    caption_label.pack(fill='x', padx=8)
+    caption_text=tk.Text(caption_label, wrap='word', width=1, height=2, font='TkDefaultFont',
+                         relief='flat', exportselection=False, takefocus=True)
+    caption_scroll=ttk.Scrollbar(caption_label, orient='vertical', command=caption_text.yview)
+    caption_scroll.pack(side='right', fill='y')
+    caption_text.configure(yscrollcommand=caption_scroll.set)
+    caption_text.pack(fill='x', expand=True)
+    caption_text.bind('<<Copy>>', lambda _: 'break')  # Keep the original label's copy policy.
+    def set_caption(value):
+        caption_text.configure(state='normal')
+        caption_text.delete('1.0','end')
+        caption_text.insert('1.0', value or '')
+        caption_text.configure(state='disabled')
+        caption_text.yview_moveto(0)
+    set_caption(caption)
     preview_note=None
     if preview_only:
         preview_note=ttk.Label(window, text=tr('Vista previa estatica del sticker o video.'))
@@ -198,7 +226,7 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
             if result is None:
                 render_timer=window.after(16,completed);return
             shown,position,duration=result
-            requested=getattr(renderer,'last_request',None)
+            requested=vars(renderer).get('last_request')
             if not renderer.busy() and (requested is None or (requested[0]==scale[0] and list(requested[1])==list(pan))):
                 pan[:]=position  # Settled: adopt the bounded position.
             shown_pan[:]=position;shown_scale[0]=requested[0] if requested else scale[0]
@@ -214,11 +242,17 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
                 label.create_image(0,0,image=label.image,anchor='nw',tags='picture')
             else:
                 label.itemconfigure('picture',image=label.image)
-            label.coords('picture',pan[0]-shown_pan[0],pan[1]-shown_pan[1])
-            first_frame = vars(window).pop('_first_frame', None)
-            if first_frame and window.winfo_viewable():
-                first_frame()
-            if timer is None and renderer.count>1:
+            if shown_scale[0] == scale[0]:
+                place_picture()
+            else:
+                label.coords('picture', 0, 0)
+            if renderer.busy():
+                render_timer=window.after(16,completed)
+            if window.winfo_viewable():
+                first_frame = vars(window).pop('_first_frame', None)
+                if first_frame:
+                    first_frame()
+            if timer is None and renderer.count>1 and render_timer is None:
                 timer=window.after(max(40,duration),advance)
         except Exception as error:
             # Pillow's DecompressionBombError and some decoder errors are plain
@@ -233,9 +267,8 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
     def draw():
         nonlocal render_timer
         if closed or renderer is None or not window.winfo_viewable():return
-        size=(max(100,label.winfo_width()),max(100,label.winfo_height()))
+        size=(max(1,label.winfo_width()),max(1,label.winfo_height()))
         fast=fast_next[0];fast_next[0]=False
-        renderer.last_request=(scale[0],tuple(pan))
         if fast:renderer.request(frame_number,size,scale[0],pan,fast=True)
         else:renderer.request(frame_number,size,scale[0],pan)
         if render_timer is None:render_timer=window.after(16,completed)
@@ -271,23 +304,23 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
     from .scrolling import FlowFrame
     # Wraps onto a second row instead of cutting off "Full screen" and
     # "Open with system viewer" in longer languages or narrow windows.
-    controls=FlowFrame(window); controls.pack(fill='x',padx=16,pady=4)
+    controls=FlowFrame(window); controls.pack(fill='x',padx=6,pady=2)
     def step(direction):
         # Arrows move a zoomed picture; at fit they browse the gallery.
         if scale[0]>1.05:
             pan[0]+=-80*direction;interactive()
         elif navigate:navigate(direction)
     if navigate:
-        ttk.Button(controls,text='‹',width=4,command=lambda:navigate(-1)).pack(side='left')
-        ttk.Button(controls,text='›',width=4,command=lambda:navigate(1)).pack(side='left')
+        ttk.Button(controls,text='‹',width=2,command=lambda:navigate(-1)).pack(side='left')
+        ttk.Button(controls,text='›',width=2,command=lambda:navigate(1)).pack(side='left')
     window.bind('<Left>',lambda _:step(-1))
     window.bind('<Right>',lambda _:step(1))
     def vertical(direction):
         if scale[0]>1.05:pan[1]+=-80*direction;interactive()
     window.bind('<Up>',lambda _:vertical(-1))
     window.bind('<Down>',lambda _:vertical(1))
-    ttk.Button(controls,text='−',width=4,command=lambda:zoom(1/1.25)).pack(side='left')
-    ttk.Button(controls,text='+',width=4,command=lambda:zoom(1.25)).pack(side='left')
+    ttk.Button(controls,text='−',width=2,command=lambda:zoom(1/1.25)).pack(side='left')
+    ttk.Button(controls,text='+',width=2,command=lambda:zoom(1.25)).pack(side='left')
     for key,factor in (('<plus>',1.25),('<equal>',1.25),('<KP_Add>',1.25),('<minus>',1/1.25),('<KP_Subtract>',1/1.25)):
         window.bind(key,lambda _,f=factor:zoom(f))
     def reset():
@@ -339,7 +372,7 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
             if saved_geometry[0]:
                 try:window.geometry(saved_geometry[0])
                 except tk.TclError:pass
-            label.pack_configure(padx=16,pady=16)
+            label.pack_configure(padx=8,pady=4)
             for item,info in saved_packs:
                 try:item.pack(**info)
                 except tk.TclError:pass
@@ -365,6 +398,19 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
     hint_label=ttk.Label(window,text=tr('Wheel / two fingers: selected mode · Shift: horizontal · Ctrl: zoom · drag: move'))
     hint_label.pack(pady=4)
     chrome_widgets.append(hint_label)
+    def fit_chrome(event):
+        if event.widget is not window or is_fullscreen[0]:
+            return
+        compact = event.height < 440
+        lines = 1 if compact else 2
+        if int(caption_text.cget('height')) != lines:
+            caption_text.configure(height=lines)
+        # A clipped gesture hint should not push actual actions off screen.
+        if compact or event.width < hint_label.winfo_reqwidth():
+            hint_label.pack_forget()
+        elif not hint_label.winfo_manager():
+            hint_label.pack(after=controls, pady=4)
+    window.bind('<Configure>', fit_chrome, add='+')
     def cancel_timers():
         nonlocal timer,render_timer,settle_timer
         _cancel_fs_timer()
@@ -391,7 +437,7 @@ def show_image(parent, path, caption='', preview_only=False, *, navigate=None, n
         if not preserve_view:scale[0]=1.;pan[:]=[0,0]
         shown_pan[:]=[0,0];shown_scale[0]=1.;current_path[0]=path
         label.image=None;label.delete('picture')
-        caption_label.configure(text=caption)
+        set_caption(caption)
         repaint.request()
     window._set_media=replace_media
     window._reset_media_view=lambda:(scale.__setitem__(0,1.),pan.__setitem__(slice(None),[0,0]))

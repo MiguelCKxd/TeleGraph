@@ -75,6 +75,33 @@ def _desktop_string(value):
     return str(value).replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t')
 
 
+def desktop_argument(value):
+    # Exec is a desktop-entry argument list, not a shell command. A filename
+    # containing % must survive field-code expansion and reserved characters
+    # inside the double quotes need a second escaping layer in the key file.
+    quoted = str(value).replace('%', '%%')
+    for char in ('\\', '"', '`', '$'):
+        quoted = quoted.replace(char, '\\' + char)
+    return _desktop_string('"' + quoted + '"')
+
+
+def schedule_launcher_icon(app, asset, name):
+    """Serialize desktop I/O outside Tk. Keep only the newest waiting update."""
+    import asyncio
+    if getattr(app, '_launcher_busy', False):
+        app._launcher_next = (asset, name)
+        return
+    app._launcher_busy = True
+
+    def finished(_):
+        app._launcher_busy = False
+        pending = app.__dict__.pop('_launcher_next', None)
+        if pending and not app.closed and not app.closing:
+            schedule_launcher_icon(app, *pending)
+
+    app.worker.submit(asyncio.to_thread(sync_launcher_icon, asset, name), finished, finished)
+
+
 def sync_launcher_icon(asset, name=None):
     """Update the user's existing desktop ID, including its pinned GNOME icon."""
     if not getattr(sys, 'frozen', False):
@@ -88,7 +115,7 @@ def sync_launcher_icon(asset, name=None):
         folder = base / 'telegraph' / 'launcher-icons'
         folder.mkdir(parents=True, exist_ok=True)
         with (folder / '.update.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _sync_desktop_entry(executable, Path(asset), base, folder, name)
     except (OSError, UnicodeError, ConfigError, KeyError):
         # An invalid or read-only desktop override must not break the window icon.
@@ -158,13 +185,7 @@ def _sync_desktop_entry(executable, asset, base, folder, name=None):
         themed.parent.mkdir(parents=True, exist_ok=True)
         themed.symlink_to(selected)
         changed = True
-    # Exec is a desktop-entry argument list, not a shell command. A filename
-    # containing % must survive field-code expansion and reserved characters
-    # inside the double quotes need a second escaping layer in the key file.
-    quoted = str(executable).replace('%', '%%')
-    for char in ('\\', '"', '`', '$'):
-        quoted = quoted.replace(char, '\\' + char)
-    content = DESKTOP_ENTRY.format(command=_desktop_string('"' + quoted + '"'), icon=ICON_NAME).replace(
+    content = DESKTOP_ENTRY.format(command=desktop_argument(executable), icon=ICON_NAME).replace(
         '\nName=TeleGraph\n', '\nName=' + _desktop_string(name) + '\n', 1) + MARKER + '=true\n'
     if entry is not None:
         # An older same-app user entry may also have custom keys or desktop actions.
@@ -202,17 +223,23 @@ _pin_checked = False
 _PLAIN_ID = re.compile(r'[\w.+@-]+')
 
 
-def carry_gnome_pin(run=subprocess.run):
-    """5.1.1: a GNOME favourite pinned as tg-ascii.desktop now names telegraph.desktop.
-
-    Only that one item changes and the order of the dock is kept. Any other
-    desktop, a missing gsettings or an unusual list leaves everything as it is."""
+def system_environment():
+    """Use host libraries in external programs without changing this process."""
     env = dict(os.environ)
     # PyInstaller points LD_LIBRARY_PATH at the bundle; system tools need the original value.
     if 'LD_LIBRARY_PATH_ORIG' in env:
         env['LD_LIBRARY_PATH'] = env['LD_LIBRARY_PATH_ORIG']
     else:
         env.pop('LD_LIBRARY_PATH', None)
+    return env
+
+
+def carry_gnome_pin(run=subprocess.run):
+    """5.1.1: a GNOME favourite pinned as tg-ascii.desktop now names telegraph.desktop.
+
+    Only that one item changes and the order of the dock is kept. Any other
+    desktop, a missing gsettings or an unusual list leaves everything as it is."""
+    env = system_environment()
     try:
         current = run(['gsettings', 'get', 'org.gnome.shell', 'favorite-apps'],
                       capture_output=True, text=True, timeout=2, env=env)

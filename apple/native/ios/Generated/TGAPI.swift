@@ -1113,11 +1113,12 @@ public extension TGClient {
         return try await call("download_history_locate", params)
     }
     @discardableResult
-    func downloadOpen(id: JSONValue, action: JSONValue, account: JSONValue) async throws -> JSONValue {
+    func downloadOpen(id: JSONValue, action: JSONValue, account: JSONValue, attempt: JSONValue? = nil) async throws -> JSONValue {
         var params: [String: JSONValue] = [:]
         params["id"] = id
         params["action"] = action
         params["account"] = account
+        if let attempt { params["attempt"] = attempt }
         return try await call("download_open", params)
     }
     @discardableResult

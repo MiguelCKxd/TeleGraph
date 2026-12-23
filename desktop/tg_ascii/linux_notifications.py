@@ -59,6 +59,9 @@ class GioTransport:
         from gi.repository import Gio, GLib
         self.Gio, self.GLib, self.on_signal = Gio, GLib, on_signal
         self.bus = bus or Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        # A failed probe falls back to notify-send. Do not start a GLib loop
+        # and retain this adapter on the shared bus in that case.
+        self.capabilities = set(self.call('GetCapabilities', None, '(as)')[0])
         self.context = GLib.MainContext.new()
         self.loop = GLib.MainLoop.new(self.context, False)
         ready, failures = threading.Event(), []
@@ -81,7 +84,6 @@ class GioTransport:
         self.thread.start()
         if not ready.wait(5) or failures:
             raise failures[0] if failures else RuntimeError('The notification bus did not start.')
-        self.capabilities = set(self.call('GetCapabilities', None, '(as)')[0])
 
     def call(self, method, parameters, answer):
         GLib = self.GLib
@@ -175,7 +177,6 @@ class DBusCenter:
             generation = self.privacy_generation
             if self.privacy_locked:
                 title, body, reply = APP_NAME, tr('New message'), None
-            previous = self.ids.get(key)
         mode = self.reply_mode() if reply is not None else None
         actions, hints = [], {'desktop-entry': ('s', DESKTOP_ENTRY), 'category': ('s', 'im.received')}
         if activate is not None and 'actions' in self.capabilities:
@@ -193,34 +194,48 @@ class DBusCenter:
         summary, text = clean(title, 200), clean(body, 1000)
 
         def deliver():
+            # GLib serializes deliveries. Resolve the ID here, after the
+            # preceding message's Notify returned, not when Tk queued it.
+            with self.lock:
+                if generation != self.privacy_generation:
+                    return
+                previous = self.ids.get(key)
             try:
                 ident = self.transport.notify(previous, self.icon, summary, text, actions, hints)
             except Exception as error:
                 report('Linux: ' + str(error)[:200])
                 return
+            retire = []
             with self.lock:
                 stale = generation != self.privacy_generation
                 if not stale:
+                    if previous is not None and previous != ident:
+                        self.entries.pop(previous, None)
+                        retire.append(previous)
+                    # A restarted server may reuse a numeric ID.
+                    reused = self.entries.get(ident)
+                    if reused is not None and reused.key != key:
+                        self.ids.pop(reused.key, None)
                     self.ids[key] = ident
                     self.ids.move_to_end(key)
                     self.entries[ident] = Entry(key, generation, summary, reply, activate, frozenset(actions[::2]))
                     self.entries.move_to_end(ident)
                     while len(self.ids) > LIMIT:
-                        self.ids.popitem(last=False)
-                    while len(self.entries) > LIMIT:
-                        self.entries.popitem(last=False)
-            if stale:
-                self.close_all([ident])  # The app locked while this one was on its way.
+                        _, expired = self.ids.popitem(last=False)
+                        self.entries.pop(expired, None)
+                        retire.append(expired)
+            self.close_all([ident] if stale else retire)
         self.transport.submit(deliver)
 
     # -- what the server reports --------------------------------------------
     def take(self, ident):
         with self.lock:
             entry = self.entries.pop(ident, None)
-            if entry is None or self.privacy_locked or entry.generation != self.privacy_generation:
+            if entry is None or self.ids.get(entry.key) != ident:
                 return None
-            if self.ids.get(entry.key) == ident:
-                self.ids.pop(entry.key)
+            self.ids.pop(entry.key)
+            if self.privacy_locked or entry.generation != self.privacy_generation:
+                return None
             return entry
 
     def signal(self, name, values):

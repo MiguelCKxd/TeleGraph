@@ -732,8 +732,8 @@ class TGApi(private val client: TGClient) {
      */
     suspend fun downloadHistoryLocate(row: Any?, account: Any?): Any? =
         client.call("download_history_locate", params("row" to row, "account" to account))
-    suspend fun downloadOpen(id: Any?, action: Any?, account: Any?): Any? =
-        client.call("download_open", params("id" to id, "action" to action, "account" to account))
+    suspend fun downloadOpen(id: Any?, action: Any?, account: Any?, attempt: Any? = Unset): Any? =
+        client.call("download_open", params("id" to id, "action" to action, "account" to account, "attempt" to attempt))
     suspend fun downloadPause(id: Any?, account: Any?, attempt: Any? = Unset): Any? =
         client.call("download_pause", params("id" to id, "account" to account, "attempt" to attempt))
     suspend fun downloadResume(id: Any?, account: Any?, attempt: Any? = Unset): Any? =

@@ -157,3 +157,22 @@ class SceneBridgeTests(unittest.TestCase):
         confirm.assert_called_once_with(False)
         self.application.requestSceneSessionDestruction_options_errorHandler_.assert_called_once()
         self.assertFalse(ios_windows._windows)
+
+    def test_disconnect_rechecks_owner_on_the_core_loop(self):
+        # Account A closes its web scene. The core services the queued close
+        # only after switching to B, which has the very same peer open.
+        self.native = False
+        self.delegate.scene_willConnectToSession_options_(self.scene, self.session, self.options)
+        with TemporaryDirectory() as folder:
+            real = Core(Path(folder), 'iOS')
+            self.addCleanup(real.loop.close)
+            real.accounts = SimpleNamespace(current='owner', entries=[], services={})
+            self.core.api_close = real.api_close
+            with patch('asyncio.run_coroutine_threadsafe') as enqueue:
+                self.delegate.sceneDidDisconnect_(self.scene)
+            queued = enqueue.call_args.args[0]
+            real.accounts.current = 'B'
+            real.window_peers.add(201)
+            with self.assertRaisesRegex(ValueError, 'account changed'):
+                asyncio.run(queued)
+            self.assertIn(201, real.window_peers)

@@ -423,11 +423,33 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
             self.callback(event.chat_id, self.message(event.message))
 
     async def chats(self):
+        from .desktop_list_preview import preview_lock, store
+        with preview_lock:
+            changed = self._dialog_preview_request = set()
+        try:
+            rows, previews, fragments, ids = await self._read_dialogs()
+            with preview_lock:
+                if changed is self._dialog_preview_request:
+                    for peer in changed:
+                        previews.pop(peer, None)
+                        ids.pop(peer, None)
+                        store(fragments, peer, getattr(self, 'chat_fragments', {}).get(peer))
+                    self.chat_previews = {**getattr(self, 'chat_previews', {}), **previews}
+                    self.chat_preview_ids = {**getattr(self, 'chat_preview_ids', {}), **ids}
+                    self.chat_fragments = fragments
+            return rows
+        finally:
+            with preview_lock:
+                if changed is self._dialog_preview_request:
+                    self._dialog_preview_request = None
+
+    async def _read_dialogs(self):
         chats = self.secret_chats.chats() if hasattr(self, 'secret_chats') else []
         from .capability_cache import remember
         from .desktop_list_preview import fragment
-        previews, fragments = {}, {}
+        previews, fragments, preview_ids = {}, {}, {}
         async for d in self.client.iter_dialogs(limit=None):
+            preview_ids[d.id] = getattr(getattr(d, 'message', None), 'id', None)
             try:
                 # 5.1.1: the last message under each name in the chat list (Telegram's own copy, not converted).
                 previews[d.id], detail = fragment(d.message, bool(d.is_group), raw=True,
@@ -459,9 +481,7 @@ class TelegramBackend(ForumTopics, CommunityManagement, AdvancedMessagingMixin, 
                               mentions=getattr(d.dialog, "unread_mentions_count", 0) or 0,
                               unread_reactions=getattr(d.dialog, 'unread_reactions_count', 0) or 0,
                               has_link=bool(getattr(d.entity, 'has_link', False))))
-        self.chat_previews = {**getattr(self, 'chat_previews', {}), **previews}
-        self.chat_fragments = fragments
-        return chats
+        return chats, previews, fragments, preview_ids
 
     async def history(self, chat_id):
         from .secret_chats import is_secret_peer

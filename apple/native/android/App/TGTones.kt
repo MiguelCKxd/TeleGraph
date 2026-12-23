@@ -16,6 +16,12 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -138,10 +144,25 @@ internal fun TGToneLibrary(
             onCatalog(rows)
         } catch (e: Exception) { report(e) }
     }
-    LaunchedEffect(playing) {
+    val life = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    LaunchedEffect(playing, life) {
         val id = playing ?: return@LaunchedEffect
+        // Unlike music, a notification sample belongs only to the visible picker.
+        // Cancellation must also release an already prepared player when frames are paused.
+        val playback = coroutineContext.job
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (playing == id) playing = null
+                playback.cancel()
+            }
+        }
         var player: MediaPlayer? = null
         try {
+            if (life != null && !life.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                playing = null
+                return@LaunchedEffect
+            }
+            life?.addObserver(observer)
             val data = api.tonePreview(owner, id) as JSONObject
             val bytes = withContext(Dispatchers.Default) { Base64.decode(data.getString("base64"), Base64.DEFAULT) }
             if (!current() || playing != id) return@LaunchedEffect
@@ -164,7 +185,10 @@ internal fun TGToneLibrary(
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             if (playing == id) { playing = null; error = t("Could not play this sound.") }
-        } finally { player?.release() }
+        } finally {
+            life?.removeObserver(observer)
+            player?.release()
+        }
     }
     fun change(work: suspend () -> Any?) {
         if (busy || !current()) return
@@ -201,7 +225,7 @@ internal fun TGToneLibrary(
             if (rows.size >= maxCount) Text(t("Sound limit reached."), color = theme.danger)
             else TGComposeButton(t("Upload sound"), modern, { playing = null; picker.launch(arrayOf("audio/*")) }, enabled = !busy)
             if (rows.isEmpty()) Text(t("No notification sounds yet."), color = theme.muted)
-            LazyColumn(Modifier.weight(1f, fill = false).tgSheetCap(0.65f).fillMaxWidth()) {
+            LazyColumn((if (modern) Modifier else Modifier.weight(1f, fill = false)).tgSheetCap(0.65f).fillMaxWidth()) {
                 items(rows, key = { it.id }) { row ->
                     val active = playing == row.id
                     val play = { playing = if (active) null else row.id }
@@ -231,7 +255,9 @@ internal fun TGToneLibrary(
         if (!modern) TGSheetItem(t("Cerrar"), onClick = close)
     }
     if (modern) TGToolModernSheet(sheet, title, t("Cerrar"), close, close) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        // The inner list stays height-bounded by tgSheetCap. Let the header and footer
+        // scroll as well when large text or a short window leaves no room for tones.
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
     else TGSheet(close, sheet, title, content)

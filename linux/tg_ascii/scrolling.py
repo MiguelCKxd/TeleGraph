@@ -394,7 +394,7 @@ def near_bottom(view):
     """
     try:
         first, last = (float(value) for value in view.yview())
-        if last >= 0.999:
+        if last >= 1.0:
             return True
         height = max(1, view.winfo_height())
         total = height / max(1e-6, last - first)

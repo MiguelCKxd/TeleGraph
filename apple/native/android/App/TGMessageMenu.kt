@@ -195,7 +195,7 @@ private fun TGMessageMenuLayout(store: TGStore, lifted: TGMessageLift, modern: B
     val shape = RoundedCornerShape(if (modern) 18.dp else theme.bubbleRadius.dp)
     val plain = !theme.bubbles && !message.round && message.kind !in listOf("round", "sticker")
     val scroll = rememberScrollableState { delta ->
-        val old = lifted.fromEnd
+        val old = lifted.fromEnd.coerceIn(0f, lifted.overflow)
         lifted.fromEnd = (old + delta).coerceIn(0f, lifted.overflow)
         lifted.fromEnd - old
     }
@@ -234,6 +234,7 @@ private fun TGMessageMenuLayout(store: TGStore, lifted: TGMessageLift, modern: B
     }) { parts, constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
+        if (width == 0 || height == 0) return@Layout layout(width, height) { }
         val inset = minOf(8.dp.roundToPx(), width / 4, height / 10)
         val room = (width - 2 * inset).coerceAtLeast(1)
         val bubble = parts[0].measure(Constraints.fixed(source.width, source.height))

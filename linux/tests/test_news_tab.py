@@ -90,3 +90,42 @@ class DesktopNewsTabTests(unittest.TestCase):
                 self.tab.open()
                 browser.assert_not_called()
                 self.assertFalse(self.pending)
+
+    def test_short_tab_switch_keeps_rows_and_selection_until_expiry(self):
+        row = dict(peer=1, id=1, channel='Test', text='example', media='')
+        source = AsyncMock(return_value=dict(status='ok', rows=[row], cursor=None, more=False, sponsored=[], ad_policy={}))
+        with patch('tg_ascii.desktop_news.news_page', source):
+            self.book.select(self.tab.page)
+            self.root.update()
+            self.deliver()
+            self.tab.listing.selection_set(0)
+            for _ in range(3):
+                self.book.select(self.chat)
+                self.root.update()
+                self.book.select(self.tab.page)
+                self.root.update()
+            self.assertEqual(self.tab.selected_row(), row)
+            self.assertEqual(self.pending, [])
+            self.book.select(self.chat)
+            self.root.update()
+            self.tab.loaded_at -= self.tab.REUSE_SECONDS + 1
+            self.book.select(self.tab.page)
+            self.root.update()
+            self.assertEqual(len(self.pending), 1)
+            self.deliver()
+            self.assertEqual(source.await_count, 2)
+
+    def test_replacing_client_discards_hidden_page(self):
+        row = dict(peer=1, id=1, channel='Test', text='example', media='')
+        source = AsyncMock(return_value=dict(status='ok', rows=[row], cursor=None, more=False, sponsored=[], ad_policy={}))
+        with patch('tg_ascii.desktop_news.news_page', source):
+            self.book.select(self.tab.page)
+            self.root.update()
+            self.deliver()
+            self.book.select(self.chat)
+            self.root.update()
+            self.app.service.backend.client = object()
+            self.book.select(self.tab.page)
+            self.root.update()
+            self.assertEqual(self.tab.listing.size(), 0)
+            self.assertEqual(len(self.pending), 1)

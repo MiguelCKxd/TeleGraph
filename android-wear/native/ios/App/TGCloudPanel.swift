@@ -1205,10 +1205,15 @@ struct TGComposerSender: View {
         }
         defer { if request == nonce { busy = false } }
         do {
-            let result = try await store.client.bound(to: owner).telegramPanel(
-                account: .string(owner), page: .string("identity"), peer: .number(Double(chat.id)),
-                topicId: topic.map { .number(Double($0)) },
-                args: .object(author?.action.args ?? ["picker": .bool(true)]))
+            let result: JSONValue
+            if let author {
+                conversation.invalidateAuthors()
+                result = try await store.client.bound(to: owner).telegramPanel(
+                    account: .string(owner), page: .string("identity"), peer: .number(Double(chat.id)),
+                    topicId: topic.map { .number(Double($0)) }, args: .object(author.action.args))
+            } else {
+                result = try await conversation.availableAuthors()
+            }
             guard current() else { return }
             let rows = (result["rows"]?.array ?? []).compactMap(Author.init)
             showing = false

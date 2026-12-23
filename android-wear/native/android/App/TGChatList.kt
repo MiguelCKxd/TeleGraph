@@ -386,6 +386,7 @@ fun TGHome(store: TGStore, state: TGState) {
                         layerContent(layer.id)(layer, go, shut, covered)
                     }
                 }
+                TGPaneTransitionShield(paneTop)
             }
         val list: @Composable () -> Unit = {
             TGChatListScreen(store, state, chats, archive = false, open = openBase, close = null,
@@ -805,16 +806,22 @@ private fun TGFolderTabs(store: TGStore, chats: TGChatsState, pager: PagerState,
     val badges = remember(chats.folders, chats.chats, chats.archived) { tgFolderBadges(chats) }
     val folders = remember(chats.folders) { chats.folderIds.map { id -> chats.folders.firstOrNull { it.id == id } } }
     val scroll = rememberScrollState()
-    val bounds = remember { mutableStateMapOf<Int, Triple<Int, Int, Int>>() }  // x, width, height in px
+    val bounds = remember(chats.folderIds) { mutableStateMapOf<Int, Triple<Int, Int, Int>>() }  // x, width, height in px
     val density = LocalDensity.current
     // 5.1: in right-to-left layouts the frame was drawn mirrored, over another folder, and the strip scrolled the
     // wrong way; tabs are measured from the strip itself, the frame placed where they are and the scroll mirrored.
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val strip = remember { intArrayOf(0) }
-    LaunchedEffect(pager.currentPage) {
-        bounds[pager.currentPage]?.let { (x, width, _) ->
-            val margin = with(density) { 24.dp.roundToPx() }
-            scroll.animateScrollTo((if (rtl) strip[0] - x - width - margin else x - margin).coerceAtLeast(0))
+    var stripWidth by remember { mutableIntStateOf(0) }
+    // Position callbacks run after composition. Make the measured offset an effect key
+    // so the selected tab also scrolls into view on first display and after a reorder.
+    val page = pager.currentPage
+    val target = bounds[page]?.let { (x, width, _) ->
+        val margin = with(density) { 24.dp.roundToPx() }
+        (if (rtl) stripWidth - x - width - margin else x - margin).coerceAtLeast(0)
+    }
+    LaunchedEffect(page, target, theme.reduceMotion) {
+        if (target != null) {
+            if (theme.reduceMotion) scroll.scrollTo(target) else scroll.animateScrollTo(target)
         }
     }
     Box(
@@ -848,7 +855,7 @@ private fun TGFolderTabs(store: TGStore, chats: TGChatsState, pager: PagerState,
                     Modifier
                         .onGloballyPositioned { tab ->
                             val box = tab.parentLayoutCoordinates?.parentLayoutCoordinates
-                            if (box != null) strip[0] = box.size.width
+                            if (box != null) stripWidth = box.size.width
                             val x = box?.localPositionOf(tab, Offset.Zero)?.x ?: tab.positionInParent().x
                             bounds[index] = Triple(x.roundToInt(), tab.size.width, tab.size.height)
                         }
@@ -959,9 +966,14 @@ private fun TGChatRows(
     val searching = chats.query.isNotBlank() || chats.filters.active
     val pinned = rows.indexOfFirst { !it.pinned }.let { if (it < 0) rows.size else it }
     val from = dragging?.let { peer -> rows.indexOfFirst { it.id == peer } } ?: -1
-    val steps = if (from < 0) 0 else (offset / rowPx).roundToInt().coerceIn(-from, max(0, pinned - 1 - from))
-    // While a pinned chat is carried, the others make room for it at once.
-    val shown = if (dragging != null && from >= 0) TGChats.reordered(rows, dragging!!, steps) else rows
+    // Position changes every frame. Rebuild the list only when crossing a row boundary.
+    val steps by remember(from, rowPx, pinned) {
+        derivedStateOf { if (from < 0) 0 else (offset / rowPx).roundToInt().coerceIn(-from, max(0, pinned - 1 - from)) }
+    }
+    val shown = remember(rows, dragging, steps) {
+        val peer = dragging
+        if (peer != null && steps != 0) TGChats.reordered(rows, peer, steps) else rows
+    }
     val latestPinned by rememberUpdatedState(pinned)
     // The list keeps its place by key: when the first rows change order (a pin carried down, a new
     // message on top) it would follow the old first row down. At the top, the top stays in view.
@@ -1100,17 +1112,26 @@ private fun TGChatRows(
                                                 return@awaitEachGesture
                                             }
                                             rowPx = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == chat.id }?.size?.toFloat()
-                                                ?.coerceAtLeast(1f) ?: size.height.toFloat()
+                                                ?.takeIf { it > 0f } ?: size.height.toFloat().coerceAtLeast(1f)
+                                            val step = rowPx
                                             dragging = chat.id
                                             offset = 0f
                                             var moved = 0f
-                                            drag(down.id) { change ->
-                                                offset += change.positionChange().y
+                                            var single = true
+                                            val released = drag(down.id) { change ->
+                                                single = single && change.id == down.id && currentEvent.changes.size == 1
+                                                val delta = change.positionChange().y
+                                                offset += delta
                                                 moved = max(moved, abs(offset))
                                                 change.consume()
                                             }
+                                            if (!released || !single) {
+                                                dragging = null
+                                                offset = 0f
+                                                return@awaitEachGesture
+                                            }
                                             val index = latestRows.indexOfFirst { it.id == chat.id }
-                                            val count = if (index < 0) 0 else (offset / rowPx).roundToInt()
+                                            val count = if (index < 0) 0 else (offset / step).roundToInt()
                                                 .coerceIn(-index, max(0, latestPinned - 1 - index))
                                             if (count != 0) scope.launch { store.chats.movePin(latestChat, count) }
                                             dragging = null
@@ -1483,10 +1504,33 @@ internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () ->
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val chat = request.chat
     var muting by remember { mutableStateOf(request.muting) }
-    // 5.1: the work ran in the sheet's own scope and was cancelled with it once the sheet had gone; it runs in the store's.
+    // A cancelled hide (including disposal on account switch) must never launch a call or export.
+    val owner = remember(store, chat.id) { store.chats.state.value.account }
+    val visit = remember(store, chat.id) { store.state.value.revision }
+    var dismissing by remember(store, chat.id) { mutableStateOf(false) }
+    fun current() = store.state.value.let {
+        owner != null && it.account == owner && it.revision == visit && !it.locked && !it.verifying && it.stage == TGStage.READY
+    }
+    fun afterDismiss(action: () -> Unit) {
+        if (dismissing || !current()) return
+        dismissing = true
+        scope.launch {
+            try {
+                sheet.hide()
+                onDismiss()
+                if (current()) action()
+            } finally { dismissing = false }
+        }
+    }
+    // Immediate operations must survive removal of their own row.
     val finish: (suspend () -> Unit) -> Unit = { work ->
-        scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
-        store.launch(work)
+        if (!dismissing && current()) {
+            dismissing = true
+            scope.launch {
+                try { sheet.hide(); onDismiss() } finally { dismissing = false }
+            }
+            store.launch { if (current()) work() }
+        }
     }
     @Composable fun menu() {
         TGListMenuPreview(store, chat, modern = false) {
@@ -1510,13 +1554,11 @@ internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () ->
                         row("select").item(store.t("Select")) { onDismiss(); select() }
                         // 4.3: Web's «Vista previa»: the chat opens without marking it as read.
                         row("preview").item(store.t("Preview")) {
-                            store.conversation.previewNext = chat.id
-                            finish { open(TGRoute.Chat(chat)) }
+                            afterDismiss { store.conversation.previewNext = chat.id; open(TGRoute.Chat(chat)) }
                         }
                         // 4.3: the chat's messages for later, over the chat once it is open.
                         if (chat.kind != "secret") row("scheduled").item(store.t("Scheduled messages")) {
-                            store.conversation.scheduledNext = chat.id
-                            finish { open(TGRoute.Chat(chat)) }
+                            afterDismiss { store.conversation.scheduledNext = chat.id; open(TGRoute.Chat(chat)) }
                         }
                         row("folder").item(store.t("Add to folder")) { onDismiss(); folders() }
                         row("read").item(store.t(if (chat.hasUnread) "Marcar como leido" else "Marcar como no leido")) {
@@ -1537,13 +1579,13 @@ internal fun TGChatMenu(store: TGStore, request: TGMenuRequest, onDismiss: () ->
                         // once this sheet has gone.
                         store.chatTools(chat) { open(TGRoute.Chat(it)) }.forEach { tool ->
                             row(tool.menuId(chat)).item(tool.title(modern = false)) {
-                                scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); store.launch(tool.work) }
+                                afterDismiss { store.launch { if (current()) tool.work() } }
                             }
                         }
                         // Phase 3j: «Clear history», «Leave» or «Delete chat»: the question rises once this sheet has gone.
                         store.endings(chat).forEach { (label, ending) ->
                             row(if (ending.clear) "clear" else "delete").item(store.t(label), danger = true) {
-                                scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); ask(ending) }
+                                afterDismiss { ask(ending) }
                             }
                         }
                     }
@@ -1642,86 +1684,119 @@ private fun TGNewChatSheet(store: TGStore, onDismiss: () -> Unit, open: (TGChat)
 @Composable
 private fun TGFloatingButton(label: String, moveLabel: String, visible: Boolean, action: () -> Unit) {
     val theme = LocalTGTheme.current
+    TGMovableComposeButton(label, moveLabel, visible, action, 56.dp, theme.emDp(9f) + 24.dp,
+        theme.buttonShape, Modifier.background(theme.panel).border(1.dp, theme.text, theme.buttonShape)) {
+        val icon = TGIcons.of("✎")
+        if (theme.presentation.controls == "icons" && icon != null) Icon(icon, null, tint = theme.strong, modifier = Modifier.size(24.dp))
+        else Text("✎", style = theme.small(1.5f, theme.strong))
+    }
+}
+
+internal fun tgClampedAxis(position: Float, limit: Float) = position.coerceIn(0f, limit.coerceAtLeast(0f))
+
+/** Track the finger in start-relative pane pixels. Only a completed release chooses a new corner. */
+@Composable
+internal fun TGMovableComposeButton(label: String, moveLabel: String, visible: Boolean, action: () -> Unit,
+                                    size: Dp, top: Dp, shape: androidx.compose.ui.graphics.Shape,
+                                    fill: Modifier, content: @Composable () -> Unit) {
+    val theme = LocalTGTheme.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("tg_native", Context.MODE_PRIVATE) }
-    // 0 top start, 1 top end, 2 bottom start, 3 bottom end.
-    var corner by remember { mutableIntStateOf(prefs.getInt("floating_corner", 3)) }
+    var corner by remember { mutableIntStateOf(prefs.getInt("floating_corner", 3).coerceIn(0, 3)) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
-        val size = 56.dp
-        val margin = 18.dp
-        fun place(which: Int): Offset = with(density) {
-            val x = if (which % 2 == 0) margin.toPx() else (maxWidth - margin - size).toPx()
-            val y = if (which < 2) (theme.emDp(9f) + 24.dp).toPx() else (maxHeight - margin - size).toPx()
-            Offset(x, y)
-        }
-        val position = remember { Animatable(place(corner), Offset.VectorConverter) }
-        LaunchedEffect(maxWidth, maxHeight) { position.snapTo(place(corner)) }
-        var lifted by remember { mutableStateOf(false) }
-        val grow by animateFloatAsState(if (lifted) 1.12f else 1f, theme.spring(), label = "lift")
+        val right = with(density) { (maxWidth - size).toPx() }
+        val bottom = with(density) { (maxHeight - size).toPx() }
+        val margin = with(density) { 18.dp.toPx() }
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-        // It shrinks into its own corner while a screen covers the list or the search is open.
+        fun clamp(point: Offset) = Offset(tgClampedAxis(point.x, right), tgClampedAxis(point.y, bottom))
+        fun place(which: Int) = clamp(Offset(
+            if (which % 2 == 0) margin else right - margin,
+            if (which < 2) with(density) { top.toPx() } else bottom - margin,
+        ))
+        val latestPlace by rememberUpdatedState<(Int) -> Offset>(::place)
+        val latestClamp by rememberUpdatedState<(Offset) -> Offset>(::clamp)
+        // No per-event jobs, no assumed 60 Hz. Resize and bar animations preserve the
+        // live offset, while offsets of the settled button follow their corner.
+        val position = remember { Animatable(place(corner), Offset.VectorConverter) }
+        var dragged by remember { mutableStateOf<Offset?>(null) }
+        val lifted by remember { derivedStateOf { dragged != null } }
+        var settling by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        LaunchedEffect(right, bottom, density, top, visible, rtl) {
+            settling?.cancel()
+            if (!visible) dragged = null
+            dragged = dragged?.let { clamp(it) }
+            position.snapTo(place(corner))
+        }
+        fun settle(target: Int) {
+            settling?.cancel()
+            val from = dragged
+            if (target != corner) {
+                corner = target
+                prefs.edit().putInt("floating_corner", target).apply()
+            }
+            settling = scope.launch {
+                if (from != null) position.snapTo(latestClamp(from))
+                dragged = null
+                position.animateTo(latestPlace(target), theme.spring())
+            }
+        }
+        val grow by animateFloatAsState(if (lifted) 1.12f else 1f, theme.spring(), label = "lift")
         val shown by animateFloatAsState(if (visible) 1f else 0f, theme.spring(), label = "shown")
         if (shown == 0f && !visible) return@BoxWithConstraints
         Box(
             Modifier
-                .offset { IntOffset(position.value.x.roundToInt(), position.value.y.roundToInt()) }
+                .offset {
+                    val point = clamp(dragged ?: position.value)
+                    IntOffset(point.x.roundToInt(), point.y.roundToInt())
+                }
                 .size(size)
                 .graphicsLayer {
-                    val scale = grow * (0.5f + 0.5f * shown)
+                    val scale = grow * (0.5f + 0.5f * shown.coerceIn(0f, 1f))
                     scaleX = scale
                     scaleY = scale
-                    alpha = shown
+                    alpha = shown.coerceIn(0f, 1f)
                 }
-                .shadow(if (lifted) 16.dp else 8.dp, theme.buttonShape)
-                .tgButtonEffects(theme, theme.buttonShape)
-                .clip(theme.buttonShape)
-                .background(theme.panel)
-                .border(1.dp, theme.text, theme.buttonShape)
+                .shadow(if (lifted) 16.dp else 8.dp, shape)
+                .tgButtonEffects(theme, shape)
+                .clip(shape)
+                .then(fill)
                 .clickable(enabled = visible, role = Role.Button, onClickLabel = label) { action() }
-                // 5.1: the corners are counted from the start side and the button is placed mirrored in right-to-left
-                // layouts, so it moved against the finger there; the finger's sideways move is mirrored too.
-                .pointerInput(rtl) {
-                    var velocity = Offset.Zero
-                    detectDragGestures(
-                        onDragStart = { lifted = true; haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
-                        onDragEnd = {
-                            lifted = false
-                            val end = position.value + velocity * 0.12f
-                            val nearest = (0..3).minBy { (place(it) - end).let { d -> hypot(d.x, d.y) } }
-                            corner = nearest
-                            prefs.edit().putInt("floating_corner", nearest).apply()
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { position.animateTo(place(nearest), theme.spring()) }
-                        },
-                        onDragCancel = {
-                            lifted = false
-                            scope.launch { position.animateTo(place(corner), theme.spring()) }
-                        },
-                    ) { change, drag ->
-                        change.consume()
-                        val amount = if (rtl) Offset(-drag.x, drag.y) else drag
-                        velocity = amount / (1f / 60f)
-                        scope.launch { position.snapTo(position.value + amount) }
+                .pointerInput(rtl, visible) {
+                    if (!visible) return@pointerInput
+                    try {
+                        detectDragGestures(
+                            onDragStart = {
+                                settling?.cancel()
+                                dragged = latestClamp(dragged ?: position.value)
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            onDragEnd = {
+                                val end = latestClamp(dragged ?: position.value)
+                                settle((0..3).minBy { (latestPlace(it) - end).getDistanceSquared() })
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onDragCancel = { settle(corner) },
+                        ) { change, delta ->
+                            change.consume()
+                            val amount = if (rtl) Offset(-delta.x, delta.y) else delta
+                            dragged = latestClamp((dragged ?: position.value) + amount)
+                        }
+                    } finally {
+                        dragged = null
                     }
                 }
                 .semantics {
                     contentDescription = label
-                    customActions = listOf(CustomAccessibilityAction(moveLabel) {
-                        corner = (corner + 1) % 4
-                        prefs.edit().putInt("floating_corner", corner).apply()
-                        scope.launch { position.animateTo(place(corner), theme.spring()) }
+                    customActions = if (!visible) emptyList() else listOf(CustomAccessibilityAction(moveLabel) {
+                        settle((corner + 1) % 4)
                         true
                     })
                 },
             contentAlignment = Alignment.Center,
-        ) {
-            val icon = TGIcons.of("✎")
-            if (theme.presentation.controls == "icons" && icon != null) Icon(icon, null, tint = theme.strong, modifier = Modifier.size(24.dp))
-            else Text("✎", style = theme.small(1.5f, theme.strong))
-        }
+        ) { content() }
     }
 }
 

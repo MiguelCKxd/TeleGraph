@@ -3,6 +3,7 @@ from . import APP_NAME
 from copy import deepcopy
 import hashlib
 import math
+import time
 from pathlib import Path
 import shutil
 import tkinter as tk
@@ -153,6 +154,7 @@ class ReturnMotion:
         self.cancelled = False
         from .resources import frame_interval, frame_limit
         step_ms = 16 if frame_limit() is None else frame_interval()  # 1.5.0.1 frame limit
+        self.started = time.monotonic()
         self.steps = max(1, math.ceil(event['duration_ms'] / step_ms))
         if not event['enabled'] or not event['duration_ms'] or not start:
             self.update(0)
@@ -171,6 +173,9 @@ class ReturnMotion:
             self.cancel()
             self.finish()
             return
+        # Skip missed frames after a long paint instead of replaying them.
+        elapsed = (time.monotonic() - self.started) * 1000
+        number = max(number, int(elapsed * self.steps / self.event['duration_ms']))
         fraction = easing(min(1, number / self.steps), self.event['easing'])
         self.update(self.start * (1 - fraction))
         if number >= self.steps:

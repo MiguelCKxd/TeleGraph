@@ -301,7 +301,12 @@ class TGCalls(private val store: TGStore) {
         if (now != null) store.launch { refresh() }
     }
 
+    private var privateRevision = 0L
+    private var groupRevision = 0L
+
     private fun clear() {
+        privateRevision++
+        groupRevision++
         callFrames?.cancel()
         groupFrames?.cancel()
         refresher?.cancel()
@@ -312,13 +317,19 @@ class TGCalls(private val store: TGStore) {
 
     /** refreshCallState: whether calls work here, and the calls on now. */
     suspend fun refresh() {
-        val account = account
-        val state = quietly { api.callState() as? JSONObject } ?: return
+        val account = account ?: return
         if (!current(account)) return
-        mutable.update { it.copy(available = state.optBoolean("available")) }
-        receiveCall(state.opt("call"))
+        val expectedCall = ++privateRevision
+        val expectedGroup = ++groupRevision
+        val state = quietly { api.callState() as? JSONObject }
+        if (!current(account)) return
+        if (state != null && expectedCall == privateRevision) {
+            mutable.update { it.copy(available = state.optBoolean("available")) }
+            receiveCall(state.opt("call"))
+        }
+        if (expectedGroup != groupRevision) return
         val group = quietly { api.groupCallState() as? JSONObject } ?: return
-        if (!current(account)) return
+        if (!current(account) || expectedGroup != groupRevision) return
         mutable.update { it.copy(groupAvailable = group.optBoolean("available")) }
         receiveGroup(group.opt("call"))
     }
@@ -337,6 +348,7 @@ class TGCalls(private val store: TGStore) {
     // ---- a private call
 
     fun receiveCall(snapshot: Any?) {
+        privateRevision++
         val was = mutable.value.call
         val now = TGCall.from(snapshot)
         mutable.update { it.copy(call = now) }
@@ -434,6 +446,7 @@ class TGCalls(private val store: TGStore) {
     // ---- a group call
 
     fun receiveGroup(snapshot: Any?) {
+        groupRevision++
         val was = mutable.value.group
         val now = TGCall.from(snapshot)
         mutable.update {

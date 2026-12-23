@@ -117,11 +117,11 @@ def fade_in(app, window):
 SLIDE_TAG = 'tg_slide'
 
 
-def slide_in(app, canvas, keep=('wallpaper',)):
+def slide_in(app, canvas, keep=('wallpaper', '_tgas_corners')):
     """Canvas content enters from the right by a few pixels (chat switches).
 
-    Only the items present now move (tagged ``tg_slide``); anything drawn
-    during the effect, and the wallpaper, stays where it is drawn.
+    The initial snapshot and rows explicitly rejoining it move together.
+    Independent overlays and the wallpaper stay in place.
     """
     previous = getattr(canvas, '_tg_slide', None)
     if previous is not None:
@@ -130,17 +130,18 @@ def slide_in(app, canvas, keep=('wallpaper',)):
     enabled = motion_allowed(app)
     if not enabled:
         return None
-    canvas.dtag(SLIDE_TAG, SLIDE_TAG)
-    for item in canvas.find_all():
-        if not set(canvas.gettags(item)) & set(keep):
-            canvas.addtag_withtag(SLIDE_TAG, item)
+    # Tag a snapshot in Tcl, not two Python/Tk round trips per canvas item.
+    canvas.addtag_all(SLIDE_TAG)
+    for tag in keep:
+        canvas.dtag(tag, SLIDE_TAG)
     offset = [SLIDE_PX]
     canvas.move(SLIDE_TAG, SLIDE_PX, 0)
 
     def update(fraction):
         target = round(SLIDE_PX * (1 - fraction))
-        canvas.move(SLIDE_TAG, target - offset[0], 0)
-        offset[0] = target
+        if target != offset[0]:
+            canvas.move(SLIDE_TAG, target - offset[0], 0)
+            offset[0] = target
 
     def finish():
         try:
@@ -151,7 +152,15 @@ def slide_in(app, canvas, keep=('wallpaper',)):
         except tk.TclError:
             pass
         canvas._tg_slide = None
+    def join(tag):
+        # A partial render recreates a row at its final coordinates. Let it
+        # catch up with the other rows in the same frame, not at the end.
+        if offset[0]:
+            canvas.move(tag, offset[0], 0)
+            canvas.addtag_withtag(SLIDE_TAG, tag)
+
     canvas._tg_slide = Tween(canvas, SLIDE_MS, update, finish)
+    canvas._tg_slide.join = join
     return canvas._tg_slide
 
 
@@ -199,16 +208,21 @@ def flash_message(view, ident, reaction=False):
     tag = f'msg_{ident}'
     if not history.tag_ranges(tag):
         return None
+    token = history._jump_highlight = object()
+    history.tag_remove('jump_highlight', '1.0', 'end')
     history.tag_configure('jump_highlight', background=accent)
     history.tag_add('jump_highlight', *history.tag_ranges(tag)[:2])
     history.tag_raise('jump_highlight')
 
     def update(fraction):
-        history.tag_configure('jump_highlight', background=_mix(accent, background, fraction))
+        if history._jump_highlight is token:
+            history.tag_configure('jump_highlight', background=_mix(accent, background, fraction))
 
     def finish():
         try:
-            history.tag_remove('jump_highlight', '1.0', 'end')
+            if history._jump_highlight is token:
+                history.tag_remove('jump_highlight', '1.0', 'end')
+                history._jump_highlight = None
         except tk.TclError:
             pass
     if not enabled:

@@ -61,6 +61,7 @@ class LinuxNotificationTests(unittest.TestCase):
         self.run_show(center, ['7'])
         with patch('subprocess.run') as run:
             center.set_locked(True)
+            center.withdraw_all()  # Wait for the background gdbus call.
         self.assertIn('7', run.call_args.args[0])
         opened = Mock()
         self.run_show(center, ['8', 'default'], activate=opened)

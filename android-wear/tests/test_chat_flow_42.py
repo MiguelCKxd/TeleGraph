@@ -65,6 +65,8 @@ extension TGChatRows.Key {
     }
 }
 final class Conversation {
+    var detached = false, loadingNewer = false, receivedWhilePaging = false
+    var threadRoot: Int64?
     // 5.1: the rows are built once per change of either list, as the real conversation does.
     var messages: [TGMessage] { didSet { cachedRows = nil } }
     var pending: [TGPending] { didSet { cachedRows = nil } }

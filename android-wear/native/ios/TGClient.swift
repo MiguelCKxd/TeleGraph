@@ -153,11 +153,15 @@ public final class TGClient: @unchecked Sendable {
         configuration.httpMaximumConnectionsPerHost = 4
         snapshotSession = URLSession(configuration: configuration)
         configuration.httpMaximumConnectionsPerHost = 2
+        // The per-request deadline covers silence. Also bound a trickling
+        // response so it cannot retain a page connection indefinitely.
+        configuration.timeoutIntervalForResource = 35
         conversationSession = URLSession(configuration: configuration)
         configuration.timeoutIntervalForRequest = 35
         newsSession = URLSession(configuration: configuration)
         // The server pings every 15 seconds. Reopen a silent socket without
         // waiting for an app background/foreground transition to replace it.
+        configuration.timeoutIntervalForResource = 24 * 3600
         configuration.timeoutIntervalForRequest = 45
         eventSession = URLSession(configuration: configuration)
     }
@@ -193,13 +197,44 @@ public final class TGClient: @unchecked Sendable {
     /// A second poll jump can miss the final poll and a repeated upload can
     /// create a second tone. Apply this regardless of the account transport.
     static func canReplay(_ method: String, accountBound: Bool) -> Bool {
-        let oneShot = ["system_window", "window_send", "send", "send_files"]
-        guard method != "story_live", method != "publish_story", method != "folder_bulk", method != "reorder_folders", method != "call_link", method != "call_history_delete", method != "typing",
-              method != "tone_change", method != "poll_votes", method != "telegram_panel", method != "mentions",
-              method != "sticker_create", method != "mini_app_open", method != "mini_app_session",
-              method != "ai_write", method != "ai_tone", method != "news_update", method != "news_action",
-              !accountBound || !oneShot.contains(method) else { return false }
-        return true
+        // A window can send through the main transport as well. Limit retries
+        // to repeatable reads on both transports, including for future methods.
+        // Mini app launches and session renewals have side effects even on a GET-like lookup.
+        guard method != "mini_app_open", method != "mini_app_session" else { return false }
+        switch method {
+        case "account_details", "account_notifications", "ai_tones", "archived", "archived_unread", "article",
+             "auto_download", "auto_save", "birthdays", "business_info", "cache_size", "call_frames",
+             "call_state", "calls", "chat_themes", "chats", "chats_batch", "comments", "comments_older",
+             "common_chats", "community_permissions", "contact_facts", "contacts", "context",
+             "default_reaction_choices", "designs", "devices", "discussion_groups", "download_history",
+             "download_status", "emoji_photo_emoji", "emoji_photo_options", "export_info", "export_status",
+             "folder_details", "folder_leave_suggestions", "folder_link_preview", "folder_links",
+             "folder_overview", "folder_unjoined", "folder_updates", "folders", "forum_older",
+             "forum_topic_info", "forum_topics", "frequent_peers", "global_page", "group_call_details",
+             "group_call_frames", "group_call_info", "group_call_state", "history_cached", "languages",
+             "linked_discussion", "lock_info", "logo_catalogue", "member", "members", "message_packs",
+             "message_read_details", "mini_app_menu", "my_channels", "my_profile", "native_look", "newer",
+             "news_hidden", "news_kept", "news_page", "news_preview", "news_settings", "notification_history",
+             "notification_status", "notify_exceptions", "notify_preferences", "notify_reactions_and_contacts",
+             "older", "personal_channel_preview", "pinned", "premium", "premium_settings", "privacy_rules",
+             "profile", "profile_music_ids", "profile_music_search", "profile_photos", "profile_tab",
+             "qr_gifts", "reaction_list", "read_time", "remote_chat_wallpaper", "resolve", "ringtones",
+             "saved_dialogs", "saved_history", "saved_messages", "saved_tags", "scheduled", "search_messages",
+             "secret_info", "shared_media", "state", "sticker_documents", "sticker_library", "sticker_owned",
+             "sticker_pack_of", "sticker_packs", "sticker_search", "sticker_suggestions", "stories",
+             "story_link", "story_options", "story_viewers", "strings", "style_gifts", "style_icons",
+             "suggested_folders", "tone_library", "unread", "voice_level", "wallpaper_gallery",
+             "wallpaper_preview":
+            return true
+        default:
+            return false
+        }
+    }
+
+    // Main-chat open/close only read or change local state. Topic and
+    // restored-window lookups may contact Telegram.
+    static func conversationTimeout(_ method: String, window: Bool) -> TimeInterval {
+        method == "forum_open" || (method == "open" && window) ? 35 : 10
     }
 
     /// POST /api/<method>. Retries while the local server comes back, like the web interface did.
@@ -224,6 +259,9 @@ public final class TGClient: @unchecked Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
             if transport === snapshotSession { request.timeoutInterval = 10 }
+            if transport === conversationSession {
+                request.timeoutInterval = Self.conversationTimeout(method, window: params["window"]?.bool == true)
+            }
             do {
                 let (data, response) = try await transport.data(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0

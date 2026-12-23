@@ -475,7 +475,7 @@ class WindowRequestTests(unittest.IsolatedAsyncioTestCase):
             open_link=Mock(), preview_dir=Path('/tmp'), show_error=Mock(),
             chats=[], service=NS(labels={'a': 'Demo'}, entries={'a': {}}, services={'a': NS(backend=backend)}),
             messages=[], ui_account='a', active=41, worker=NS(submit=cancel_submission),
-            _suppressed_thread_peers={999}
+            _suppressed_thread_peers={('a', 999), ('b', 999)}
         )
         with patch('tkinter.Toplevel') as mock_toplevel, patch('tg_ascii.composer.Composer') as mock_composer, \
              patch('tg_ascii.bubbles.BubbleView') as mock_bubble, patch('tg_ascii.interface_windows.ttk'):
@@ -485,7 +485,7 @@ class WindowRequestTests(unittest.IsolatedAsyncioTestCase):
             thread = {'peer': 999, 'root_id': 10, 'root': Message(10, 'Admin', 'Root post', '')}
             window = LinkedChatWindow(app, 'a', 999, thread=thread)
             # Re-opening unsuppresses
-            self.assertNotIn(999, app._suppressed_thread_peers)
+            self.assertEqual({('b', 999)}, app._suppressed_thread_peers)
             self.assertTrue(window.chat_visible())
 
             # Attachments permitted for threads
@@ -496,7 +496,7 @@ class WindowRequestTests(unittest.IsolatedAsyncioTestCase):
 
             # Closing suppresses thread peer
             window.close(destroy=False)
-            self.assertIn(999, app._suppressed_thread_peers)
+            self.assertEqual({('a', 999), ('b', 999)}, app._suppressed_thread_peers)
 
     def test_linked_chat_window_update_appearance(self):
         backend = NS(history=AsyncMock(return_value=[]), discussion_history=AsyncMock(return_value=[]))

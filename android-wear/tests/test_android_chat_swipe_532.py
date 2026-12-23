@@ -27,14 +27,39 @@ class ChatSwipeTests(unittest.TestCase):
             self.assertIn('store.launch { store.chats.archive(row, !row.archived) }', source)
             self.assertIn('perform("read")', source)
             self.assertNotIn('rememberSwipeToDismissBoxState', source)
+            self.assertIn('TGMovableComposeButton(label, moveLabel, visible, action', source)
+            self.assertIn('TGPaneTransitionShield(', source)
+        self.assertIn('view.hasWindowFocus()', gesture)
+        motion = (APP / 'TGLayerMotion.kt').read_text()
+        self.assertIn('progress.collect { }', motion)
+        self.assertNotIn('layer.closing = true', motion.split('catch (error: CancellationException)')[1])
 
     @unittest.skipUnless(native.kotlin_toolchain(), 'Requires Kotlin')
     def test_release_thresholds_and_cancellation(self):
         java, compiler, libs = native.kotlin_toolchain()
         source = (APP / 'TGChatSwipe.kt').read_text()
         functions = source[source.index('private fun swipeArmed'):source.index('@Composable')]
+        layer = (APP / 'TGLayerMotion.kt').read_text()
+        functions += layer[layer.index('internal fun tgBackFraction'):layer.index('/** The exposed strip')]
+        chat = (APP / 'TGChatList.kt').read_text()
+        functions += chat[chat.index('internal fun tgClampedAxis'):chat.index('/** Track the finger')]
         code = 'import kotlin.math.abs\n' + functions + '''
 fun main() {
+    check(tgBackFraction(0.25f, 0f, 0f, 200f, 400f) == 0.75f)
+    check(tgBackFraction(0.75f, 0.1f, 0f, 200f, 400f) == 1f)
+    check(tgBackFraction(0.25f, 0f, Float.NaN, 20f, 0f) == 0.25f)
+    check(tgBackFraction(0.25f, 0f, 0.5f, 0f, 0f) == 0.75f)
+    for (sign in listOf(1f, -1f)) {
+        check(!swipeArmed(swipeTravel(500f * sign, 30f * sign), 1000f))
+        check(swipeTravel(500f * sign, -30f * sign) == 0f)
+        check(!swipeArmed(swipeTravel(30f * sign, 500f * sign), 1000f))
+        check(swipeArmed(swipeTravel(500f * sign, 480f * sign), 1000f))
+    }
+    for (width in -60..1024) for (value in listOf(-3f, 18f, 500f, 1400f)) {
+        val pos = tgClampedAxis(value, width.toFloat())
+        check(pos >= 0f && pos <= maxOf(0, width))
+        if (value >= 0 && value <= width) check(pos == value)
+    }
     for (mode in listOf("folders", "actions", "mixed", "telegram_android", "unknown"))
         check(tgFolderSwipeMode(mode, true, true) == "actions")
     check(tgFolderSwipeMode("actions", true, false) == "actions")

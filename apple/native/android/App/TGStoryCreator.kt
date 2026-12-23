@@ -136,7 +136,7 @@ private fun TGStoryShoot(s: TGStoryStudio, visible: Boolean) {
     }
     val result: (Uri?) -> Unit = { uri ->
         if (uri != null) s.run {
-            val item = withContext(NonCancellable + Dispatchers.IO) { tgStoryImport(context, uri) }
+            val item = tgStoryOutput { tgStoryImport(context, uri) }
             s.receive(context, item)
         }
     }
@@ -151,9 +151,9 @@ private fun TGStoryShoot(s: TGStoryStudio, visible: Boolean) {
                 else {
                     val snapshot = layout.takeIf { shots.size > 1 }
                     val photo = try {
-                        withContext(NonCancellable + Dispatchers.IO) { tgStoryEncode(context, shots, 1, snapshot) }
+                        tgStoryOutput { TGStorySource(tgStoryEncode(context, shots, 1, snapshot)) }
                     } finally { shots.forEach { it.delete() } }
-                    s.receive(context, TGStorySource(photo))
+                    s.receive(context, photo)
                 }
             }
         }, { concurrent ->

@@ -284,8 +284,10 @@ public final class TGCalls: ObservableObject {
     /// Calls can be made from this device (call_state `available`), and group calls (group_call_state).
     @Published private(set) var available = false
     @Published private(set) var groupAvailable = false
-    @Published private(set) var call: TGCall?
-    @Published private(set) var group: TGCall?
+    // Even an event clearing an already empty slot supersedes a pending snapshot.
+    private var callRevision = 0, groupRevision = 0
+    @Published private(set) var call: TGCall? { didSet { callRevision &+= 1 } }
+    @Published private(set) var group: TGCall? { didSet { groupRevision &+= 1 } }
     @Published private(set) var details: TGGroupCallDetails?
     /// «Minimize»: the group call goes into a bubble.
     /// 5.1: the cameras' loop kept fetching and decoding pictures nobody saw while the call was a bubble (and
@@ -354,20 +356,28 @@ public final class TGCalls: ObservableObject {
 
     /// refreshCallState: whether calls work here, and the calls on now.
     func refresh() async {
-        let account = store.account
-        guard let state = try? await api.callState(), current(account) else { return }
-        available = state["available"]?.bool ?? false
-        receiveCall(state["call"])
-        guard let groupState = try? await api.groupCallState(), current(account) else { return }
+        guard let account = store.account, current(account) else { return }
+        let revision = store.revision, callsAtStart = callRevision
+        let client = api.bound(to: account)
+        let state = try? await client.callState()
+        guard current(account), store.revision == revision, !Task.isCancelled else { return }
+        if let state {
+            available = state["available"]?.bool ?? false
+            if callsAtStart == callRevision { receiveCall(state["call"]) }
+        }
+        let groupsAtStart = groupRevision
+        guard let groupState = try? await client.groupCallState(), current(account),
+              store.revision == revision, !Task.isCancelled else { return }
         groupAvailable = groupState["available"]?.bool ?? false
-        receiveGroup(groupState["call"])
+        if groupsAtStart == groupRevision { receiveGroup(groupState["call"]) }
     }
 
     /// The core's events about calls; false for the others.
     func receive(_ event: TGEvent) -> Bool {
+        let matches = owner != nil && current(owner) && (event.account == nil || event.account == owner)
         switch event.type {
-        case "native_call": if owner != nil, !store.locked { receiveCall(event.data) }
-        case "group_call": if owner != nil, !store.locked { receiveGroup(event.data) }
+        case "native_call": if matches { receiveCall(event.data) }
+        case "group_call": if matches { receiveGroup(event.data) }
         default: return false
         }
         return true
@@ -882,16 +892,19 @@ final class TGCallHistory: ObservableObject {
 
     /// The first page, or with [page] the next one («More»).
     func load(page: Bool = false) async {
-        guard current(), !loading, !deleting, !page || more else { return }
+        // A tab can reappear while its cancelled first request is still
+        // unwinding. Only the latest first page may commit a result.
+        guard current(), !Task.isCancelled, !loading || (!tried && !page), !deleting, !page || more else { return }
         serial += 1
         let asked = serial
-        tried = true
         loading = true
         status = ""
         do {
             let value = try await store.client.calls(offset: page ? next : nil, missed: .bool(missed),
                                                       account: account.map(JSONValue.string))
             guard current(), asked == serial else { return }
+            guard !Task.isCancelled else { loading = false; return }
+            tried = true
             var seen = Dictionary((page ? items : []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var order = page ? items.map(\.id) : []
             for record in value["items"]?.array?.compactMap(TGCallRecord.init) ?? [] {
@@ -905,6 +918,8 @@ final class TGCallHistory: ObservableObject {
         } catch {
             guard current(), asked == serial else { return }
             loading = false
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            tried = true
             // Keep the last valid history during a transient failure.
             status = store.failureText(error) ?? ""
         }

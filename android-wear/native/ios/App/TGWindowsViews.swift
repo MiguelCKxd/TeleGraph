@@ -122,8 +122,8 @@ private struct TGWindowPanel: View {
     @GestureState private var resize = CGSize.zero
     private var frame: TGWindowFrame {
         var f = model.frame.fitted(in: bounds)
-        f.x += move.width; f.y += move.height; f.width += resize.width; f.height += resize.height
-        return f.fitted(in: bounds)
+        f.x += move.width; f.y += move.height
+        return f.resized(by: resize, in: bounds)
     }
 
     var body: some View {
@@ -159,10 +159,8 @@ private struct TGWindowPanel: View {
                         Image(systemName: "arrow.down.right").padding(.horizontal, 8).padding(.vertical, 3)
                             .contentShape(Rectangle()).gesture(grip).accessibilityLabel(model.store.t("Resize"))
                             .accessibilityAdjustableAction { direction in
-                                var next = frame
                                 let step: CGFloat = direction == .increment ? 24 : -24
-                                next.width += step; next.height += step
-                                windows.change(model, next.fitted(in: bounds))
+                                windows.change(model, frame.resized(by: CGSize(width: step, height: step), in: bounds))
                             }
                     }.background(theme.panel)
                 }
@@ -197,10 +195,7 @@ private struct TGWindowPanel: View {
     private var grip: some Gesture {
         DragGesture(coordinateSpace: .global).updating($resize) { value, state, _ in state = value.translation }
             .onEnded { value in
-                var next = model.frame.fitted(in: bounds)
-                next.width = min(bounds.width - next.x, next.width + value.translation.width)
-                next.height = min(bounds.height - next.y, next.height + value.translation.height)
-                windows.change(model, next.fitted(in: bounds))
+                windows.change(model, model.frame.resized(by: value.translation, in: bounds))
             }
     }
 }
@@ -302,7 +297,11 @@ private struct TGWindowConversation: View {
                 }
                 .background { TGChatBackdropView(store: store, wallpapers: store.wallpapers, peer: model.id) }
                 .tgIncomingSurface(store.wallpapers, peer: model.id)
-                composer
+                if model.context, let reason = model.sendBlocked {
+                    TGReadOnlyBar(store: store, chats: store.chats, chat: model.chat, reason: reason, modern: theme.modern)
+                } else {
+                    composer
+                }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: model.topic?.id) { target = nil; selected = nil; visibleMention = nil; cloud = nil }
@@ -318,7 +317,7 @@ private struct TGWindowConversation: View {
         .sheet(item: $selected) { msg in
             NavigationStack {
                 ScrollView {
-                    message(msg).padding()
+                    message(msg, outsidePage: true).padding()
                         .background {
                             if visibleMention == msg.id {
                                 TGWindowMentionReceipt {
@@ -374,7 +373,7 @@ private struct TGWindowConversation: View {
         }
     }
 
-    private func message(_ msg: TGMessage) -> some View {
+    private func message(_ msg: TGMessage, outsidePage: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             if !msg.service {
                 HStack { Text(msg.sender).bold(); Spacer(minLength: 2); Text(msg.time).foregroundColor(theme.messageMetadata(out: msg.out)) }.font(.caption)
@@ -384,7 +383,7 @@ private struct TGWindowConversation: View {
             } else if msg.visual && store.inlineMedia {
                 // 5.1: through the app's thumbnail cache: an AsyncImage kept nothing, so each preview that scrolled back
                 // into this lazy list showed the grey box and loaded again.
-                TGCachedPicture(url: model.api.resource("/media", ["peer": String(model.id), "id": String(msg.id), "thumb": "1"])) { image in
+                TGCachedPicture(url: model.thumbnail(for: msg)) { image in
                     if let image { Image(uiImage: image).resizable().scaledToFit() } else { theme.line.opacity(0.3) }
                 }
                 // A fixed box: a picture that arrives after the jump to the end does not push the last messages out of sight.
@@ -431,9 +430,17 @@ private struct TGWindowConversation: View {
             if !msg.service && model.canWrite {
                 Button(store.t("Responder")) { model.reply(to: msg.id) }
             }
-            Button(store.t("Copiar")) { tgCopy(store, msg.body) }
+            if model.copyText(for: msg, outsidePage: outsidePage) != nil {
+                Button(store.t("Copiar")) {
+                    if let text = model.copyText(for: msg, outsidePage: outsidePage) { tgCopy(store, text) }
+                }
+            }
         }
-        .accessibilityAction(named: Text(store.t("Responder"))) { model.reply(to: msg.id) }
+        .accessibilityActions {
+            if !msg.service && model.canWrite {
+                Button(store.t("Responder")) { model.reply(to: msg.id) }
+            }
+        }
     }
 
     private var composer: some View {

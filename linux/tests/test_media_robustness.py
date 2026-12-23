@@ -131,11 +131,13 @@ class ImageTests(TestCase):
         source=Mock(count=2);source.get.return_value=Image.new('RGBA',(20,20),'red')
         source.image.info={'duration':100}
         renderer=Mock(count=2);renderer.poll.return_value=(Image.new('RGBA',(200,150),'red'),[0,0],100)
+        renderer.busy.return_value=False
         renderer.close.side_effect=source.close
         with patch('tg_ascii.media_viewer.ImageFrames',return_value=source),\
                 patch('tg_ascii.media_viewer.FrameRenderer',return_value=renderer),\
                 patch('tg_ascii.media_viewer.tk.Toplevel',return_value=window),\
                 patch('tg_ascii.media_viewer.tk.Canvas',return_value=canvas),\
+                patch('tg_ascii.media_viewer.tk.Text'),patch('tg_ascii.media_viewer.ttk.Scrollbar'),\
                 patch('tg_ascii.media_viewer.ttk.Frame'),patch('tg_ascii.media_viewer.ttk.Label'),\
                 patch('tg_ascii.media_viewer.ttk.Button'),patch('tg_ascii.media_viewer.tk.Button'),patch('PIL.ImageTk.PhotoImage'),\
                 patch('tg_ascii.image_gestures.ImageGestures'),patch('tg_ascii.themes.apply_widget'),\

@@ -128,7 +128,12 @@ class DesktopInteractions:
                 return int(value) if value else None
             def open_chat(peer):
                 if self.selection_kind=='chats':self.toggle_chat_selection(peer);return
-                self.chat_list.selection_set(str(peer))
+                # The gesture consumes the default Treeview binding. Keep its
+                # keyboard cursor in sync with the row chosen by mouse.
+                if self.chat_list.exists(str(peer)):
+                    self.chat_list.focus_set()
+                    self.chat_list.focus(str(peer))
+                    self.chat_list.selection_set(str(peer))
             # Capture the three-dots hit on release too, without opening/reading a chat.
             def single_chat(peer):
                 press=getattr(self,'_chat_press_column',None)

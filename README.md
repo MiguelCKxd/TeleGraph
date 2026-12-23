@@ -1,4 +1,4 @@
-# TeleGraph 5.4
+# TeleGraph 5.4.1
 
 TeleGraph es un cliente independiente de Telegram para ordenadores, teléfonos, tabletas y relojes. En Apple TV puedes leer las conversaciones y publicaciones que elijas compartir desde el iPhone. En iPhone, iPad y Android puedes elegir entre los diseños Web, Clásico y Moderno.
 
@@ -6,7 +6,7 @@ Noticias reúne publicaciones para las cuentas con acceso al servicio de Telegra
 
 Puedes traducir un chat completo o solo los mensajes que envías o recibes. La traducción automática requiere Telegram Premium. También puedes organizar las acciones de los menús, personalizar los gestos y ajustar los colores y la forma de las burbujas en los diseños compatibles.
 
-Esta entrega usa la compilación 5 en iOS, iPadOS y Apple Watch, la 2 en Android y Wear OS y la 1 en escritorio y Apple TV.
+Esta entrega mejora la carga de las conversaciones, el desplazamiento y la recuperación tras cortes de conexión. Usa la compilación 8 en iOS, iPadOS y Apple Watch, la 3 en Android, Wear OS y escritorio, y la 2 en Apple TV.
 
 ## Instalación e inicio de sesión
 
@@ -18,7 +18,7 @@ Abre la aplicación, introduce tu número con prefijo internacional y escribe el
 | --- | --- |
 | Windows x64 | Ejecuta el instalador Setup o extrae el ZIP portátil completo y abre `TeleGraph.exe`. El paquete actual carece de firma Authenticode. |
 | Mac con Apple Silicon | Extrae el ZIP `darwin-arm64` y copia `TeleGraph.app` a Aplicaciones. El paquete actual lleva firma ad hoc. |
-| Linux | Para Debian y Ubuntu, instala el DEB de tu arquitectura con `sudo apt install ./TeleGraph-5.4.0-linux-amd64.deb` o `sudo apt install ./TeleGraph-5.4.0-linux-arm64.deb`. El paquete `telegraph` sustituye al antiguo `tg-ascii` y conserva tus datos. También hay un ZIP portátil para cada arquitectura. |
+| Linux | Para Debian y Ubuntu, instala el DEB de tu arquitectura con `sudo apt install ./TeleGraph-5.4.1-linux-amd64.deb` o `sudo apt install ./TeleGraph-5.4.1-linux-arm64.deb`. El paquete `telegraph` sustituye al antiguo `tg-ascii` y conserva tus datos. También hay un ZIP portátil para cada arquitectura. |
 | Android | Instala el APK de teléfono o tableta de la versión publicada. Las actualizaciones requieren conservar la firma y el identificador de la aplicación. |
 | Wear OS | Instala el APK de reloj correspondiente. La edición Legacy permite actualizar una instalación anterior con el identificador `org.tgas.wear`, conservando su firma. |
 | iPhone, iPad y Apple Watch | El proyecto incluye la aplicación de reloj. Usa TestFlight cuando la compilación esté habilitada en ese canal. La IPA de distribución permite conservar y verificar el paquete. No sustituye la instalación gestionada por Apple. Para una compilación propia necesitas firma y perfiles válidos. La configuración de firma y de APNs afecta a notificaciones y extensiones. |
@@ -29,7 +29,7 @@ Si tienes TeleGraph de escritorio 3.5.1 o anterior, actualiza con el instalador,
 
 ## Compilar el proyecto
 
-Android, Wear OS y Wear OS Legacy comparten [esta revisión](https://github.com/MiguelCKxd/TeleGraph/tree/afc3a5e9cac2eb55b355435a8ea0f67b9334cf7c).
+Android, Wear OS y Wear OS Legacy comparten [esta revisión](https://github.com/MiguelCKxd/TeleGraph/tree/919cf594713aa215eacb1f859015f524fd5af947).
 
 Las cuatro carpetas proceden exclusivamente de las revisiones públicas indicadas en [SOURCE-REVISIONS.json](SOURCE-REVISIONS.json). Las guías de cada plataforma explican herramientas, dependencias y configuración de compilación.
 

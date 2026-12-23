@@ -199,6 +199,9 @@ function presentGallery({layer, title, items, selected, source, olderStep, hasMo
       await goToMessage(item, () => {
         if (!live() || current !== item) return false;
         layer.close();
+        // The native close event is asynchronous. Let the destination take
+        // focus immediately, unless another overlay still owns it.
+        syncMediaInert();
         return true;
       });
     } catch (error) {

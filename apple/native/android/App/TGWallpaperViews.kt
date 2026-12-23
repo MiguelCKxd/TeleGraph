@@ -189,8 +189,12 @@ internal fun TGTheme.chatPalette(palette: TGChatPalette?, mode: TGIncomingMode?,
     val manual = incomingPaint != null || bubbleIn != null || palette?.incomingCustom == true
     if (!mode.official(manual)) {
         // A theme's default must not hide a solid colour manually chosen in Appearance.
-        return if (palette?.incomingCustom != true && bubbleIn != null && incomingPaint == null)
-            result.copy(bubbleIn = bubbleIn, incomingPaint = null) else result
+        if (palette?.incomingCustom != true && bubbleIn != null && incomingPaint == null) {
+            // The late palette's accent was checked against its own fill. Check the actual manual fill.
+            val ink = result.strong.takeIf { it.readableOver(bubbleIn) } ?: TGTheme.gradientInk(listOf(bubbleIn))
+            return result.copy(bubbleIn = bubbleIn, incomingPaint = null, chatColors = result.chatColors?.copy(accent = ink))
+        }
+        return result
     }
     val official = palette?.incomingTelegram?.let(TGTheme::hex) ?: Color(0xff1d1d1d)
     val accent = palette?.accent?.let(TGTheme::hex) ?: result.strong

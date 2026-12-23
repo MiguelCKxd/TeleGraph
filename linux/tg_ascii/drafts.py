@@ -290,6 +290,19 @@ class DraftStore:
                     self._assets.pop(source)
                     self._ready_assets.discard(source)
 
+    def adopt_attachment(self, source):
+        """Take over a failed upload without depending on the queue's lifetime."""
+        path = self.path.parent/'draft-assets'/(uuid.uuid4().hex + Path(source).suffix)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.link(source, path)
+        except OSError:
+            self._copy_asset(source, path)
+        with self._lock:
+            self._managed_assets.add(str(path))
+            self._active_assets.add(str(path))
+        return path
+
     def register_asset(self, source):
         """Record an app-owned temporary file without touching its contents."""
         source = str(source)

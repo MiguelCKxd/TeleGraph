@@ -41,13 +41,14 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
+private val LocalTGCanOpenWindow = staticCompositionLocalOf { false }
 internal val LocalTGWindowWide = staticCompositionLocalOf { false }
 /** Phase 4a: the width of the window's workspace (dp), the web's innerWidth for the list beside the chat. */
 internal val LocalTGWindowWidth = staticCompositionLocalOf { 0 }
 
 @Composable
 internal fun TGWindowHeaderButton(store: TGStore, chat: TGChat, modern: Boolean) {
-    if (LocalTGWindowWide.current) WindowTool(store, "⧉", "Open chat in new window", modern) {
+    if (LocalTGCanOpenWindow.current) WindowTool(store, "⧉", "Open chat in new window", modern) {
         store.launch { store.windows.open(chat) }
     }
 }
@@ -75,14 +76,20 @@ internal fun TGWindowWorkspace(store: TGStore, modern: Boolean, openMain: (TGCha
         SideEffect { store.windows.viewport(width, height) }
         val visible = state.items.filter { it.account == shell.account && !shell.locked && !it.system }
         val docked = visible.filter { it.docked && wide }
-        CompositionLocalProvider(LocalTGWindowWide provides wide, LocalTGWindowWidth provides width) {
+        // Docking depends on the whole window. The list and the detail must fit
+        // in what remains after reserving the scrollable dock, in both designs.
+        val column = (width / 2).coerceIn(260, 400)
+        val dockWidth = minOf((width * 0.62f).toInt(), column * docked.size)
+        val mainWidth = width - dockWidth
+        val split = wide && mainWidth / tgTextScale() >= if (state.layout == "double") 560 else 760
+        CompositionLocalProvider(LocalTGCanOpenWindow provides wide, LocalTGWindowWide provides split,
+            LocalTGWindowWidth provides mainWidth) {
             Row(Modifier.fillMaxSize()) {
                 // Phase 4a: the screen under one that covers it slides aside; in landscape with the camera's
                 // cutout on the left it would show there, outside the safe area.
                 Box(Modifier.weight(1f).fillMaxHeight().clipToBounds(), content = content)
                 if (docked.isNotEmpty()) {
-                    val column = (width / 2).coerceIn(260, 400)
-                    Row(Modifier.width(minOf((width * 0.62f).toInt(), column * docked.size).dp).fillMaxHeight()
+                    Row(Modifier.width(dockWidth.dp).fillMaxHeight()
                         .horizontalScroll(rememberScrollState())) {
                         docked.forEach { win -> key(win.token) {
                             TGWindowPane(store, win, modern, wide, docked = true, width, height,
@@ -300,7 +307,7 @@ private fun TGWindowPane(store: TGStore, item: TGWindow, modern: Boolean, wide: 
                     }
                 }
                 Row(Modifier.fillMaxWidth().background(theme.panel).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val enabled = !item.sending && !item.busy && item.topic?.canSend != false
+                    val enabled = !item.sending && !item.busy && item.composes
                     val prompt = store.t("Escribe un mensaje")
                     // 5.1: the field keeps its own text and caret (as TGInput); the window's draft comes back a frame
                     // later and, typed into quickly, could drop letters or move the caret to the end.
@@ -332,7 +339,7 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
     LaunchedEffect(item.token, item.language, item.messages, item.translationRound) {
         if (item.language != null) store.windows.translateMissing(item)
     }
-    var selected by remember(item.token, item.topic?.id) { mutableStateOf<TGMessage?>(null) }
+    var selected by remember(item.token, item.topic?.id) { mutableStateOf<Long?>(null) }
     var confirm by remember(item.token) { mutableStateOf<Pair<Long, Boolean>?>(null) }
     var gallery by remember(item.token) { mutableStateOf<TGViewerRequest?>(null) }
     val clipboard = LocalClipboardManager.current
@@ -357,7 +364,7 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
             val fill = if (msg.out) theme.bubbleOut ?: theme.strong else theme.bubbleIn ?: theme.panel
             Column(Modifier.fillMaxWidth().then(if (bubble) Modifier.padding(vertical = 2.dp)
                 .clip(shape).tgChatBubble(theme, msg.out, fill).tgTailInset(shape) else Modifier)
-                .clickable(enabled = !msg.service, role = Role.Button) { selected = msg }.padding(5.dp)) {
+                .clickable(enabled = !msg.service, role = Role.Button) { selected = msg.id }.padding(5.dp)) {
                 if (!msg.service) Text(listOf(msg.sender, msg.attribution, msg.effectEmoji, msg.time).filter(String::isNotBlank).joinToString(" · "),
                     style = theme.small(0.8f, metadata ?: accent ?: ink ?: theme.muted, brush = theme.metadataBrush(msg.out)))
                 if (msg.replyQuote.isNotBlank()) Text("↩ " + msg.replyQuote, maxLines = 2,
@@ -409,11 +416,18 @@ private fun TGWindowMessages(store: TGStore, item: TGWindow, modern: Boolean) {
         }
     }
     gallery?.let { TGViewer(store, it, modern) { gallery = null } }
-    selected?.let { msg ->
+    selected?.let { id -> messages.firstOrNull { it.id == id } }?.let { msg ->
         val close = { selected = null }
         val choices = buildList {
-            add(TGChoice(store.t("Responder")) { store.windows.reply(item.peer, msg.id) })
-            if (!msg.protected && !item.chat.protected) add(TGChoice(store.t("Copiar")) { clipboard.setText(AnnotatedString(msg.body)) })
+            if (item.composes) add(TGChoice(store.t("Responder")) {
+                val current = store.windows.liveWindow(item)
+                if (current != null && current.composes && current.messages.any { it.id == msg.id }) store.windows.reply(item.peer, msg.id)
+            })
+            if (!msg.protected && !item.chat.protected) add(TGChoice(store.t("Copiar")) {
+                val current = store.windows.liveWindow(item)
+                val latest = current?.messages?.firstOrNull { it.id == msg.id }
+                if (latest != null && !latest.protected && current?.chat?.protected == false) clipboard.setText(AnnotatedString(latest.body))
+            })
             for (emoji in listOf("👍", "❤", "😂", "😮", "😢", "🔥", "👏", "🎉")) add(TGChoice(emoji) {
                 store.launch { store.windows.react(item, msg.id, emoji) }
             })

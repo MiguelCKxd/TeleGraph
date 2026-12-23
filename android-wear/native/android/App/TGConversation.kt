@@ -573,6 +573,9 @@ internal const val SCHEDULE_WHEN_ONLINE = "online"
 /** 4.3: how long after opening a chat from the list its «Scheduled messages» rise, once the screen has come in. */
 private const val SCHEDULED_DELAY_MS = 450L
 
+/** An unsuccessful send displaced by newer input. Kept only in this open chat. */
+data class TGUnsentDraft(val words: TGWindowDraft, val captions: Map<String, String>, val above: Boolean)
+
 data class TGConversationState(
     /** The open chat; null when none is. */
     val peer: Long? = null,
@@ -618,6 +621,7 @@ data class TGConversationState(
     /** The draft as the core keeps it: the composer starts from it. */
     val draft: String = "",
     val draftUnsupported: Boolean = false,
+    val unsent: List<TGUnsentDraft> = emptyList(),
     val draftReply: Long? = null,
     /** The message the next one answers, and the one being edited. */
     val replyTo: Long? = null,
@@ -679,7 +683,7 @@ data class TGConversationState(
         if (translate == null || message.service) null else translated[message.id]?.takeIf { it.text.isNotBlank() }
 
     /** Whether the composer shows: always in a chat; in a topic, when it can be written to. */
-    val canWrite: Boolean get() = topic == null || (topic.canSend && !topicGone)
+    val canWrite: Boolean get() = !awaitingThread && (topic == null || (topic.canSend && !topicGone))
 
     /** 5.1: what takes the composer's place in a chat one cannot write in («Join» goes first). */
     val readOnly: String? get() = sendBlocked?.takeIf { topic == null && discussion == null && !canJoin }
@@ -700,7 +704,7 @@ data class TGConversationState(
     val attachmentLimit: Int get() = if (editing == null) MAX_ATTACHMENTS else 1
     val editsSent: Boolean get() = editing != null && scheduledEditing == null
     val replacement: String? get() = if (editsSent) message(editing)?.editMedia else "all"
-    val composesAttachments: Boolean get() = !savingEdit && replacement != null
+    val composesAttachments: Boolean get() = composes && !savingEdit && replacement != null
     val hasCaption: Boolean get() = (scheduledEditing ?: message(editing))?.kind?.let { it != "webpage" } == true
 
     /** 4.3: whether the photo editor writes this attachment's own text rather than the composer's: any photo of
@@ -713,7 +717,7 @@ data class TGConversationState(
     val movableCaption: Boolean get() = editing == null && attachments.isNotEmpty() && photoQuality != "original" &&
         (composerText.isNotBlank() || photoCaptions.values.any { it.isNotBlank() }) &&
         attachments.all { it.isPhoto || it.name.substringAfterLast('.', "").lowercase() in listOf("mp4", "mov", "m4v") }
-    val canSubmit: Boolean get() = !savingEdit && uploading == 0 && hasContent(composerText)
+    val canSubmit: Boolean get() = composes && !savingEdit && uploading == 0 && hasContent(composerText)
 
     fun visibleEmoji(text: String): List<TGDraftEmoji> = TGDraftEmoji.follow(composerEmoji, composerText, text)
 
@@ -778,6 +782,17 @@ class TGConversation(
     private var openingConnection: Any? = null
     private var firstPageWait: Job? = null
     private var cacheRead: Job? = null
+    private var pinLookup = 0L
+    // Suggestions are account-wide. The current double tap comes from the live settings
+    // snapshot and must take effect even if Telegram is slow to return recent emoji.
+    private class Defaults(val owner: String, val revision: Int, val connection: Any?,
+                           val quick: List<String>, val reaction: String, val fetched: Long)
+    private var defaults: Defaults? = null
+
+    private fun cachedDefaults(shell: TGState) = defaults?.takeIf {
+        it.owner == shell.account && it.revision == shell.revision && !shell.locked &&
+            it.connection === store.client.connectionKey && System.nanoTime() - it.fetched in 0L until 60_000_000_000L
+    }
     private val previewActions = Mutex()
     // A server move can interrupt the reply even before the first outbox event arrives.
     private var sendingOn: Any? = null
@@ -886,6 +901,7 @@ class TGConversation(
     @Volatile private var wantsLatest = false
     /** 5.1: the newest `history` event; one parsed after a newer one is not applied. */
     private var historySerial = 0L
+    private var jumpSerial = 0L
     /** The attachments and their quality as the core keeps them in the draft. */
     @Volatile private var draftFiles: List<String> = emptyList()
     @Volatile private var draftQuality = "sd"
@@ -968,8 +984,12 @@ class TGConversation(
     fun follow() {
         discardStaleDrafts()
         val shell = store.state.value
+        defaults = cachedDefaults(shell)
         if (mutable.value.peer == null) return
         if (shell.locked || shell.stage != TGStage.READY || shell.account != mutable.value.account) close()
+        else shell.quickReaction?.let { reaction ->
+            mutable.update { if (it.doubleTapReaction == reaction) it else it.copy(doubleTapReaction = reaction) }
+        }
     }
 
     /** Keep the composer and its session intact. Never repeat a send on the new server. */
@@ -1095,7 +1115,11 @@ class TGConversation(
         previewNext = null
         val scheduledFirst = topic == null && scheduledNext == peer
         scheduledNext = null
-        mutable.value = TGConversationState(peer = peer, account = account, topic = topic, loading = true, preview = previewing)
+        val shell = store.state.value
+        val cached = cachedDefaults(shell)
+        val opening = TGConversationState(peer = peer, account = account, topic = topic, loading = true, preview = previewing,
+            doubleTapReaction = shell.quickReaction ?: cached?.reaction ?: "👍")
+        mutable.value = if (cached == null) opening else opening.copy(reactionChoices = cached.quick)
         if (scheduledFirst) scope.launch {
             // Once the screen has come in, over the chat that is still the one open.
             kotlinx.coroutines.delay(SCHEDULED_DELAY_MS)
@@ -1182,11 +1206,26 @@ class TGConversation(
                 }
             }
             translatePending()
-            runCatching { api.defaultReactionChoices() as? JSONObject }.getOrNull()?.let { data ->
-                val choices = data.optJSONArray("quick") ?: data.optJSONArray("standard") ?: JSONArray()
-                val list = (0 until choices.length()).map { choices.optString(it) }.filter { it.isNotEmpty() }
-                if (list.isNotEmpty() && current(peer, account, topic?.id)) mutable.update {
-                    it.copy(reactionChoices = list.take(7), doubleTapReaction = data.optString("current", "👍"))
+            // Pinned messages determine the height of the chat. Never hold them behind
+            // the two suggestions lookups, including when those lookups are offline.
+            val shell = store.state.value
+            if (cachedDefaults(shell) == null) launch {
+                val data = try {
+                    api.defaultReactionChoices() as? JSONObject
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    null
+                }
+                val live = store.state.value
+                if (data != null && session == chatSession && connection === store.client.connectionKey &&
+                    live.revision == shell.revision && !live.locked && current(peer, account, topic?.id)) {
+                    val choices = data.optJSONArray("quick") ?: data.optJSONArray("standard") ?: JSONArray()
+                    val quick = (0 until choices.length()).map { choices.optString(it) }.filter { it.isNotBlank() }.take(7)
+                    if (quick.isNotEmpty()) {
+                        val reaction = live.quickReaction ?: data.optString("current", "👍")
+                        defaults = Defaults(account, live.revision, connection, quick, reaction, System.nanoTime())
+                        mutable.update { it.copy(reactionChoices = quick, doubleTapReaction = reaction) }
+                    }
                 }
             }
             loadPinned()
@@ -1226,17 +1265,17 @@ class TGConversation(
                 api.comments(peer = source, id = post) as? JSONObject
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                if (current(source, account, spot)) {
+                if (session == chatSession && current(source, account, spot)) {
                     store.showToast((error as? TGClientError.Core)?.message ?: store.t("Error"))
                     mutable.update { it.copy(loading = false, openFailed = it.messages.isEmpty()) }
                 }
                 return@launch
             }
-            if (!current(source, account, spot)) return@launch
+            if (session != chatSession || !current(source, account, spot)) return@launch
             val group = answer?.optLong("peer")?.takeIf { it != 0L }
-            val root = answer?.optLong("root_id")?.takeIf { it != 0L }
+            val root = answer?.optLong("root_id")?.takeIf { it > 0L }
             if (answer == null || group == null || root == null) {
-                mutable.update { it.copy(loading = false, openFailed = answer == null && it.messages.isEmpty()) }
+                mutable.update { it.copy(loading = false, openFailed = true) }
                 return@launch
             }
             // 5.1: parsed off the UI thread, then checked again.
@@ -1374,7 +1413,7 @@ class TGConversation(
         // What the composer holds and the core has not saved yet (typed or attached a moment ago)
         // still becomes the draft, after the writes that were on their way.
         val files = old.attachments.map { it.key }
-        val unsaved = old.editing == null && old.uploading == 0 && old.account != null &&
+        val unsaved = old.composes && old.editing == null && old.uploading == 0 && old.account != null &&
             (old.composerText != old.draft || old.replyTo != old.draftReply || files != draftFiles ||
                 old.composerFormats != old.draftFormats || old.composerEmoji != old.draftEmoji || (files.isNotEmpty() && old.photoQuality != draftQuality))
         draftFiles = emptyList()
@@ -1615,7 +1654,7 @@ class TGConversation(
     fun edited(text: String) {
         val old = mutable.value
         val shown = typed ?: old.composerText
-        if (old.peer == null || text == shown) return
+        if (old.peer == null || !old.composes || text == shown) return
         changed(text, TGDraftEmoji.follow(old.composerEmoji, shown, text))
     }
 
@@ -1624,6 +1663,7 @@ class TGConversation(
     private fun changed(text: String, emoji: List<TGDraftEmoji>, revision: Boolean = false, caret: Int? = null) {
         val old = mutable.value
         val peer = old.peer ?: return
+        if (!old.composes) return
         val formats = if (old.composerFormats.isNotEmpty())
             TGDraftFormat.follow(old.composerFormats, text) else old.composerFormats
         val shown = typed ?: old.composerText
@@ -1666,7 +1706,7 @@ class TGConversation(
         val account = old.account ?: return@withLock
         val files = old.attachments.map { it.key }
         val quality = old.photoQuality
-        if (old.editing != null) return@withLock
+        if (!old.composes || old.editing != null) return@withLock
         if (old.composerText == old.draft && old.replyTo == old.draftReply && files == draftFiles &&
             old.composerFormats == old.draftFormats && old.composerEmoji == old.draftEmoji && (files.isEmpty() || quality == draftQuality)) return@withLock
         supersedeDraft(old)
@@ -1901,6 +1941,7 @@ class TGConversation(
 
     fun reply(id: Long?) {
         if (mutable.value.savingEdit) return
+        if (id != null && !mutable.value.composes) return
         if (mutable.value.editing != null) cancelEditing()
         mutable.update { it.copy(replyTo = id, editing = null) }
         draftJob?.cancel()
@@ -1995,6 +2036,25 @@ class TGConversation(
         return done
     }
 
+    private fun TGConversationState.freeForRestore() = editing == null && uploading == 0 &&
+        composerText.isEmpty() && attachments.isEmpty() && replyTo == null && !draftUnsupported
+
+    private fun TGConversationState.restore(item: TGUnsentDraft) = copy(
+        composerText = item.words.text, composerRevision = composerRevision + 1,
+        replyTo = item.words.reply, attachments = item.words.files, photoCaptions = item.captions,
+        photoQuality = item.words.quality ?: photoQuality, captionAbove = item.above,
+        composerEmoji = item.words.emojis, composerFormats = item.words.formats)
+
+    /** Explicit recovery never sends anything and never overwrites newer input. */
+    fun resumeUnsent(expected: TGUnsentDraft) {
+        settle()
+        val now = mutable.value
+        if (now.unsent.firstOrNull() !== expected || !now.freeForRestore() ||
+            !current(now.peer ?: return, now.account) || store.state.value.locked) return
+        mutable.value = now.restore(expected).copy(unsent = now.unsent.drop(1))
+        saveDraftSoon()
+    }
+
     /**
      * Sends the composer's text (or saves the edit). False when nothing was done. [silent] sends it
      * without sound; [schedule] («YYYY-MM-DDTHH:MM», local time) sends it then (app.js sendOptions).
@@ -2003,7 +2063,7 @@ class TGConversation(
         settle()
         val old = mutable.value
         val peer = old.peer ?: return false
-        if (old.uploading > 0 || old.savingEdit) return false
+        if (!old.composes || old.uploading > 0 || old.savingEdit) return false
         if (reminder != null && (old.editing != null || old.attachments.isNotEmpty() || old.account == null)) return false
         val text = old.composerText.trimEnd()
         val editing = old.editing
@@ -2018,6 +2078,9 @@ class TGConversation(
         val own = files.map { old.photoCaptions[it.key].orEmpty() }
         val captions: Any = if (own.any { it.isNotEmpty() }) JSONArray(own) else Unset
         if (text.isBlank() && files.isEmpty()) return false
+        val session = chatSession
+        val version = old.composerRevision + 1
+        fun sameChat() = session == chatSession && current(peer, old.account, place(old))
         supersedeDraft(old)
         draftJob?.cancel()
         mutable.update {
@@ -2032,7 +2095,7 @@ class TGConversation(
         val done = writes.withLock {
             val thread = thread(old)
             val topic = topicOf(old)
-            if (current(peer, old.account, place(old))) sendingOn = store.client.connectionKey
+            if (sameChat()) sendingOn = store.client.connectionKey
             run(peer, old.account) {
                 val quiet: Any = if (silent) true else Unset
                 val later: Any = schedule ?: Unset
@@ -2053,23 +2116,28 @@ class TGConversation(
                 // The core clears the draft with the message (a save that was on its way went first).
                 .also { sent ->
                     // An ambiguous send stays marked for reconnected(), which refreshes the page to show it.
-                    if (!ambiguous) sendingOn = null
-                    if (sent && !ambiguous && current(peer, old.account)) {
+                    if (!ambiguous && sameChat()) sendingOn = null
+                    if (sent && !ambiguous && sameChat()) {
                         draftFiles = emptyList()
                         mutable.update { it.copy(draft = "", draftReply = null) }
                     }
                 }
         }
-        if (!done && current(peer, old.account)) {
-            // Back into the composer, so nothing typed or attached is lost.
-            mutable.update { it.copy(composerText = text, composerRevision = it.composerRevision + 1,
-                replyTo = old.replyTo, attachments = files, photoCaptions = old.photoCaptions, captionAbove = old.captionAbove,
-                composerEmoji = emoji, composerFormats = formatting) }
+        if (!done && sameChat() && !store.state.value.locked) {
+            // Text may still be in the fast typing buffer. Keep both drafts separate. Never
+            // concatenate a failed message with a new one or restore it in another forum topic.
+            settle()
+            val failed = TGUnsentDraft(TGWindowDraft(old.composerText, old.replyTo, files,
+                old.photoQuality, formatting, emoji), old.photoCaptions, old.captionAbove)
+            mutable.update { now ->
+                if (now.composerRevision == version && now.freeForRestore()) now.restore(failed)
+                else now.copy(unsent = now.unsent + failed)
+            }
         }
         if (ambiguous) return false
         if (done) {
             store.play(TGHaptic.SUCCESS)
-            if (schedule != null && current(peer, old.account))
+            if (schedule != null && sameChat())
                 store.showToast(store.t(if (schedule == SCHEDULE_WHEN_ONLINE) "Send when online" else "Schedule message") + " ✓")
         }
         return done
@@ -2180,6 +2248,7 @@ class TGConversation(
     private suspend fun compose(work: suspend (peer: Long, reply: Any, account: String?, thread: Any, topic: Any) -> Any?): Boolean {
         val old = mutable.value
         val peer = old.peer ?: return false
+        if (!old.composes) return false
         val reply = old.replyTo
         val result = answer(peer, old.account) { work(peer, reply ?: JSONObject.NULL, old.account, thread(old), topicOf(old)) }
         if (result === FAILED) return false
@@ -2989,8 +3058,22 @@ class TGConversation(
     suspend fun loadPinned() {
         val old = mutable.value
         val peer = old.peer ?: return
-        val list = runCatching { api.pinned(peer = peer, threadRoot = thread(old)) as? JSONArray }.getOrNull() ?: return
-        if (current(peer, old.account, place(old))) mutable.update { it.copy(pinned = TGMessage.list(list)) }
+        val account = old.account ?: return
+        val session = chatSession
+        val serial = ++pinLookup
+        val connection = store.client.connectionKey
+        fun valid() = session == chatSession && serial == pinLookup && connection === store.client.connectionKey &&
+            !store.state.value.locked && current(peer, account, place(old))
+        if (!valid()) return
+        val list = try {
+            store.client.forAccount(account).api.pinned(peer = peer, threadRoot = thread(old)) as? JSONArray
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        } ?: return
+        if (!valid()) return
+        val pinned = withContext(Dispatchers.Default) { TGMessage.list(list) }
+        if (valid()) mutable.update { if (it.pinned == pinned) it else it.copy(pinned = pinned) }
     }
 
     /** «Fijar» / «Desfijar» a message. */
@@ -3028,19 +3111,23 @@ class TGConversation(
     suspend fun jump(id: Long) {
         val old = mutable.value
         val peer = old.peer ?: return
+        if (old.awaitingThread) return
+        val serial = ++jumpSerial
+        val session = chatSession
+        fun valid() = session == chatSession && serial == jumpSerial &&
+            current(peer, old.account, place(old)) && !store.state.value.locked
         if (old.message(id) == null) {
             val root = old.discussion?.root
             val page = answer(peer, old.account) {
                 if (root != null) api.context(peer = peer, id = id, account = old.account, threadRoot = root)
                 else api.context(peer = peer, id = id, account = old.account, topicId = topicOf(old))
             }
-            if (page === FAILED || !current(peer, old.account, place(old))) return
+            if (page === FAILED || !valid()) return
             // A chat answers with the messages; a topic or a post's comments, with them and where the page before starts.
             // 5.1: parsed off the UI thread, then checked again.
             val raw = page as? JSONArray ?: (page as? JSONObject)?.optJSONArray("messages")
             var around = withContext(Dispatchers.Default) { TGMessage.list(raw) }
-            if (!current(peer, old.account, place(old))) return
-            if (old.threadRoot != null) cursor = (page as? JSONObject)?.opt("next")?.takeIf { it != JSONObject.NULL }
+            if (!valid()) return
             // The post stays above its comments (app.js jumpTo).
             old.message(root)?.let { post -> around = merge(listOf(post), around) }
             if (around.none { it.id == id }) {
@@ -3048,6 +3135,7 @@ class TGConversation(
                 store.play(TGHaptic.ERROR)
                 return
             }
+            if (old.threadRoot != null) cursor = (page as? JSONObject)?.opt("next")?.takeIf { it != JSONObject.NULL }
             wantsLatest = false
             val sorted = ordered(around)
             mutable.update { it.copy(messages = sorted, reachedStart = false, detached = true,
@@ -3060,14 +3148,18 @@ class TGConversation(
     suspend fun latest() {
         val old = mutable.value
         val peer = old.peer ?: return
+        val serial = ++jumpSerial
+        val visit = chatSession
         if (!old.detached) return
+        fun stillHere() = serial == jumpSerial && visit == chatSession &&
+            current(peer, old.account, place(old)) && !store.state.value.locked
         old.discussion?.let { discussion ->
             // A post's newest comments come with `comments`' answer again.
             val answer = runCatching { api.comments(peer = discussion.source, id = discussion.post) as? JSONObject }.getOrNull() ?: return
-            if (!current(peer, old.account, place(old))) return
+            if (!stillHere()) return
             // 5.1: parsed off the UI thread, then checked again.
             val page = answer.chatPage()
-            if (!current(peer, old.account, place(old))) return
+            if (!stillHere()) return
             cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
             mutable.update {
                 it.copy(messages = merge(listOfNotNull(TGMessage.from(answer.opt("root"))), page),
@@ -3080,9 +3172,9 @@ class TGConversation(
             val answer = runCatching {
                 api.forumOpen(peer = peer, topicId = topic.id, account = old.account ?: Unset) as? JSONObject
             }.getOrNull() ?: return
-            if (!current(peer, old.account, topic.id)) return
+            if (!stillHere()) return
             val page = answer.chatPage()
-            if (!current(peer, old.account, topic.id)) return
+            if (!stillHere()) return
             cursor = answer.opt("next")?.takeIf { it != JSONObject.NULL }
             mutable.update {
                 it.copy(messages = page, reachedStart = !answer.optBoolean("more"),
@@ -3094,7 +3186,7 @@ class TGConversation(
         // `history` then replaces everything. It sends none when those messages already end at the newest.
         val owner = old.account ?: return
         val session = chatSession
-        fun valid() = session == chatSession && current(peer, owner, null) && !store.state.value.locked
+        fun valid() = serial == jumpSerial && session == chatSession && current(peer, owner, null) && !store.state.value.locked
         // Returning from an older message must respect preview mode, even when the
         // user taps «Mark as read» during the transition.
         previewActions.withLock {
@@ -3411,3 +3503,10 @@ class TGConversation(
         }
     }
 }
+
+/** «Eliminar para todos» where Telegram allows it (app.js deleteChoices). */
+internal fun TGChat.deletesForEveryone(message: TGMessage): Boolean =
+    kind == "user" || kind == "bot" || kind == "secret" || (kind in setOf("group", "channel") && (message.out || deleteReceived))
+
+/** «Delete for me» where there is a copy of one's own (not in channels). */
+internal fun TGChat.deletesForMe(): Boolean = deleteLocal && kind != "channel"

@@ -406,6 +406,7 @@ class TGSharedModel(private val store: TGStore, val peer: Long, kind: String) {
             if (mine == generation) loading = false
         }
         if (mine != generation) return
+        failed = found == null
         if (found == null) return
         val older = found.filter { it.id < before }
         items = items.orEmpty() + older

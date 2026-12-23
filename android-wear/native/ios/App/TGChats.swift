@@ -167,8 +167,8 @@ public struct TGChat: Identifiable, Hashable, Sendable {
     /// Which of the seven avatar gradients (TGChat.palette), as app.js's avatarBackground().
     public var paletteIndex: Int {
         if let color, TGChat.palette.indices.contains(color) { return color }
-        let raw = id <= -1_000_000_000_000 ? -id - 1_000_000_000_000 : abs(id)
-        return Int(raw % Int64(TGChat.palette.count))
+        let raw = id <= -1_000_000_000_000 ? id.magnitude - 1_000_000_000_000 : id.magnitude
+        return Int(raw % UInt64(TGChat.palette.count))
     }
 
     func avatarColors(peerColors: Bool) -> (String, String) {
@@ -246,7 +246,14 @@ public struct TGChat: Identifiable, Hashable, Sendable {
     /// 5.1: the sender before a group's preview («Ana: …»), as Telegram's list (one's own already says «Tú: »).
     public var previewAuthor: String? { !out && !preview.isEmpty ? author : nil }
 
-    static func list(_ value: JSONValue?) -> [TGChat] { value?.array?.compactMap { TGChat($0) } ?? [] }
+    static func list(_ value: JSONValue?) -> [TGChat] {
+        // An overlapping page must never produce duplicate SwiftUI row identities.
+        var seen = Set<Int64>()
+        return value?.array?.compactMap { entry in
+            guard let row = TGChat(entry), seen.insert(row.id).inserted else { return nil }
+            return row
+        } ?? []
+    }
 }
 
 /// A Telegram folder: the chats it shows and its own pinned order.
@@ -278,8 +285,9 @@ public struct TGFolder: Identifiable, Hashable, Sendable {
     public var tag: String { title }
 
     static func list(_ value: JSONValue?) -> [TGFolder] {
-        value?.array?.compactMap { item in
-            guard let id = item["id"]?.int, id > 0 else { return nil }
+        var seen = Set<Int64>()
+        return value?.array?.compactMap { item in
+            guard let id = item["id"]?.int, id > 0, seen.insert(id).inserted else { return nil }
             return TGFolder(id: id, title: item["title"]?.string ?? "",
                             chats: Set(item["chats"]?.array?.compactMap(\.int) ?? []),
                             pins: item["pins"]?.array?.compactMap(\.int) ?? [],
@@ -454,21 +462,30 @@ public final class TGChatList: ObservableObject {
 
     private func releaseHeldNews() {
         guard !heldNews.isEmpty else { return }
-        var list = chats
-        for id in heldNews {
-            var moved: TGChat
-            if let index = list.firstIndex(where: { $0.id == id }) {
-                moved = list[index]
-                guard !moved.pinned, !moved.archived else { continue }
-                list.remove(at: index)
-            } else if let new = heldNew[id] {
-                moved = new
+        // A single linear partition, even after hundreds of updates during a fling.
+        // Look up the current rows, so any edits or read receipts received while
+        // scrolling win over the original notification that moved a chat.
+        let moving = Set(heldNews)
+        var promoted = heldNew
+        var list: [TGChat] = []
+        list.reserveCapacity(chats.count + heldNew.count)
+        var pins = 0
+        for row in chats {
+            if row.pinned { pins += 1 }
+            if moving.contains(row.id) {
+                guard !row.pinned, !row.archived else {
+                    promoted[row.id] = nil
+                    list.append(row)
+                    continue
+                }
+                if let fresh = heldNew[row.id], (fresh.date ?? 0) > (row.date ?? 0) { continue }
+                promoted[row.id] = row
             } else {
-                continue
+                list.append(row)
             }
-            if let fresher = heldNew[id], fresher.id == moved.id, (fresher.date ?? 0) > (moved.date ?? 0) { moved = fresher }
-            list.insert(moved, at: list.filter(\.pinned).count)
         }
+        let newest = heldNews.reversed().compactMap { promoted.removeValue(forKey: $0) }
+        list.insert(contentsOf: newest, at: pins)
         heldNews = []
         heldNew = [:]
         if list != chats { chats = list }
@@ -603,6 +620,8 @@ public final class TGChatList: ObservableObject {
     private var typingUntil: [Int64: Date] = [:]
     /// 4.0.1: peer → what is being done there (chat_activity.py's codes: typing, voice, photo…).
     @Published public private(set) var actions: [Int64: String] = [:]
+    /// The archive can be covered by a chat while keyboard navigation stays active.
+    @Published var archiveQuery = ""
     @Published public private(set) var query = "" { didSet { rowsRevision &+= 1; refreshSignals() } }
     /// Telegram's answer for `query` (2 letters or more), nil while it is on its way.
     @Published public private(set) var global: TGSearchResults?
@@ -686,10 +705,8 @@ public final class TGChatList: ObservableObject {
         account = nil
         chats = []
         loaded = false
-        archived = nil
-        archiveFailed = false
-        archiveRefresh?.cancel()
-        archiveRefresh = nil
+        initialRows = [:]
+        closeArchive()
         folders = []
         orderRequest = nil
         removingFolder = false
@@ -706,6 +723,7 @@ public final class TGChatList: ObservableObject {
         loadingGlobalPage = false
         searching = false
         rowsMemo = [:]
+        rowOffsets = nil
         heldNews = []
         heldNew = [:]
         orderHeld = false
@@ -721,6 +739,8 @@ public final class TGChatList: ObservableObject {
 
     /// 5.1: how many live changes of the list have arrived, to tell a list fetched before them from one after.
     private var liveChanges = 0
+    /// Patches arriving before the first full list, including moves to the archive.
+    private var initialRows: [Int64: TGChat] = [:]
 
     private nonisolated static func readRows(_ data: JSONValue) async -> [TGChat] {
         await Task.detached(priority: .userInitiated) { TGChat.list(data) }.value
@@ -750,7 +770,19 @@ public final class TGChatList: ObservableObject {
         // later live row wins over this reply without triggering another refresh.
         guard !Task.isCancelled, generation == loadGeneration, current(account),
               mark == liveChanges || !loaded else { return }
-        let list = rows.map(store.peerPalette.apply)
+        var list = rows.map(store.peerPalette.apply)
+        if !loaded, !initialRows.isEmpty {
+            // New arrivals stay in their live order, after the pins. A patch alone
+            // keeps the snapshot position. Never resurrect a newly archived row.
+            let moved = Set(chats.map(\.id))
+            list = list.compactMap { row in
+                guard !moved.contains(row.id) else { return nil }
+                guard let update = initialRows[row.id] else { return row }
+                return update.archived ? nil : store.peerPalette.apply(update)
+            }
+            list.insert(contentsOf: chats, at: list.prefix(while: \.pinned).count)
+            initialRows = [:]
+        }
         if list != chats { chats = list }
         if !loaded { loaded = true }
         restoreFolderIfKept()
@@ -805,27 +837,35 @@ public final class TGChatList: ObservableObject {
         await load(account)
     }
 
+    private var archiveGeneration = 0
+
     public func loadArchived() async {
-        guard let account else { return }
+        guard let account, current(account), !Task.isCancelled else { return }
+        archiveGeneration &+= 1
+        let generation = archiveGeneration
         if archiveFailed { archiveFailed = false }
         let rows: JSONValue
         do { rows = try await api.archived() } catch {
-            if current(account), archived == nil { archiveFailed = true }
+            if current(account), !Task.isCancelled, generation == archiveGeneration, archived == nil { archiveFailed = true }
             return
         }
-        guard current(account) else { return }
+        guard current(account), !Task.isCancelled, generation == archiveGeneration else { return }
         guard rows.array != nil else {
             if archived == nil { archiveFailed = true }
             return
         }
-        let list = TGChat.list(rows).map(store.peerPalette.apply)
+        let parsed = await Self.readRows(rows)
+        guard current(account), !Task.isCancelled, generation == archiveGeneration else { return }
+        let list = parsed.map(store.peerPalette.apply)
         if list != archived { archived = list }
     }
 
     public func closeArchive() {
+        archiveGeneration &+= 1
         archiveRefresh?.cancel()
         archiveRefresh = nil
         archived = nil
+        archiveQuery = ""
         archiveFailed = false
     }
 
@@ -857,8 +897,10 @@ public final class TGChatList: ObservableObject {
         case "chats":
             guard event.data.array != nil else { return true }
             // 5.1: the same list again (a reconnection, a burst of events) redraws nothing.
+            let generation = loadGeneration
             let rows = await Self.readRows(event.data)
-            guard !Task.isCancelled, current(account) else { return true }
+            guard !Task.isCancelled, current(account), generation == loadGeneration else { return true }
+            initialRows = [:]
             let list = rows.map(store.peerPalette.apply)
             // The core's own order now (it has every move held so far).
             heldNews = []
@@ -874,16 +916,26 @@ public final class TGChatList: ObservableObject {
         case "emoji_status":
             guard let peer = event.data["peer"]?.int else { return true }
             let status = TGEmojiStatus(event.data, event: true)
-            if let index = chats.firstIndex(where: { $0.id == peer }) { chats[index].emojiStatus = status }
-            if let index = archived?.firstIndex(where: { $0.id == peer }) { archived?[index].emojiStatus = status }
+            if let index = chats.firstIndex(where: { $0.id == peer }), chats[index].emojiStatus != status {
+                chats[index].emojiStatus = status
+            }
+            if let index = archived?.firstIndex(where: { $0.id == peer }), archived?[index].emojiStatus != status {
+                archived?[index].emojiStatus = status
+            }
+            heldNew[peer]?.emojiStatus = status
         case "chat_patch":
             // A chat changed without moving (read receipts, pending messages).
             guard let chat = TGChat(event.data).map(store.peerPalette.apply) else { return true }
+            if !loaded { initialRows[chat.id] = chat }
+            if heldNew[chat.id] != nil { heldNew[chat.id] = chat.archived ? nil : chat }
             if let index = chats.firstIndex(where: { $0.id == chat.id }), chats[index] != chat { chats[index] = chat }
             if let index = archived?.firstIndex(where: { $0.id == chat.id }), archived?[index] != chat { archived?[index] = chat }
         case "chat":
             // A chat with news: to the top (after the pinned ones), or out of the list if archived.
             guard let chat = TGChat(event.data).map(store.peerPalette.apply) else { return true }
+            if !loaded { initialRows[chat.id] = chat }
+            // Don't resurrect a hidden arrival when the user returns to the top.
+            if chat.archived || chat.pinned { heldNew[chat.id] = nil }
             // 5.1: the archive follows too (it kept the old row, or a chat taken out of it). Changed on a copy, so the
             // lists publish once.
             if var box = archived {
@@ -891,10 +943,10 @@ public final class TGChatList: ObservableObject {
                     if !chat.archived { box.remove(at: i) }
                     else if (chat.date ?? 0) > (box[i].date ?? 0) && !chat.pinned {
                         box.remove(at: i)
-                        box.insert(chat, at: box.filter(\.pinned).count)
+                        box.insert(chat, at: box.lazy.filter(\.pinned).count)
                     } else { box[i] = chat }
                 } else if chat.archived {
-                    box.insert(chat, at: chat.pinned ? 0 : box.filter(\.pinned).count)
+                    box.insert(chat, at: chat.pinned ? 0 : box.lazy.filter(\.pinned).count)
                 }
                 if box != archived { archived = box }
             }
@@ -906,7 +958,7 @@ public final class TGChatList: ObservableObject {
                 if list[index] != chat { chats[index] = chat }
                 return true
             }
-            let pinned = list.filter(\.pinned).count
+            let pinned = list.lazy.filter(\.pinned).count
             // 5.1: while the list is read further down, its rows stay where they are (see `orderHeld`).
             if orderHeld, !chat.archived, !chat.pinned, index.map({ !list[$0].pinned && $0 != pinned }) ?? true {
                 if let index {
@@ -919,7 +971,7 @@ public final class TGChatList: ObservableObject {
             }
             if let index { list.remove(at: index) }
             if !chat.archived {
-                list.insert(chat, at: chat.pinned ? min(index ?? 0, list.count) : list.filter(\.pinned).count)
+                list.insert(chat, at: chat.pinned ? min(index ?? 0, list.count) : list.lazy.filter(\.pinned).count)
             }
             if list != chats { chats = list }
         default:
@@ -965,25 +1017,40 @@ public final class TGChatList: ObservableObject {
 
     /// Adjacent pages use their own pins and filters without changing the open tab or its selection.
     func previewRows(in folder: Int64?, limit: Int) -> [TGChat] {
-        Array(computeRows(archive: false, search: "", folder: folder).prefix(max(0, limit)))
+        guard limit > 0 else { return [] }
+        let unread = filtersUnread(in: folder)
+        let tab = folders.first { $0.id == folder }
+        let pins = localPins ? [] : tab?.pins ?? []
+        var missing = Set(pins)
+        var pinned = [Int64: TGChat]()
+        var rows = [TGChat]()
+        rows.reserveCapacity(min(limit, tab?.chats.count ?? chats.count, chats.count))
+        // A gesture needs one screen. Avoid copying and sorting every chat in
+        // the folder, even when some later rows are pinned ahead of the others.
+        for chat in chats {
+            if unread && !chat.hasUnread || tab?.chats.contains(chat.id) == false { continue }
+            var row = chat
+            if !localPins, let tab {
+                row.pinFolder = tab.id
+                row.pinned = missing.remove(row.id) != nil
+                if row.pinned { pinned[row.id] = row }
+                else if rows.count < limit { rows.append(row) }
+            } else {
+                rows.append(row)
+            }
+            if missing.isEmpty && pinned.count + rows.count >= limit { break }
+        }
+        if pinned.isEmpty { return rows }
+        return Array((pins.compactMap { pinned.removeValue(forKey: $0) } + rows).prefix(limit))
     }
 
     private func computeRows(archive: Bool, search: String?, folder id: Int64?) -> [TGChat] {
         var source = archive ? archived ?? [] : chats
-        if !archive, filtersUnread(in: id) { source = source.filter(\.hasUnread) }
-        if !archive, let folder = folders.first(where: { $0.id == id }) {
-            source = source.filter { folder.chats.contains($0.id) }
-            if !localPins {
-                let rank = Dictionary(folder.pins.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-                source = source.enumerated().map { offset, chat in
-                    var row = chat
-                    row.pinFolder = folder.id
-                    row.pinned = rank[chat.id] != nil
-                    return (offset, row)
-                }
-                .sorted { ((rank[$0.1.id] ?? rank.count), $0.0) < ((rank[$1.1.id] ?? rank.count), $1.0) }
-                .map(\.1)
-            }
+        if !archive {
+            // Reuse the swipe's stable linear partition. Sorting all rows and
+            // copying the intermediate tuples blocked the hand-off to List.
+            if id != nil { source = previewRows(in: id, limit: chats.count) }
+            else if filtersUnread(in: id) { source = source.filter(\.hasUnread) }
         }
         let needle = (search ?? query).trimmingCharacters(in: .whitespaces)
         // 5.1: as the system's searches: case, accents and width do not count («jose» finds «José»).
@@ -1027,8 +1094,24 @@ public final class TGChatList: ObservableObject {
         }
     }
 
+    // News resolves the same channel for its avatar and style. Cache offsets,
+    // never TGChat values, so non-structural updates are visible immediately.
+    private enum RowPosition { case main(Int), archive(Int) }
+    private var rowOffsets: (revision: Int, offsets: [Int64: RowPosition])?
+
     public func chat(_ peer: Int64) -> TGChat? {
-        chats.first { $0.id == peer } ?? archived?.first { $0.id == peer }
+        if rowOffsets?.revision != orderRevision {
+            var offsets: [Int64: RowPosition] = [:]
+            offsets.reserveCapacity(chats.count + (archived?.count ?? 0))
+            for (i, row) in (archived ?? []).enumerated() { offsets[row.id] = .archive(i) }
+            for (i, row) in chats.enumerated() { offsets[row.id] = .main(i) }
+            rowOffsets = (orderRevision, offsets)
+        }
+        switch rowOffsets?.offsets[peer] {
+        case .main(let index) where chats.indices.contains(index): return chats[index]
+        case .archive(let index) where archived?.indices.contains(index) == true: return archived?[index]
+        default: return nil
+        }
     }
 
     /// 5.1: the chats Telegram found that the list above does not show already, each as the list knows it (photo,
@@ -1141,16 +1224,18 @@ public final class TGChatList: ObservableObject {
     /// One action on a chat: its local change at once, the core's answer later; undone if it fails.
     @discardableResult
     private func act(_ change: () -> Void, _ work: @escaping () async throws -> JSONValue) async -> Bool {
-        guard let account else { return false }
+        guard let account, current(account), !Task.isCancelled else { return false }
+        let generation = loadGeneration
         change()
         do {
             let result = try await work()
-            if current(account), result["queued"]?.bool == true {
+            guard current(account), generation == loadGeneration else { return false }
+            if result["queued"]?.bool == true {
                 store.toast = store.t("Accion guardada; se enviara al volver la conexion.")
             }
             return true
         } catch {
-            guard current(account) else { return false }
+            guard current(account), generation == loadGeneration, !Task.isCancelled else { return false }
             store.toast = store.failureText(error) ?? store.toast
             TGHaptics.error()
             await load(account)
@@ -1232,6 +1317,9 @@ public final class TGChatList: ObservableObject {
 
     public func pin(_ chat: TGChat, _ value: Bool) async {
         if let folder = chat.pinFolder {
+            guard let owner = account, current(owner) else { return }
+            folderVersion &+= 1
+            let generation = loadGeneration, version = folderVersion
             await act({
                 if let index = folders.firstIndex(where: { $0.id == folder }) {
                     folders[index].pins.removeAll { $0 == chat.id }
@@ -1239,7 +1327,9 @@ public final class TGChatList: ObservableObject {
                 }
             }) {
                 let answer = try await self.api.folderPin(folder: .number(Double(folder)), peer: Self.peer(chat),
-                                                          account: .string(self.account ?? ""), pinned: .bool(value))
+                                                          account: .string(owner), pinned: .bool(value))
+                guard self.current(owner), generation == self.loadGeneration, version == self.folderVersion,
+                      !Task.isCancelled else { return answer }
                 self.adoptFolders(answer)
                 return answer
             }
@@ -1258,8 +1348,10 @@ public final class TGChatList: ObservableObject {
     public func movePin(_ chat: TGChat, by steps: Int) async {
         guard steps != 0, chat.pinned else { return }
         let direction: JSONValue = .number(steps < 0 ? -1 : 1)
-        let owner = account
-        let account = JSONValue.string(account ?? "")
+        guard let owner = account, current(owner) else { return }
+        if chat.pinFolder != nil { folderVersion &+= 1 }
+        let generation = loadGeneration, version = folderVersion, archive = archiveGeneration
+        let account = JSONValue.string(owner)
         await act({
             if let folder = chat.pinFolder, let index = folders.firstIndex(where: { $0.id == folder }) {
                 folders[index].pins = Self.shifted(folders[index].pins, chat.id, steps)
@@ -1273,6 +1365,7 @@ public final class TGChatList: ObservableObject {
             // 5.1: only the last answer is laid over the order: each step's answer put the pin back one place short
             // of where it was dropped, so a pin moved by several places bounced back and forth.
             for _ in 0..<abs(steps) {
+                guard self.current(owner), generation == self.loadGeneration, !Task.isCancelled else { return answer }
                 if let folder = chat.pinFolder {
                     answer = try await self.api.folderPin(folder: .number(Double(folder)), peer: Self.peer(chat),
                                                           account: account, direction: direction)
@@ -1280,8 +1373,9 @@ public final class TGChatList: ObservableObject {
                     answer = try await self.api.movePin(peer: Self.peer(chat), direction: direction, account: account)
                 }
             }
-            if chat.pinFolder != nil, let owner, self.current(owner) { self.adoptFolders(answer) }
-            if chat.archived { await self.loadArchived() }
+            guard self.current(owner), generation == self.loadGeneration, !Task.isCancelled else { return answer }
+            if chat.pinFolder != nil, version == self.folderVersion { self.adoptFolders(answer) }
+            if chat.archived, archive == self.archiveGeneration, self.archived != nil { await self.loadArchived() }
             return answer
         }
     }
@@ -1508,6 +1602,7 @@ final class TGChatWatch: ObservableObject {
     private(set) var peer: Int64
     private weak var chats: TGChatList?
     private var watching: AnyCancellable?
+    private var refreshQueued = false
 
     init(_ chats: TGChatList, peer: Int64) {
         self.chats = chats
@@ -1516,7 +1611,15 @@ final class TGChatWatch: ObservableObject {
         typing = chats.isTyping(peer)
         // objectWillChange comes before the change: read the list once it is done.
         watching = chats.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.refresh() }
+            // All changes in this turn of the main queue have the same
+            // final snapshot. Only the latest peer needs a lookup.
+            guard let self, !self.refreshQueued else { return }
+            self.refreshQueued = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.refreshQueued = false
+                self.refresh()
+            }
         }
     }
 

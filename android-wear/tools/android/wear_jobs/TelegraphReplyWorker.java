@@ -38,6 +38,8 @@ public final class TelegraphReplyWorker extends JobService {
         try {
             while (active == parameters) {
                 JobWorkItem item = parameters.dequeueWork();
+                // Stop can arrive during the binder call, before delivery starts.
+                if (active != parameters) return;
                 if (item == null) {
                     // After completeWork + an empty dequeue the OS finishes the job itself.
                     // Outstanding retries, however, must be rescheduled with their original tokens.
@@ -58,9 +60,14 @@ public final class TelegraphReplyWorker extends JobService {
     }
 
     @Override public boolean onStopJob(JobParameters parameters) {
-        if (active == parameters) {
+        // The stop parameters come through a separate binder call. Only one job ID
+        // is scheduled by this service. Keep the start object as the drain generation.
+        JobParameters running = active;
+        if (running != null && running.getJobId() == parameters.getJobId()) {
             active = null;
-            if (thread != null) thread.interrupt();
+            Thread worker = thread;
+            thread = null;
+            if (worker != null) worker.interrupt();
         }
         return true;
     }

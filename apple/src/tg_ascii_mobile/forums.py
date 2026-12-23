@@ -130,8 +130,17 @@ class MobileForums:
                 raise ValueError('The chat window is no longer open.')
             revision = object()
             self.window_revisions[window_peer] = revision
-        topic = await self.forum_call('forum_topic', peer, topic_id, account=selected)
-        page = await self.forum_call('forum_history', peer, topic_id, account=selected)
+        if window_peer is None:
+            self._opening_thread = (revision, peer)
+        try:
+            topic = await self.forum_call('forum_topic', peer, topic_id, account=selected)
+            current = self.open_revision if window_peer is None else self.window_revisions.get(window_peer)
+            if current != revision:
+                raise ValueError('The active conversation changed.')
+            page = await self.forum_call('forum_history', peer, topic_id, account=selected)
+        finally:
+            if window_peer is None and self._opening_thread == (revision, peer):
+                self._opening_thread = None
         current = self.open_revision if window_peer is None else self.window_revisions.get(window_peer)
         if current != revision or backend is not self.backend:
             raise ValueError('The active conversation changed.')
@@ -139,6 +148,7 @@ class MobileForums:
         context = (selected, peer, topic_id)
         messages = {message.id: message for message in page}
         if window_peer is None:
+            self._discussion_source = None
             self.open_discussion, self.discussion_messages = context, messages
             self.open_peer = None
         else:

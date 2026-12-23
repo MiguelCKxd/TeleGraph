@@ -423,7 +423,7 @@ fun TGModernChooserView(store: TGStore, state: TGState) {
                 val last = index == state.accounts.lastIndex
                 val shape = RoundedCornerShape(topStart = if (first) 22.dp else 0.dp, topEnd = if (first) 22.dp else 0.dp,
                     bottomStart = if (last) 22.dp else 0.dp, bottomEnd = if (last) 22.dp else 0.dp)
-                Column(Modifier.animateItem().clip(shape).background(theme.panel)) {
+                Column((if (theme.reduceMotion) Modifier else Modifier.animateItem()).clip(shape).background(theme.panel)) {
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -462,7 +462,8 @@ fun TGModernAccountAvatar(store: TGStore, account: TGAccount) {
         Modifier
             .size(44.dp)
             .clip(CircleShape)
-            .background(Brush.verticalGradient(listOf(TGTheme.hex("#5caffa"), TGTheme.hex("#408acf"))))
+            .then(if (photo == null) Modifier.background(Brush.verticalGradient(listOf(TGTheme.hex("#5caffa"), TGTheme.hex("#408acf"))))
+                else Modifier)
             .semantics { hideFromAccessibility() },
         contentAlignment = Alignment.Center,
     ) {

@@ -729,8 +729,8 @@ struct TGCallsScreen: View {
     let modern: Bool
 
     var body: some View {
-        // Another account has other calls: the history starts again.
-        TGCallHistoryView(store: store, modern: modern).id(store.account ?? "")
+        // The model is bound to the revision, including cached start -> ready.
+        TGCallHistoryView(store: store, modern: modern).id(store.revision)
     }
 }
 
@@ -754,7 +754,7 @@ private struct TGCallHistoryView: View {
     init(store: TGStore, modern: Bool) {
         self.store = store
         self.modern = modern
-        _history = StateObject(wrappedValue: TGTabModels.shared(store) { TGCallHistory(store: store) })
+        _history = StateObject(wrappedValue: TGTabModels.shared(store, revision: store.revision) { TGCallHistory(store: store) })
     }
 
     var body: some View {

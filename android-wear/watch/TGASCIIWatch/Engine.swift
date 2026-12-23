@@ -78,6 +78,7 @@ final class Local: @unchecked Sendable {
     }
 
     func request<T: Decodable>(_ body: [String: Any], as type: T.Type) async throws -> T {
+        try Task.checkCancellation()
         let payload = String(data: try JSONSerialization.data(withJSONObject: body), encoding: .utf8) ?? "{}"
         let text: String = try await withCheckedThrowingContinuation { continuation in
             queue.async {
@@ -96,6 +97,7 @@ final class Local: @unchecked Sendable {
                 }
             }
         }
+        try Task.checkCancellation()
         let data = Data(text.utf8)
         if let failure = try? JSONDecoder().decode([String: String].self, from: data), let message = failure["error"] {
             throw PhoneError.failed(message)
@@ -123,8 +125,31 @@ final class Engine: ObservableObject {
     /// (switched on the iPhone, or the watch's own account linked again); the open chats close.
     @Published private(set) var accountChanges = 0
 
+    // Also changes on phone -> local -> phone and unlink -> relink.
+    private var revision = 0
+    private var phoneLocked = false
+    private var statusRequest = 0
+    private var configRequest = 0
+
+    private func invalidate(own local: Bool) {
+        WatchCache.clear(own: local)
+        guard local == own else { return }
+        revision += 1
+        accountChanges += 1
+    }
+
+    func resetPhone() {
+        invalidate(own: false)
+    }
+
     func request<T: Decodable & Sendable>(_ body: [String: Any], as type: T.Type) async throws -> T {
-        let local = own
+        try Task.checkCancellation()
+        let local = own, started = revision
+        // Never substitute today's owner for an old, unscoped chat cache.
+        if body["peer"] != nil && (body["account"] as? String ?? "").isEmpty {
+            invalidate(own: local)
+            throw PhoneError.accountChanged
+        }
         let result: T
         do {
             if local {
@@ -137,40 +162,69 @@ final class Engine: ObservableObject {
             } else {
                 result = try await Phone.shared.request(body, as: type)
             }
-        } catch PhoneError.failed(let message) where message == PhoneError.accountChangedMessage {
-            accountChanges += 1
-            throw PhoneError.accountChanged
+        } catch {
+            guard started == revision, own == local else { throw CancellationError() }
+            if case PhoneError.failed(let message) = error, message == PhoneError.accountChangedMessage {
+                invalidate(own: local)
+                throw PhoneError.accountChanged
+            }
+            if !local && PhoneError.isLocked(error) && !phoneLocked {
+                phoneLocked = true
+                invalidate(own: false)
+            }
+            throw error
         }
-        guard own == local else {
-            throw PhoneError.failed(L("La conexión ha cambiado.", "The connection changed."))
-        }
+        try Task.checkCancellation()
+        guard started == revision, own == local else { throw CancellationError() }
+        if !local { phoneLocked = false }
         return result
     }
 
     func setOwnConnection(_ enabled: Bool) {
         UserDefaults.standard.set(true, forKey: "ownConnectionSetOnWatch")
+        updateConnection(enabled)
+        Task { await refreshLocal() }
+    }
+
+    private func updateConnection(_ enabled: Bool) {
+        guard own != enabled else { return }
+        revision += 1
+        statusRequest += 1
         own = enabled
         if !enabled {
             WatchCache.clear(own: true)  // 3.6: nothing of the watch's own account stays
             linked = false
             account = ""
         }
-        Task { await refreshLocal() }
     }
 
     /// An explicit selection on the watch takes precedence over the phone's setting.
     func refresh() async {
+        configRequest += 1
+        let current = configRequest
+        if !Local.available {
+            updateConnection(false)
+            return
+        }
         if !UserDefaults.standard.bool(forKey: "ownConnectionSetOnWatch"),
            let config = try? await Phone.shared.request(["op": "config"], as: WatchConfig.self),
            !UserDefaults.standard.bool(forKey: "ownConnectionSetOnWatch") {
-            own = config.own
+            guard current == configRequest, !Task.isCancelled else { return }
+            updateConnection(config.own)
         }
         await refreshLocal()
     }
 
     private func refreshLocal() async {
         guard own, Local.available else { linked = false; account = ""; return }
-        if let status = try? await Local.shared.request(["op": "status"], as: LocalStatus.self), own {
+        statusRequest += 1
+        let current = statusRequest
+        if let status = try? await Local.shared.request(["op": "status"], as: LocalStatus.self),
+           current == statusRequest, own, !Task.isCancelled {
+            if !status.authorized {
+                if linked || WatchCache.chats(own: true) != nil { invalidate(own: true) }
+                else { WatchCache.clear(own: true) }
+            }
             linked = status.authorized
             account = status.name
         }
@@ -207,7 +261,8 @@ final class Engine: ObservableObject {
         guard result["ok"] == true else {
             throw PhoneError.failed(L("No se pudo cerrar la sesión.", "Could not sign out."))
         }
-        WatchCache.clear(own: true)
+        statusRequest += 1
+        invalidate(own: true)
         linked = false
         account = ""
     }

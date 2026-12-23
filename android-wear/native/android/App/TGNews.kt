@@ -311,8 +311,13 @@ class TGNews(private val store: TGStore) {
     private val mutable = MutableStateFlow(State())
     val state: StateFlow<State> = mutable.asStateFlow()
     private val account = store.state.value.account
-    private val api = (account?.let { store.client.forAccount(it) } ?: store.client).api
+    private val client = account?.let { store.client.forAccount(it) } ?: store.client
+    private val api = client.api
     private val settingsLock = Mutex()
+    // App startup, the tab and a reconnect can all enter before the first local lookup returns.
+    private val seedLocks = mapOf("added" to Mutex(), "for_you" to Mutex())
+    private var settingsRead = 0L
+    private var detailRead = 0L
     private val t: (String) -> String = store::t
     /** Each page asked for, by section: an answer for an older one (before «Actualizar») is dropped. */
     private var serial = 0
@@ -331,13 +336,18 @@ class TGNews(private val store: TGStore) {
 
     /** Settings writes and incoming updates share one queue. A lock or account change invalidates late replies. */
     suspend fun syncSettings(details: Boolean = false) {
+        val revision = store.state.value.revision
+        val observed = if (details) detailRead else settingsRead
         settingsLock.withLock {
-            if (account == null || !current()) return
-            val revision = store.state.value.revision
+            if (account == null || !current() || store.state.value.revision != revision) return
+            // A successful detailed response also satisfies ordinary readers waiting on this lock.
+            if (observed != (if (details) detailRead else settingsRead)) return@withLock
             try {
                 val data = api.newsSettings(account, details) as JSONObject
                 if (current() && store.state.value.revision == revision) {
                     adopt(data)
+                    settingsRead++
+                    if (details) detailRead++
                     // 5.1: only an answer with `categories` marked the settings as detailed, so one without them
                     // (no interests offered) left the News settings on «Cargando...» for ever.
                     if (details && !mutable.value.settings.details) mutable.update { it.copy(settings = it.settings.copy(details = true)) }
@@ -447,8 +457,17 @@ class TGNews(private val store: TGStore) {
         // 5.0.1: a failed first page is asked for again, and one older than ten minutes brought up to date.
         if (page(key).let { it.failedFirst || it.stale }) return refresh()
         if (page(key).tried) return
-        if (key != SEARCH) seed(key)
-        if (!page(key).tried && key == visibleKey()) load(key)
+        val revision = store.state.value.revision
+        val lock = seedLocks[key]
+        if (lock == null) return load(key) // Search only. Its query has independent invalidation.
+        // Another coroutine may resume synchronously as soon as the lock is released. Finish the
+        // first request before releasing it, so even an empty cache cannot trigger another seed.
+        lock.withLock {
+            fun valid() = current() && store.state.value.revision == revision && key == visibleKey() && !page(key).tried
+            if (!valid()) return
+            seed(key)
+            if (valid()) load(key)
+        }
     }
 
     private fun visibleKey() = mutable.value.run { if (section == "for_you" && query.isNotBlank()) SEARCH else section }
@@ -616,8 +635,8 @@ class TGNews(private val store: TGStore) {
 
     /** Its picture, when there is one to show (news.js post). */
     fun thumbnail(post: TGNewsPost): String? {
-        if (!post.previewSafe || !(post.photo || post.video) || !store.state.value.inlineMedia) return null
-        return store.client.resource("/media", mapOf("peer" to post.peer.toString(), "id" to post.id.toString(), "thumb" to "1"))
+        if (!current() || !post.previewSafe || !(post.photo || post.video) || !store.state.value.inlineMedia) return null
+        return client.resource("/media", mapOf("peer" to post.peer.toString(), "id" to post.id.toString(), "thumb" to "1"))
     }
 
     /** The date and time it was posted, in the app's language. */

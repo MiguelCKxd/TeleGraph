@@ -1243,7 +1243,7 @@ struct TGLinkPreviewCard: View {
         let custom = !author.isEmpty
         let textColor = custom ? theme.text : ink
         let pictured = page.photo && store.inlineMedia
-        let url = store.client.resource("/media", ["peer": String(chat.id), "id": String(message.id), "thumb": "1"])
+        let url = TGMediaPreview.thumbnail(store, peer: chat.id, message: message)
         // 5.1 (C3-M17): a square picture beside the words, small, as Telegram's; a wide one under them, in a box of
         // its own proportions from the start (the core's size), so nothing resizes when it comes.
         let side = pictured && (message.previewSize == "small" || (message.previewSize != "large" && page.sideThumbnail))

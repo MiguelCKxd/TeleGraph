@@ -135,6 +135,11 @@ public final class TGStore: ObservableObject {
     public var home: Bool { !locked && account != nil && (stage == .ready || cachedStart) }
     @Published public private(set) var coreError = ""
     @Published public private(set) var settings: JSONValue = [:]
+    var listPreviewOwner: String? {
+        !locked && settings["photo_previews"]?.bool != false ? account : nil
+    }
+    // Resource and cache keys must distinguish identical Telegram IDs in different accounts.
+    var mediaClient: TGClient { client.bound(to: account ?? "") }
     /// 4.0.2: the bottom tabs hidden with «Hide tab» (held on the tab, as Telegram), on this device.
     @Published public var hiddenTabs = Set(UserDefaults.standard.stringArray(forKey: "tg.hiddenTabs") ?? []) {
         didSet { UserDefaults.standard.set(hiddenTabs.sorted(), forKey: "tg.hiddenTabs") }
@@ -248,6 +253,34 @@ public final class TGStore: ObservableObject {
     private var syncing: Task<Void, Never>?
     private var eventLook: Task<Void, Never>?
     private var lookPending = false
+    private var loadingCheck: Task<Void, Never>?
+
+    /// State and the first SSE subscription are independent connections.
+    /// "ready" can be emitted after state was read but before the subscriber
+    /// exists. In that case the saved list remains usable but chat and News
+    /// never even request a page. Only verify the transient loading stage.
+    private func verifyLoadingStage() {
+        guard events != nil, stage == .loading, !locked else {
+            loadingCheck?.cancel()
+            loadingCheck = nil
+            return
+        }
+        guard loadingCheck == nil else { return }
+        loadingCheck = Task { [weak self] in
+            var wait: UInt64 = 1_000_000_000
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: wait) } catch { return }
+                wait = min(wait * 2, 8_000_000_000)
+                guard let self, !Task.isCancelled, stage == .loading, !locked else { return }
+                let expected = revision
+                guard let fresh = try? await client.state(), !Task.isCancelled, revision == expected,
+                      stage == .loading, !locked, let next = fresh["stage"]?.string else { continue }
+                guard next != "loading" || fresh["locked"]?.bool == true || fresh["account"]?.string != account ||
+                    (fresh["cached_chats"]?.bool == true) != cachedStart else { continue }
+                await receive(TGEvent(type: "stage", data: fresh, account: fresh["account"]?.string))
+            }
+        }
+    }
 
     private func resync(first: Bool = false) {
         syncing?.cancel()
@@ -286,7 +319,11 @@ public final class TGStore: ObservableObject {
     /// 5.0: the core's local server came back on another port (iOS closes it in the background). The screens
     /// stay as they are (tab, open chat, scroll, look) and catch up as after any reconnection.
     public func move(port: Int, token: String) {
+        loadingCheck?.cancel()
+        loadingCheck = nil
         client.move(port: port, token: token)
+        // The visible gallery can still have outstanding local requests.
+        wallpapers.objectWillChange.send()
         guard events != nil else { start(); return }
         // The stream was waiting on the old port: ask the new one now rather than at its next retry.
         events?.cancel()
@@ -296,6 +333,8 @@ public final class TGStore: ObservableObject {
 
     public func stop() {
         miniApp = nil
+        loadingCheck?.cancel()
+        loadingCheck = nil
         syncing?.cancel()
         syncing = nil
         eventLook?.cancel()
@@ -386,7 +425,8 @@ public final class TGStore: ObservableObject {
             miniApp = nil
         }
         if newLocked || newAccount != account {
-            notices.clear(); peerPalette = TGPeerPalette(); TGTabModels.forget()
+            notices.clear(); peerPalette = TGPeerPalette()
+            if newLocked { TGTabModels.forget() } else { TGTabModels.forget(self) }
             // 5.1: a folder link asked about by one account is not left over the lock or another account's screens.
             if folderLink != nil { folderLink = nil }
         }
@@ -414,6 +454,7 @@ public final class TGStore: ObservableObject {
         update(\.language, snapshot["language"]?.string ?? "")
         update(\.version, snapshot["version"]?.string ?? "")
         if stage != .qr, qr != nil { qr = nil }
+        verifyLoadingStage()
     }
 
     private func receive(_ event: TGEvent) async {
@@ -450,6 +491,7 @@ public final class TGStore: ObservableObject {
             miniApp = nil
             if value { chosen = nil; folderLink = nil }
             locked = value
+            verifyLoadingStage()
             windows.follow()
             if value {
                 TGTabModels.forget()
@@ -463,6 +505,7 @@ public final class TGStore: ObservableObject {
             let list = event.data.array?.map(TGAccount.init) ?? []
             if list != accounts { accounts = list }
         case "settings":
+            guard event.account == nil || event.account == account else { return }
             if settings != event.data { settings = event.data }
             chats.follow()
             conversation.follow()

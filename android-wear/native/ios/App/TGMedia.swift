@@ -2,10 +2,61 @@ import Combine
 import ImageIO
 import SwiftUI
 
+/// A preview, message, reply and viewer can request the same image simultaneously.
+/// A disappearing row releases only its own interest. Cancel the transfer as soon
+/// as the last consumer leaves, including a fast fling past many thumbnails.
+@MainActor
+final class TGImageRequests<Key: Hashable & Sendable, Value: Sendable> {
+    private struct Transfer {
+        let task: Task<Value?, Never>
+        var readers: Set<UUID>
+    }
+    private var running: [Key: Transfer] = [:]
+
+    func value(for key: Key, load: @escaping @Sendable () async -> Value?) async -> Value? {
+        guard !Task.isCancelled else { return nil }
+        let reader = UUID()
+        let task: Task<Value?, Never>
+        if let existing = running[key]?.task {
+            running[key]?.readers.insert(reader)
+            task = existing
+        } else {
+            task = Task.detached(priority: .userInitiated, operation: load)
+            running[key] = Transfer(task: task, readers: [reader])
+        }
+        defer { release(reader, for: key) }
+        return await withTaskCancellationHandler {
+            let value = await task.value
+            return Task.isCancelled ? nil : value
+        } onCancel: {
+            Task { @MainActor in self.release(reader, for: key) }
+        }
+    }
+
+    private func release(_ reader: UUID, for key: Key) {
+        // A cancelled reader can finish after a replacement request started.
+        guard running[key]?.readers.remove(reader) != nil,
+              running[key]?.readers.isEmpty == true else { return }
+        running.removeValue(forKey: key)?.task.cancel()
+    }
+}
+
 /// The previews already read (/media?thumb=1 and the like), the last few by address: a row that comes back into
 /// view, a chat opened again or a lifted message draws its picture at once instead of loading it and fading in.
 @MainActor
 enum TGThumbnails {
+    private static let previews = TGImageRequests<URL, UIImage>()
+    private struct DetailKey: Hashable, Sendable {
+        let url: URL
+        let pixels: Int
+    }
+    private final class Detail {
+        let image: UIImage
+        let pixels: Int
+        init(_ image: UIImage, pixels: Int) { self.image = image; self.pixels = pixels }
+    }
+    private static let details = TGImageRequests<DetailKey, UIImage>()
+
     private static let cache: NSCache<NSURL, UIImage> = {
         let images = NSCache<NSURL, UIImage>()
         images.countLimit = 150
@@ -15,8 +66,8 @@ enum TGThumbnails {
 
     /// 5.1: the sharp copies of the photos drawn large (TGMediaPreview), apart so they do not push the small
     /// previews out. Both are emptied when the system runs short of memory: nothing let them go before.
-    private static let sharp: NSCache<NSURL, UIImage> = {
-        let images = NSCache<NSURL, UIImage>()
+    private static let sharp: NSCache<NSURL, Detail> = {
+        let images = NSCache<NSURL, Detail>()
         images.countLimit = 40
         images.totalCostLimit = 64 * 1024 * 1024
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -31,14 +82,21 @@ enum TGThumbnails {
 
     private static func cost(_ image: UIImage) -> Int { image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0 }
 
-    static func sharpCached(_ url: URL) -> UIImage? { sharp.object(forKey: url as NSURL) }
+    static func sharpCached(_ url: URL, pixels: Int = 0) -> UIImage? {
+        guard let entry = sharp.object(forKey: url as NSURL), entry.pixels >= pixels else { return nil }
+        return entry.image
+    }
 
-    /// 5.1: a photo's display copy read for a box of `pixels` on its longest side, decoded at that size (a
-    /// 1280-pixel photo decoded whole for a 600-pixel box spent four times the memory).
+    /// Keep a single best rendition per URL. Remember the requested limit even
+    /// for small originals. A slower 1x decode must never replace a 2x result.
     static func sharp(_ url: URL, pixels: Int) async -> UIImage? {
-        if let known = sharpCached(url) { return known }
-        guard let image = await fetch(url, pixels: pixels) else { return nil }
-        sharp.setObject(image, forKey: url as NSURL, cost: cost(image))
+        guard !Task.isCancelled else { return nil }
+        if let known = sharpCached(url, pixels: pixels) { return known }
+        let key = DetailKey(url: url, pixels: pixels)
+        guard let image = await details.value(for: key, load: { await fetch(url, pixels: pixels) }),
+              !Task.isCancelled else { return nil }
+        if let better = sharpCached(url, pixels: pixels) { return better }
+        sharp.setObject(Detail(image, pixels: pixels), forKey: url as NSURL, cost: cost(image))
         return image
     }
 
@@ -75,7 +133,7 @@ enum TGThumbnails {
     /// The picture at `url`, from the cache or the local server (then kept).
     static func load(_ url: URL) async -> UIImage? {
         if let known = cached(url) { return known }
-        guard let image = await fetch(url) else { return nil }
+        guard let image = await previews.value(for: url, load: { await fetch(url) }) else { return nil }
         keep(image, for: url)
         return image
     }
@@ -139,7 +197,12 @@ struct TGMediaPreview: View {
     @Environment(\.tgViewerZoom) private var zoom
     @Environment(\.tgMenuPreview) private var menuPreview
     @State private var loaded: (url: URL, image: UIImage?)?
-    @State private var sharp: (url: URL, image: UIImage)?
+    private struct DetailAttempt: Equatable {
+        let url: URL
+        let pixels: Int
+        let attempt: Int
+    }
+    @State private var sharp: (url: URL, pixels: Int, image: UIImage)?
     /// 5.1: a failed preview is asked for again by a tap (and when the connection comes back).
     @State private var attempt = 0
     // Reuse a visible thumbnail when its message is lifted. A weak value keeps neither
@@ -230,9 +293,12 @@ struct TGMediaPreview: View {
             let url = Self.thumbnail(store, peer: peer, message: message)
             let thumbnail = loaded?.url == url ? loaded?.image : Self.remembered(url)
             let failed = loaded?.url == url && loaded?.image == nil
-            let pixels = sharpPixels(url)
-            let large = pixels.map { _ in Self.display(store, peer: peer, message: message) }
-            let detailed = large.flatMap { large in sharp?.url == large ? sharp?.image : TGThumbnails.sharpCached(large) }
+            let detail = sharpPixels(url).map {
+                DetailAttempt(url: Self.display(store, peer: peer, message: message), pixels: $0, attempt: attempt)
+            }
+            let detailed = detail.flatMap { target in
+                sharp?.url == target.url ? sharp?.image : TGThumbnails.sharpCached(target.url)
+            }
             // The placeholder owns the layout in every state, even on a failed
             // download. A replacement gets a new task and can recover in place.
             let box = (sticker ? Color.clear : fill)
@@ -259,7 +325,7 @@ struct TGMediaPreview: View {
                         .accessibilityLabel(store.t("Retry"))
                     } else if let image = thumbnail {
                         if tiled || tile != nil {
-                            Image(uiImage: image).resizable().scaledToFill()
+                            Image(uiImage: detailed ?? image).resizable().scaledToFill()
                         } else {
                             fitted(image, detailed: detailed, ratio: ratio(url))
                         }
@@ -321,22 +387,29 @@ struct TGMediaPreview: View {
                 guard loaded?.url != url || loaded?.image == nil else { return }
                 // Already read: drawn as it is, without the fade of a picture that has just arrived.
                 if let thumbnail { loaded = (url, thumbnail); return }
-                let image = await TGThumbnails.fetch(url)
+                let image = await TGThumbnails.load(url)
                 guard !Task.isCancelled else { return }
-                if let image {
-                    Self.visible.setObject(image, forKey: url as NSURL)
-                    TGThumbnails.keep(image, for: url)
-                }
+                if let image { Self.visible.setObject(image, forKey: url as NSURL) }
                 withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.15)) { loaded = (url, image) }
             }
-            .task(id: large) {
-                // After the preview, so a chat opens with every picture as soon as it can.
-                guard let large, let pixels, sharp?.url != large, TGThumbnails.sharpCached(large) == nil else { return }
-                try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled, let image = await TGThumbnails.sharp(large, pixels: pixels), !Task.isCancelled else { return }
-                withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) { sharp = (large, image) }
+            .task(id: detail) {
+                guard let detail, !Task.isCancelled else { return }
+                let large = detail.url, pixels = detail.pixels
+                if let sharp, sharp.url == large, sharp.pixels >= pixels { return }
+                if let image = TGThumbnails.sharpCached(large, pixels: pixels) {
+                    sharp = (large, pixels, image)
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard let image = await TGThumbnails.sharp(large, pixels: pixels), !Task.isCancelled else { return }
+                withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) { sharp = (large, pixels, image) }
             }
-            .onReceive(store.$connection.removeDuplicates()) { now in if now == "online" && failed { attempt += 1 } }
+            .onReceive(store.$connection.removeDuplicates().dropFirst()) { now in
+                guard now == "online" else { return }
+                if failed || detail.map({ sharp?.url != $0.url || (sharp?.pixels ?? 0) < $0.pixels }) == true {
+                    attempt &+= 1
+                }
+            }
         }
     }
 

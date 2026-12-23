@@ -606,7 +606,7 @@ private struct TGNewsPostRow: View {
 
     private var name: String { post.channel.isEmpty ? news.t("Channel") : post.channel }
     private var text: String { original && !post.original.isEmpty ? post.original : post.text }
-    private var thumbnail: Bool { news.thumbnail(post) != nil }
+    private var thumbnail: Bool { news.showsThumbnail(post) }
     private var bodyFont: Font { modern ? theme.font(.body) : theme.ems(1) }
     private var caption: Font { modern ? theme.font(.caption) : theme.ems(0.82) }
     private var snippet: String {
@@ -819,8 +819,9 @@ private struct TGNewsExcerptLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard subviews.count >= 2 else { return .zero }
-        let size = measure(proposal.width, subviews)
-        return CGSize(width: proposal.width ?? size.text.width, height: size.text.height + (size.button.map { spacing + $0 } ?? 0))
+        let width = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil }
+        let size = measure(width, subviews)
+        return CGSize(width: width ?? size.text.width, height: size.text.height + (size.button.map { spacing + $0 } ?? 0))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -842,18 +843,22 @@ private struct TGNewsExcerptLayout: Layout {
 
 /// 5.0: the posts' blurred previews, decoded once instead of on every redraw of their row.
 @MainActor private enum TGNewsPreviews {
-    private static let decoded: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
+    private static let decoded: NSCache<NSData, UIImage> = {
+        let cache = NSCache<NSData, UIImage>()
         cache.countLimit = 200
+        cache.totalCostLimit = 8 * 1024 * 1024
         return cache
     }()
 
     static func image(_ post: TGNewsPost) -> UIImage? {
         guard let data = post.preview else { return nil }
-        let key = post.key as NSString
+        // Peer/message IDs survive a media edit. Never reuse the previous
+        // image or its aspect ratio when the preview bytes have changed.
+        let key = data as NSData
         if let image = decoded.object(forKey: key) { return image }
         guard let image = UIImage(data: data) else { return nil }
-        decoded.setObject(image, forKey: key)
+        let cost = image.cgImage.map { $0.height * $0.bytesPerRow } ?? data.count
+        decoded.setObject(image, forKey: key, cost: cost + data.count)
         return image
     }
 }
@@ -909,6 +914,7 @@ private struct TGNewsImage: View {
                     if post.duration > 0 { Text(duration) }
                 }
                 .font(.caption2.weight(.semibold)).foregroundStyle(.white)
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                 .padding(.vertical, 3).padding(.horizontal, 6)
                 .background(.black.opacity(0.60), in: Capsule()).padding(5)
             }
@@ -945,7 +951,7 @@ private struct TGNewsPeek: View {
             }
             ForEach(rows, id: \.key) { row in
                 VStack(alignment: .leading, spacing: 6) {
-                    if row.key == post.key, news.thumbnail(row) != nil {
+                    if row.key == post.key, news.showsThumbnail(row) {
                         TGNewsImage(news: news, post: row, compact: true, modern: modern)
                     }
                     Text(row.text.isEmpty ? news.t(row.mediaLabel ?? "Channel") : row.text)

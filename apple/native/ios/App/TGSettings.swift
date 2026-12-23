@@ -681,21 +681,36 @@ public final class TGSettings: ObservableObject {
         }
     }
 
-    /// The settings, the appearance, the languages and the cache's size.
+    private var initialPass = 0
+    private var detailsReady = false
+
+    /// A cancelled tab task must not cache a partial appearance as defaults.
+    /// Keep a valid first paint and resume just the unfinished details.
     func load(_ tab: TGSettingsTab? = nil) async {
-        if let tab { self.tab = tab }
-        loadFailed = false
-        guard let values = await call({ try await api.settings() }), values.object != nil else {
-            if !Task.isCancelled, !loaded { loadFailed = true }
-            return
+        guard current(), !Task.isCancelled, !detailsReady else { return }
+        initialPass &+= 1
+        let pass = initialPass
+        func live() -> Bool { current() && !Task.isCancelled && pass == initialPass }
+        if !loaded {
+            if let tab { self.tab = tab }
+            loadFailed = false
+            guard let values = await call({ try await api.settings() }), values.object != nil, live(),
+                  let look = await call({ try await api.appearance(account: account.map { .string($0) }) }),
+                  look.object != nil, live() else {
+                if live() { loadFailed = true }
+                return
+            }
+            self.values = values
+            self.look = look
+            loaded = true
         }
-        let look = await call { try await api.appearance(account: account.map { .string($0) }) }
-        self.values = values
-        self.look = look?.object != nil ? look! : .object([:])
-        loaded = true
-        await loadTab(self.tab)
-        await refreshLanguages()
-        await refreshCache()
+        let requested = self.tab
+        await loadTab(requested)
+        guard live() else { return }
+        if languages.isEmpty { await refreshLanguages() }
+        guard live() else { return }
+        if cache.isEmpty { await refreshCache() }
+        if live(), !asking.contains(requested), !languages.isEmpty, !cache.isEmpty { detailsReady = true }
     }
 
     private func refreshLanguages() async {
@@ -1732,8 +1747,9 @@ public final class TGSettings: ObservableObject {
                 entry.content = store.chats.chat(peer)?.name ?? ""
                 let kind = Self.fileKind(name)
                 entry.symbol = kind.symbol
-                if kind.visual, peer != 0, messageID > 0, store.inlineMedia {
-                    entry.thumbnail = api.resource("/media", ["peer": String(peer), "id": String(messageID), "thumb": "1"])
+                if kind.visual, peer != 0, messageID > 0, store.inlineMedia, !store.locked,
+                   let account, account == store.account {
+                    entry.thumbnail = api.bound(to: account).resource("/media", ["peer": String(peer), "id": String(messageID), "thumb": "1"])
                 }
                 return entry
             }

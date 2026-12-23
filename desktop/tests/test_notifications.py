@@ -175,7 +175,7 @@ class NotificationTests(unittest.TestCase):
     def test_notify_message_suppressed_for_closed_thread(self):
         values = dict(notifications=True, notify_preview=False, notify_sound=True, notify_active=False)
         app = NS(preferences=NS(values=values),
-                 notify_seen=set(), _suppressed_thread_peers={999}, demo=False,
+                 notify_seen=set(), _suppressed_thread_peers={('one', 999)}, demo=False,
                  notification_history=None)
         message = NS(outgoing=False, id=1, text='thread comment', sender='Bob')
         DesktopPlus.notify_message(app, 'one', 999, message)

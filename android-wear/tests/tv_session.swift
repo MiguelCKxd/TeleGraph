@@ -39,6 +39,17 @@ extension Television {
         controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
         share(first, "Título actualizado")
         precondition(controller.title == "Título actualizado" && controller.chat?.messages == ["Artículo de prueba"])
+        let logoView = controller.navigationItem.leftBarButtonItem?.customView
+        var renamed = first
+        renamed.name = String(repeating: "A", count: 64)
+        renamed.bg = "#ffffff"
+        renamed.strong = "#ffffff"
+        renamed.reduce_animations = true
+        share(renamed, "Prueba de accesibilidad")
+        precondition(controller.navigationItem.leftBarButtonItem?.customView === logoView)
+        precondition(logoView?.accessibilityLabel == renamed.name && !controller.look.animates)
+        precondition(controller.look.readable(renamed.strong) == "#000000")
+        precondition(first.readable(first.text) == first.text)
         share(second, "Sin logotipo")
         let secondOnDisk = try persisted()
         precondition(secondOnDisk == second && controller.navigationItem.leftBarButtonItem == nil)
@@ -190,6 +201,29 @@ extension Television {
         try await phonePacket(["id": 91, "news_id": 7, "title": "Artículo", "messages": ["Synthetic"]])
         try await wait { controller.chats.count == 2 }
         precondition(controller.notices.isEmpty)
+        // A superseded grant cannot block a different action, even with late acks.
+        controller.requestAction(.export, chat: token, grant: token)
+        let stale = try await verifyCommand(token, "")
+        let oldTimer = controller.actionTimeout
+        let fresh = UUID()
+        try await phonePacket(["id": 88, "title": "New", "messages": ["New"], "export_token": fresh.uuidString])
+        try await wait { controller.chat?.export_token == fresh }
+        precondition(controller.pendingAction == nil && controller.actionTimeout == nil && oldTimer?.isCancelled == true)
+        precondition(controller.displayed.first?.id == 88 && controller.feedback[token] == nil)
+        try await phonePacket(["export_reply": stale.uuidString, "accepted": true])
+        let first = UUID(), last = UUID()
+        for id in [first, last] {
+            try await phonePacket(["notice": id.uuidString, "chat_token": fresh.uuidString])
+            try await wait { controller.notices[fresh] == id }
+        }
+        controller.expireNotice(first, chat: fresh)
+        precondition(controller.notices[fresh] == last && controller.noticeTimers.count == 1)
+        controller.expireNotice(last, chat: fresh)
+        precondition(controller.notices.isEmpty && controller.noticeTimers.isEmpty && controller.feedback.isEmpty)
+        try await phonePacket(["id": 89, "title": "Other", "messages": [], "revoked_token": fresh.uuidString])
+        try await wait { controller.chat?.export_token == nil }
+        precondition(controller.chat?.id == 88 && !controller.rows().contains(.export))
+
         // 5.1: the iPhone going away is reported, not a silent reset.
         phone.cancel()
         try await wait { controller.connection == nil }
@@ -239,6 +273,11 @@ extension Television {
         precondition(controller.chat?.messages == ["Synthetic article"])
         controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
         precondition(controller.chat == nil && controller.showingNews)
+        let token = UUID(), notice = UUID()
+        controller.receiveSharedChat(SharedChat(id: 99, topic_id: nil, title: "Test", messages: [],
+                                                appearance: nil, export_token: token))
+        precondition(controller.receiveAction(PhoneActionPacket(notice: notice, chat_token: token)))
+        let timer = controller.noticeTimers[token]
         let generation = controller.selectionGeneration
         let pending = Task<Void, Never> { }
         controller.pickerTask = pending
@@ -247,8 +286,11 @@ extension Television {
         precondition(controller.selectionGeneration != generation, "Old endpoint must be invalidated")
         precondition(controller.chats.isEmpty && controller.selected == nil, "Clear releases shared messages")
         precondition(controller.connection == nil, "Clear disconnects")
+        precondition(timer?.isCancelled == true && controller.noticeTimers.isEmpty && controller.notices.isEmpty)
+        precondition(controller.preferredRow == nil || controller.preferredRow == .connection)
         let result = ["passed": 34, "shared_history_jumps": true, "large_emoji_sizing": true, "large_emoji_preference": true,
                       "duplex_actions_on_loopback": true, "appearance_restored_on_new_controller": true,
+                      "grant_rotation_and_expiry": true, "appearance_accessibility": true,
                       "platform": "tvOS Simulator", "real_device_pairing": false] as [String: Any]
         let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("tv-session-result.json")

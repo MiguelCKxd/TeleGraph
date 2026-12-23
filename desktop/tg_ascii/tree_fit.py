@@ -12,6 +12,8 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
+from .text_layout import cluster_ends, iter_cluster_ends
+
 IMAGE_SPACE = 64  # avatar (30) + padding + tree indicator area
 BASE_WIDTH = 245  # column #0 as configured before 1.5
 TEXT_INSET = 36   # tree indicator area + padding when a row has no picture
@@ -53,13 +55,34 @@ def text_width(tree):
         # 5.1.1: the photo grows with «Tamaño de los chats» (30 px before).
         picture = vars(tree).get('_avatar_px')
         image_space = IMAGE_SPACE if picture is None else int(picture) + IMAGE_SPACE - 30
-        inset = image_space if _has_pictures(tree) else TEXT_INSET
+        inset = image_space if vars(tree).get('_reserve_avatar') or _has_pictures(tree) else TEXT_INSET
         return max(40, int(tree.winfo_width()) - _other_columns(tree) - inset)
     except (tk.TclError, TypeError, ValueError):
         return 200
 
 
 MAX_LINES = 3
+
+
+def _fit_prefix(face, text, width, suffix=''):
+    """Longest display cluster prefix fitting the line, without measuring every suffix."""
+    ends = cluster_ends(text)
+    low, high = 0, len(ends)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if face.measure(text[:ends[mid - 1]] + suffix) <= width:
+            low = mid
+        else:
+            high = mid - 1
+    return ends[low - 1] if low else 0
+
+
+def _shorten(face, text, width, keep=''):
+    suffix = '…' + keep
+    if keep and face.measure(suffix) > width:
+        return keep.strip()  # Keep the counter intact even in a very narrow pane.
+    cut = _fit_prefix(face, text, width, suffix)
+    return text[:cut].rstrip() + suffix
 
 
 def wrap_label(tree, label, width=None, max_lines=MAX_LINES, keep=''):
@@ -75,30 +98,32 @@ def wrap_label(tree, label, width=None, max_lines=MAX_LINES, keep=''):
     width = text_width(tree) if width is None else width
     if face.measure(label) <= width:
         return label
+    if max_lines == 1:
+        if keep and label.endswith(keep):
+            return _shorten(face, label[:-len(keep)], width, keep)
+        return _shorten(face, label, width)
     if keep and label.endswith(keep):
         full = _wrap(face, label, width)
         if len(full) <= max_lines:
             return '\n'.join(full)
         head = label[:len(label) - len(keep)]
-        low, high = 0, len(head)
+        ends = [0, *cluster_ends(head)]
+        low, high = 0, len(ends) - 1
         while low < high:  # Longest start of the name that still fits.
             middle = (low + high + 1) // 2
-            if len(_wrap(face, head[:middle].rstrip() + '…' + keep, width)) <= max_lines:
+            if len(_wrap(face, head[:ends[middle]].rstrip() + '…' + keep, width)) <= max_lines:
                 low = middle
             else:
                 high = middle - 1
-        return '\n'.join(_wrap(face, head[:low].rstrip() + '…' + keep, width))
+        return '\n'.join(_wrap(face, head[:ends[low]].rstrip() + '…' + keep, width))
     lines = _wrap(face, label, width)
     if len(lines) > max_lines:
         # Beyond three lines: ellipsis; hovering shows the complete text.
-        last = ' '.join(lines[max_lines - 1:])
-        while last and face.measure(last + '…') > width:
-            last = last[:-1]
-        lines = lines[:max_lines - 1] + [last.rstrip() + '…']
+        lines = lines[:max_lines - 1] + [_shorten(face, lines[max_lines - 1], width)]
     return '\n'.join(lines)
 
 
-def _wrap(face, label, width):
+def _wrap(face, label, width, limit=None):
     lines, current = [], ''
     for word in label.split(' '):
         candidate = word if not current else current + ' ' + word
@@ -107,12 +132,17 @@ def _wrap(face, label, width):
             continue
         if current:
             lines.append(current)
+            if limit and len(lines) >= limit:
+                return lines + [word]
         while face.measure(word) > width and len(word) > 1:
-            cut = len(word)
-            while cut > 1 and face.measure(word[:cut]) > width:
-                cut -= 1
+            cut = _fit_prefix(face, word, width)
+            if not cut:
+                # A cluster wider than the whole column must still make progress.
+                cut = cluster_ends(word)[0]
             lines.append(word[:cut])
             word = word[cut:]
+            if limit and len(lines) >= limit:
+                return lines + ([word] if word else [])
         current = word
     if current:
         lines.append(current)
@@ -129,15 +159,22 @@ def preview_lines(tree, text, width=None, lines=1):
         return ''
     if width is None:
         limit = 48 * max(1, lines)
-        return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
+        if len(text) <= limit:
+            return text
+        cut = 0
+        for offset in iter_cluster_ends(text):
+            if offset >= limit:
+                break
+            cut = offset
+        return text[:cut].rstrip() + '…'
     face = _measure(tree)['font']
-    wrapped = _wrap(face, text, max(20, width))
+    if lines == 1:
+        return text if face.measure(text) <= width else _shorten(face, text, width)
+    wrapped = _wrap(face, text, max(20, width), limit=lines)
     if len(wrapped) <= lines:
         return '\n'.join(wrapped)
-    last = ' '.join(wrapped[lines - 1:])
-    while last and face.measure(last + '…') > width:
-        last = last[:-1]
-    return '\n'.join(wrapped[:lines - 1] + [last.rstrip() + '…'])
+    last = _shorten(face, wrapped[lines - 1], width)
+    return '\n'.join(wrapped[:lines - 1] + [last])
 
 
 def reserve_lines(text, lines):

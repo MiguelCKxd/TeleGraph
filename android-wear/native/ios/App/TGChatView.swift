@@ -22,12 +22,23 @@ private struct TGScrollEdges: Equatable {
     var needsPageNow = false
 }
 
+/// The visible rect includes content under an overlaid composer. Use the same
+/// inset-adjusted end for tracking and for correcting the first estimated page.
+private enum TGHistoryEnd {
+    static func offset(content: CGFloat, height: CGFloat, inset: CGFloat) -> CGFloat {
+        content + inset - height
+    }
+}
+
 /// In a Mac window a wheel or Page Up animation has an absolute destination. Prepending
 /// messages during it moves that destination to a different message. Fetch immediately,
 /// then use the first pause to insert the page while there's still space above the reader.
 @MainActor private final class TGHistoryMotion {
     var anchor: (first: Int64, earliest: Int64, visible: Int64, point: UnitPoint)?
     var session: UUID?
+    var downRevision = 0
+    var placeholderDrag = false
+    var finishWhenIdle = false
     var tracking = false
     var scrolling = false
     var animating = false
@@ -127,13 +138,18 @@ private struct TGScrollTracking: ViewModifier {
         if #available(iOS 18.0, *) {
             content
                 .onScrollGeometryChange(for: TGScrollEdges.self) { geometry in
-                    let below = geometry.contentSize.height - geometry.visibleRect.maxY
+                    // SwiftUI reports a container already reduced by both insets.
+                    // visibleRect reaches under the composer, so discount its
+                    // bottom inset exactly once, including a docked keyboard.
+                    let below = TGHistoryEnd.offset(content: geometry.contentSize.height, height: geometry.visibleRect.maxY,
+                                                    inset: geometry.contentInsets.bottom)
                     // A Mac wheel can cover a whole window in one step. Start one window
                     // earlier once the reader actually leaves the bottom, never on open.
                     let height = geometry.visibleRect.height
+                    let viewport = TGMac.running ? height : geometry.containerSize.height
                     let lead: CGFloat = TGMac.running && below > height * 0.4 ? 2.5 : 1.5
                     return TGScrollEdges(top: geometry.visibleRect.minY <= 8, bottom: below <= 16,
-                                         far: below > max(160, geometry.visibleRect.height / 2),
+                                         far: below > max(160, viewport / 2),
                                          nearTop: geometry.visibleRect.minY <= height * lead,
                                          needsPageNow: TGMac.running && geometry.visibleRect.minY <= geometry.visibleRect.height * 0.4)
                 } action: { _, next in
@@ -199,11 +215,21 @@ private struct TGBottomAnchor: ViewModifier {
         }
     }
 
+    func finishOpening() {
+        guard let scroll, scroll.window != nil, !scroll.isTracking, !moving, scroll.bounds.height > 0 else { return }
+        let end = TGHistoryEnd.offset(content: scroll.contentSize.height, height: scroll.bounds.height,
+                                      inset: scroll.adjustedContentInset.bottom)
+        guard end.isFinite, end - scroll.contentOffset.y > 1 else { return }
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: end), animated: false)
+    }
+
     func check() {
         guard let scroll else { return }
         let moving = scroll.isDragging || scroll.isDecelerating
-        let below = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.contentOffset.y - scroll.bounds.height
-        let far = below > max(160, scroll.bounds.height / 2)
+        let below = TGHistoryEnd.offset(content: scroll.contentSize.height, height: scroll.bounds.height,
+                                        inset: scroll.adjustedContentInset.bottom) - scroll.contentOffset.y
+        let viewport = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+        let far = below > max(160, (TGMac.running ? scroll.bounds.height : viewport) / 2)
         if moving != last.moving || far != last.far {
             last = (moving, far)
             report?(moving, far)
@@ -653,6 +679,8 @@ struct TGConversationList<Row: View>: View {
 
     /// 5.1: down to the newest message: at once when it is loaded, after fetching it after going to an old one.
     private func down(_ proxy: ScrollViewProxy) {
+        motion.downRevision &+= 1
+        let request = motion.downRevision, session = conversation.readingSession, focus = conversation.focusRevision
         conversation.readingPoint = nil
         // 5.1: back first to where the reader went to a reply's original from.
         while let back = conversation.returnTo.popLast() {
@@ -674,7 +702,10 @@ struct TGConversationList<Row: View>: View {
             // 5.1 (C3-9): a long way up, the rows on the way were only estimated and the animated scroll stopped a
             // screen or more short: once it ends, the bottom again, without animation.
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(theme.reduceMotion ? 50 : 340))
+                do { try await Task.sleep(for: .milliseconds(theme.reduceMotion ? 50 : 340)) } catch { return }
+                guard request == motion.downRevision, motion.session == session, session == conversation.readingSession,
+                      focus == conversation.focusRevision, !moving, !gliding, !going, !motion.tracking,
+                      !probe.moving, probe.scroll?.isTracking != true, !conversation.detached else { return }
                 if !atBottom { proxy.scrollTo("bottom", anchor: .bottom) }
             }
         }
@@ -855,7 +886,13 @@ struct TGConversationList<Row: View>: View {
                 if !TGMac.running, width > 0 { historyWidth = width }
             }
             .onAppear { motion.session = conversation.readingSession }
-            .onDisappear { motion.session = nil }
+            .onDisappear {
+                motion.session = nil
+                motion.downRevision &+= 1
+                motion.placeholderDrag = false
+                motion.finishWhenIdle = false
+                probe.report = nil
+            }
             .task(id: historyWidth) { await restorePosition(proxy) }
             .modifier(TGBottomAnchor(follow: sizeAnchor, legacy: legacyAnchor))
             .onAppear {
@@ -863,7 +900,10 @@ struct TGConversationList<Row: View>: View {
                 probe.report = { moving, away in
                     let stopped = gliding && !moving
                     gliding = moving
-                    if moving, motion.session == conversation.readingSession { conversation.readingPoint = nil }
+                    if moving, motion.session == conversation.readingSession {
+                        motion.downRevision &+= 1
+                        conversation.readingPoint = nil
+                    }
                     if stopped { rememberPosition() }
                     if !atBottom { far = away }
                 }
@@ -876,7 +916,7 @@ struct TGConversationList<Row: View>: View {
                 // 5.1: and a chat opening with nothing to show yet: the list, the composer and this row are there
                 // from the first frame instead of a spinner over the whole screen.
                 if conversation.firstPage == .retry, !conversation.loading, conversation.messages.isEmpty {
-                    Button { conversation.retryFirstPage() } label: {
+                    Button { conversation.retryOpening() } label: {
                         TGHistoryEdge(text: conversation.store.t(conversation.firstPageFailed ? "La conexión falló durante la solicitud." : "Cargando..."), busy: false,
                                       action: conversation.store.t("Reintentar"))
                             .padding(8).frame(minHeight: 44)
@@ -884,10 +924,11 @@ struct TGConversationList<Row: View>: View {
                     .buttonStyle(.plain)
                 } else if conversation.loadingOlder || conversation.loading || conversation.firstPage == .waiting,
                           conversation.rowsEmpty {
-                    TGHistoryEdge(text: conversation.store.t(conversation.loadingOlder ? "Loading earlier messages…" : "Cargando..."),
-                                  busy: true)
-                        .padding(8).allowsHitTesting(false)
-                        .transition(.opacity)
+                    TGDelayedLoading {
+                        TGHistoryEdge(text: conversation.store.t(conversation.loadingOlder ? "Loading earlier messages…" : "Cargando..."),
+                                      busy: true)
+                            .padding(8).allowsHitTesting(false)
+                    }
                 }
             }
             .overlay(alignment: .top) {
@@ -940,11 +981,25 @@ struct TGConversationList<Row: View>: View {
             }, moving: { active in
                 moving = active
                 if active {
+                    motion.downRevision &+= 1
+                    motion.placeholderDrag = conversation.rowsEmpty
+                    guard !conversation.rowsEmpty else { return }
                     if motion.session == conversation.readingSession { conversation.readingPoint = nil }
                     interacted = true
                     settled = true
                     going = false
-                } else {
+                } else if motion.placeholderDrag {
+                    // The page can land between interacting and idle. An empty
+                    // drag must not save a spurious position or swallow unread.
+                    motion.placeholderDrag = false
+                    placeUnread(proxy)
+                    if motion.finishWhenIdle {
+                        motion.finishWhenIdle = false
+                        if !TGMac.running, !interacted, !going, conversation.focus == nil, !conversation.detached,
+                           conversation.pending.isEmpty, conversation.readingPoint?.id == nil,
+                           conversation.firstUnread == nil, !conversation.unreadPlaced { probe.finishOpening() }
+                    }
+                } else if !conversation.rowsEmpty {
                     rememberPosition()
                 }
             }))
@@ -952,7 +1007,7 @@ struct TGConversationList<Row: View>: View {
                 // Default anchoring handles the first frame. Correct a genuinely missed end once
                 // (a delayed composer on wide iPad), never after a drag or a jump.
                 do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
-                if !settled, !atBottom, !going, conversation.focus == nil, !conversation.unreadPlaced {
+                if !settled, !moving, !atBottom, !going, conversation.focus == nil, !conversation.unreadPlaced {
                     if #available(iOS 18.0, *) { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 settled = true
@@ -962,9 +1017,17 @@ struct TGConversationList<Row: View>: View {
             .task(id: !conversation.loading && !conversation.messages.isEmpty) {
                 guard #available(iOS 18.0, *), !conversation.loading, !conversation.messages.isEmpty else { return }
                 do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                guard !rebuilt, !interacted, !moving, !going, visible.ids.isEmpty,
+                if moving, motion.placeholderDrag { motion.finishWhenIdle = true; return }
+                guard !rebuilt, !interacted, !moving, !going, !motion.tracking, !motion.animating,
                       conversation.focus == nil, !conversation.detached, conversation.pending.isEmpty,
+                      conversation.readingPoint?.id == nil, conversation.firstUnread == nil,
                       !conversation.unreadPlaced else { return }
+                if !visible.ids.isEmpty {
+                    // LazyVStack may revise its estimated height after the first
+                    // anchor. Only the opening page may still follow this end.
+                    if !TGMac.running { probe.finishOpening() }
+                    return
+                }
                 rebuilt = true
                 await Task.yield()
                 guard !Task.isCancelled, !interacted, !going else { return }
@@ -972,13 +1035,19 @@ struct TGConversationList<Row: View>: View {
             }
             // 5.1: at the bottom of an old stretch the next page comes, as the earlier one does at the top.
             .task(id: TGNewerKey(armed: settled && atBottom && conversation.detached && !going && !conversation.loading,
-                                 last: conversation.messages.last?.id, failures: conversation.newerFailures)) {
-                guard settled, atBottom, conversation.detached, !going, !conversation.loadingNewer,
+                                 last: conversation.newerAfter, loading: conversation.loadingNewer, failures: conversation.newerFailures)) {
+                guard settled, atBottom, conversation.detached, !going, !conversation.loading, !conversation.loadingNewer,
+                      conversation.newerAfter != nil, conversation.threadRoot == nil,
                       conversation.newerFailures < Self.retries else { return }
+                let session = conversation.readingSession
                 if conversation.newerFailures > 0 {
                     do { try await Task.sleep(for: .seconds(1 << (conversation.newerFailures - 1))) } catch { return }
                 }
-                await Task { await conversation.newer() }.value
+                guard !Task.isCancelled, motion.session == session else { return }
+                await Task {
+                    guard motion.session == session, conversation.readingSession == session, atBottom, !going else { return }
+                    await conversation.newer()
+                }.value
             }
             // While the chat opens on the messages it showed last time, `older()` waits for the first page.
             .task(id: TGEarlierKey(armed: wantsEarlier, first: conversation.messages.first?.id,
@@ -1300,8 +1369,8 @@ extension View {
     /// Opens the conversation of `peer` while this screen shows it; closes it when the screen goes
     /// (its text stays as the draft), not while the chat's profile covers it.
     func tgConversation(_ conversation: TGConversation, peer: Int64, topic: TGForumTopic? = nil, covered: Bool = false) -> some View {
-        modifier(TGConversationHold(conversation: conversation, target: "\(peer)/\(topic?.id ?? 0)", covered: covered) {
-            conversation.open(peer, topic: topic)
+        modifier(TGConversationHold(conversation: conversation, target: "\(peer)/\(topic?.id ?? 0)", covered: covered) { life in
+            life.previewVisit = conversation.openVisit(peer, topic: topic, returning: life.previewVisit)
         } close: {
             // A post's comments opened over the channel have its id until the core answers: they stay.
             if conversation.peer == peer, conversation.topic?.id == topic?.id, conversation.discussion == nil {
@@ -1312,7 +1381,7 @@ extension View {
 
     /// Phase 3j: the same for a channel post's comments (`source` is the channel).
     func tgComments(_ conversation: TGConversation, source: Int64, post: Int64, channel: String, covered: Bool = false) -> some View {
-        modifier(TGConversationHold(conversation: conversation, target: "\(source)/comments/\(post)", covered: covered) {
+        modifier(TGConversationHold(conversation: conversation, target: "\(source)/comments/\(post)", covered: covered) { _ in
             conversation.openComments(source, post: post, channel: channel)
         } close: {
             if conversation.discussion?.source == source, conversation.discussion?.post == post { conversation.close() }
@@ -2961,6 +3030,7 @@ struct TGCornerRoom: ViewModifier {
 struct TGNewerKey: Hashable {
     let armed: Bool
     let last: Int64?
+    let loading: Bool
     let failures: Int
 }
 
@@ -3831,21 +3901,25 @@ struct TGKeyboardHold: ViewModifier {
     @Environment(\.tgTheme) private var theme
     @State private var ending: Task<Void, Never>?
 
+    @State private var host = TGKeyboardHost()
+
     func body(content: Content) -> some View {
         content
+            .background { TGKeyboardAnchor(host: host) }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-                guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-                      let window = Self.window() else { return }
-                let frame = window.convert(end, from: window.screen.coordinateSpace)
-                // A floating or undocked keyboard (iPad) does not push the screen up: it counts as down.
-                let docked = frame.maxY >= window.bounds.maxY - 1 && frame.width >= window.bounds.width - 1
-                lift = docked ? max(0, window.bounds.maxY - frame.minY - window.safeAreaInsets.bottom) : 0
+                let next: CGFloat
+                if let (frame, window) = host.frame(note) {
+                    next = TGKeyboardFootprint.lift(frame, in: window.bounds, safeBottom: window.safeAreaInsets.bottom)
+                } else { next = 0 }
+                if next != lift { lift = next }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                guard let (frame, window) = host.frame(note), TGKeyboardFootprint.docked(frame, in: window.bounds) else { return }
                 // The keyboard is on its way back: the hold ends when it is up (keyboardDidShow), not by the timer.
                 ending?.cancel()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                if lift != 0 { lift = 0 }
                 // The keyboard went down with no panel standing in for it (it had stayed beside one): the composer
                 // follows it down. Read once it is down, when whether a panel is up is surely known.
                 guard hold > 0, !toolOpen else { return }
@@ -3890,11 +3964,6 @@ struct TGKeyboardHold: ViewModifier {
                 if hold > 0 { hold = 0 }
             }
     }
-
-    @MainActor private static func window() -> UIWindow? {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        return windows.first(where: \.isKeyWindow) ?? windows.first
-    }
 }
 
 @available(iOS 17.0, *)
@@ -3928,6 +3997,26 @@ struct TGKeyboardHeld: ViewModifier {
     }
 }
 
+/// Only defer transient overlays, never the request, content, retry or error.
+/// A warm opening should have no spinner flashing through its navigation animation.
+@available(iOS 17.0, *)
+struct TGDelayedLoading<Indicator: View>: View {
+    @ViewBuilder let indicator: () -> Indicator
+    @State private var waiting = true
+
+    var body: some View {
+        ZStack {
+            if !waiting { indicator() }
+        }
+        .task {
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            if !Task.isCancelled { waiting = false }
+        }
+        .onDisappear { waiting = true }
+        .transition(.identity)
+    }
+}
+
 /// 5.1: a chat whose conversation is not open yet (or still another chat's, while a back swipe is undecided): the list's
 /// place, empty, with the loading row where the list draws it, so nothing moves when the messages come.
 @available(iOS 17.0, *)
@@ -3938,7 +4027,9 @@ struct TGOpeningList: View {
         Color.clear
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .top) {
-                TGHistoryEdge(text: store.t("Cargando..."), busy: true).padding(8).allowsHitTesting(false)
+                TGDelayedLoading {
+                    TGHistoryEdge(text: store.t("Cargando..."), busy: true).padding(8).allowsHitTesting(false)
+                }
             }
     }
 }

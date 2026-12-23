@@ -60,7 +60,8 @@ static NSNumber *recipient(NSDictionary *scope) {
 
 static BOOL privateScope(NSDictionary *scope) {
     NSDictionary *custom = [scope[@"custom"] isKindOfClass:NSDictionary.class] ? scope[@"custom"] : nil;
-    return scope[@"p"] || scope[@"encryption_id"] || custom[@"encryption_id"] ||
+    return scope[@"p"] || scope[@"encryption_id"] || custom[@"encryption_id"] || custom[@"p"] ||
+        privateKey(custom[@"loc_key"]) || privateKey(custom[@"loc-key"]) || privateKey(custom[@"title-loc-key"]) ||
         privateKey(scope[@"loc_key"]) || privateKey(scope[@"loc-key"]) || privateKey(scope[@"title-loc-key"]);
 }
 
@@ -284,7 +285,7 @@ static void removeDeleted(NSNumber *account, NSNumber *peer, NSArray *messages, 
 // delivered snapshot. Prefer the actual remote with the communication provider,
 // then the original active alert. Resolve ties consistently in concurrent callbacks.
 static void reconcileNotices(UNUserNotificationCenter *center, NSArray<UNNotification *> *items) {
-    NSMutableDictionary *winners = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSArray *, UNNotification *> *winners = [NSMutableDictionary dictionary];
     NSMutableArray *redundant = [NSMutableArray array], *originals = nil;
     NSMutableDictionary *providers = nil;
     for (UNNotification *item in items) {
@@ -491,7 +492,20 @@ static UNNotificationContent *markSenderPhoto(UNNotificationContent *provided, I
     [center getDeliveredNotificationsWithCompletionHandler:^(NSArray *items) {
         BOOL originalVisible = NO;
         for (UNNotification *item in items) {
-            if (!remoteRequest(item.request)) continue;
+            if (!remoteRequest(item.request)) {
+                UNNotificationRequest *old = item.request;
+                if ([old.identifier isEqual:request.identifier] && [identity isEqual:deliveredIdentity(old)]) {
+                    // Replayed updates on resume can submit the same active card
+                    // twice. Allow an edit, category change or better photo silently.
+                    if ([old.content.title isEqual:request.content.title] && [old.content.body isEqual:request.content.body] &&
+                        [old.content.categoryIdentifier isEqual:request.content.categoryIdentifier] &&
+                        (hasSenderPhoto(old.content) || !hasSenderPhoto(request.content))) {
+                        submit(YES,NO); return;
+                    }
+                    originalVisible = YES;
+                }
+                continue;
+            }
             if ([identity isEqual:verifiedComparisonIdentity(item.request)]) { submit(YES,NO); return; }
             if (actionableLocal(request) && [identity isEqual:providerIdentityForContent(item.request.content)]) {
                 if (preferProvider(item.request.content,request.content)) { submit(YES,NO); return; }
@@ -581,7 +595,12 @@ static UNNotificationContent *markSenderPhoto(UNNotificationContent *provided, I
         NSDictionary *attributes = @{NSFontAttributeName: [UIFont systemFontOfSize:words.count > 1 ? 48 : 54 weight:UIFontWeightMedium],
                                      NSForegroundColorAttributeName: UIColor.whiteColor};
         CGSize size = [letters sizeWithAttributes:attributes];
-        [letters drawAtPoint:CGPointMake((128-size.width)/2, (128-size.height)/2) withAttributes:attributes];
+        // Uppercasing a single grapheme can produce several wide letters.
+        // Leave an inset for the circular crop and keep ordinary initials at 1:1.
+        CGFloat scale = 112 / MAX(112, MAX(size.width, size.height));
+        CGContextTranslateCTM(context.CGContext, 64, 64);
+        CGContextScaleCTM(context.CGContext, scale, scale);
+        [letters drawAtPoint:CGPointMake(-size.width/2, -size.height/2) withAttributes:attributes];
     }];
 }
 

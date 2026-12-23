@@ -253,7 +253,8 @@ dialog:not([open]) { display: none; }
 .row.on { background: var(--selected); }
 .preview-bar { flex: none; display: flex; align-items: center; gap: .5em; padding: .3em .7em; font-size: .85em;
   background: var(--panel); border-bottom: 1px dashed var(--text); color: var(--muted); }
-.preview-bar span { flex: 1; }
+.preview-bar > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#preview-bar .btn { max-width: 55%; white-space: normal; overflow-wrap: anywhere; }
 .msg { transition: transform .18s ease-out; }
 .msg.swipe-ready { box-shadow: inset -3px 0 0 var(--text); }
 .sheet.form { display: flex; flex-direction: column; gap: .35em; padding-left: .8em; padding-right: .8em; }
@@ -399,7 +400,17 @@ dialog:not([open]) { display: none; }
 .media-viewer .stage:not(.photo-stage) { touch-action: pan-y; }
 .media-viewer .photo-stage { overscroll-behavior: contain; }
 .photo-stage img { will-change: transform; transform-origin: center; }
-.gallery-bar .btn { min-inline-size: 2.65em; min-block-size: 2.65em; }
+/* Six actions share the gallery bar. Keep all of them reachable with large type. */
+.bar.gallery-bar {
+  flex-wrap: wrap; gap: 0 clamp(0px, calc(5vw - 14px), .35em);
+  padding-left: max(4px, var(--safe-left)); padding-right: max(4px, var(--safe-right));
+}
+.gallery-bar .btn { min-inline-size: max(44px, min(2.65em, 13vw)); min-block-size: 44px; padding-inline: 0; }
+@media (max-width: 430px) {
+  .bar.gallery-bar { justify-content: space-between; }
+  .gallery-bar .title { order: -1; flex: 0 0 100%; text-align: center; }
+  .bar.gallery-bar .btn { min-height: max(44px, var(--ui-button-height, 44px)); padding-block: .2em; }
+}
 .gallery-bar .btn::before, .gallery-bar .btn::after { content: none; }
 .media-viewer .caption { max-block-size: 20%; overflow-y: auto; }
 .media-viewer .gallery-jump { flex: none; background: var(--panel); min-block-size: max(44px, 2.75em); }
@@ -1319,8 +1330,12 @@ button.tool-item:focus-visible, button.tool-item:hover { background:var(--select
 .large-type #composer-line .composer-prompt {
   inset-inline:calc(min(.6em,2vw) + 1px); inset-block-start:50%; transform:translateY(-50%); font-size:clamp(15px,5vw,24px);
 }
-@media (max-width:420px) {
-  .large-type .conversation-header { font-size:clamp(16px,6vw,24px); }
+@media (max-width:420px), (max-height:520px) {
+  .large-type .conversation-header {
+    --chat-bar-size: clamp(16px,6vw,24px);
+    font-size: var(--chat-bar-size);
+    --bar-control: max(var(--ui-button-height, 44px), calc(var(--chat-bar-size) * 2.6));
+  }
 }
 @media (min-width:880px) {
   .telegram-tools.sheet { margin-inline-start:auto; max-width:32rem; }
@@ -1331,7 +1346,6 @@ button.tool-item:focus-visible, button.tool-item:hover { background:var(--select
 }
 .composer textarea { max-height:min(9em,calc(var(--viewport-height,100vh) * .38)); }
 @media (max-height:520px) {
-  .large-type .conversation-header { font-size:clamp(16px,6vw,24px); }
   .large-type #composer-line textarea { min-height:max(44px,1.65em);padding-block:.12em; }
 }
 @media (max-height:820px) { .large-type .chat-jumps { flex-direction:row-reverse; } }
@@ -1396,12 +1410,12 @@ html[data-hide-list-badges] #tabs .folder-unread { display:none; }
    Fade from the same grey as the header while the last pinned row passes it. */
 .chat-list-scroll { overflow-anchor:none; }
 .chat-list-header.bar, .chat-list-header.search, .chat-list-header.tabs { border-bottom-color:transparent; }
-html:is([data-list-blur],[data-list-gradient]) .chat-list-scroll > #chatlist::before {
+html:is([data-list-blur],[data-list-gradient]) .chat-list-scroll > .chat-list-edge {
   top:var(--folder-height,0px); opacity:var(--list-fade,0); height:2.1em; margin-bottom:-2.1em;
   background:linear-gradient(rgba(var(--pin-rgb),var(--pin-coverage,0)),rgba(var(--pin-rgb),var(--pin-coverage,0))),
     var(--ui-panel,var(--panel));
 }
-html[data-list-blur]:not([data-list-gradient]) .chat-list-scroll > #chatlist::before {
+html[data-list-blur]:not([data-list-gradient]) .chat-list-scroll > .chat-list-edge {
   background:transparent;
 }
 html[data-list-blur] .chat-list-scroll > #tabs:not(:empty) {
@@ -1409,7 +1423,7 @@ html[data-list-blur] .chat-list-scroll > #tabs:not(:empty) {
 }
 @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
   @media not all and (prefers-reduced-transparency:reduce) {
-    html[data-list-blur][data-list-gradient] .chat-list-scroll > #chatlist::before {
+    html[data-list-blur][data-list-gradient] .chat-list-scroll > .chat-list-edge {
       background:linear-gradient(rgba(var(--pin-rgb),var(--pin-coverage,0)),transparent),
         color-mix(in srgb,var(--ui-panel,var(--panel)) 50%,transparent);
     }

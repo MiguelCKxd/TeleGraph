@@ -583,6 +583,12 @@ struct TGModernSharedScreen: View {
         .padding(.top, 6)
     }
 
+    private var retryPage: some View {
+        Button(store.t("Retry")) { Task { await model.more() } }
+            .buttonStyle(TGModernSecondaryButtonStyle())
+            .frame(minHeight: 44)
+    }
+
     @ViewBuilder private var content: some View {
         if model.kind == "saved" {
             TGSavedHistory(store: store, peer: model.peer, modern: true) { openMessage($0, $1, nil) }
@@ -598,19 +604,21 @@ struct TGModernSharedScreen: View {
                             TGSharedCell(store: store, peer: model.peer, message: item, modern: true)
                                 .onTapGesture { tgPresentViewer($viewer, model.viewer(item, title: name)) }
                                 .accessibilityAddTraits(.isButton)
-                                .onAppear { if item.id == items.last?.id { Task { await model.more() } } }
+                                .onAppear { if !model.failed, item.id == items.last?.id { Task { await model.more() } } }
                         }
                     }
                     if model.loading { ProgressView().tint(theme.muted).padding(12) }
+                    else if model.failed { retryPage.padding(12) }
                 }
             } else {
                 List {
                     ForEach(items) { item in
                         row(item)
                             .listRowBackground(theme.panel)
-                            .onAppear { if item.id == items.last?.id { Task { await model.more() } } }
+                            .onAppear { if !model.failed, item.id == items.last?.id { Task { await model.more() } } }
                     }
                     if model.loading { ProgressView().tint(theme.muted).frame(maxWidth: .infinity).listRowBackground(Color.clear) }
+                    else if model.failed { retryPage.listRowBackground(Color.clear) }
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)

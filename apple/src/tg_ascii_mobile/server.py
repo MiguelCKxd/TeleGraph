@@ -350,6 +350,14 @@ class Server:
             return await self.respond(writer, 400, b'')
         try:
             window_account = headers.get('x-tg-window-account', query.get('window_account'))
+            # Reading a request body yields to account switches. Recheck at dispatch time.
+            if (window_account is not None and window_account != self.core.account and
+                    name not in ('state', 'strings', 'unlock', 'unlock_biometric', 'app_visible')):
+                return await self.respond(writer, 403, b'account')
+            if name == 'close' and window_account is not None:
+                if params.get('account', window_account) != window_account:
+                    return await self.respond(writer, 403, b'account')
+                params['account'] = window_account
             if name == 'state' and window_account is not None:
                 params['window_account'] = window_account
             if name in ('native_dialog', 'news_page'):
@@ -599,6 +607,11 @@ class Server:
             return task.result()
         finally:
             task.readers -= 1
+            if task.done() and self.story_downloads.get(key) is task:
+                # A failed first range is not a cache hit for the next tap.
+                if task.cancelled() or task.exception() is not None or not task.result()[1]:
+                    self.story_downloads.pop(key)
+                    task.expiry.cancel()
             if not task.readers and not task.done():
                 # Closing one range must preserve another reader, but an
                 # abandoned viewer must not consume a download slot for 120s.

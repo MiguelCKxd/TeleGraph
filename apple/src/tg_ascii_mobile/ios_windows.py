@@ -232,7 +232,9 @@ def install(app):
             # because UIKit can discard it before WKWebView dispatches pagehide.
             if entry and entry[1] is not None and entry[2] is not None and account_of(entry[3]) == core.account:
                 import asyncio
-                asyncio.run_coroutine_threadsafe(core.api_close(entry[2], window=True), core.loop)
+                # Switching accounts can race the hop from UIKit to the core.
+                close = core.api_close(entry[2], window=True, account=account_of(entry[3]))
+                asyncio.run_coroutine_threadsafe(close, core.loop)
 
     class TGSceneRouter(ObjCClass('NSObject')):
         @objc_method

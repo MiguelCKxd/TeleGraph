@@ -261,6 +261,21 @@ struct TGMenuGeometry {
     let menu: CGRect
     let scale: CGFloat
 
+    /// The lifted drawing lives above the keyboard and navigation bar. Clip it
+    /// back to the *visible* slice of the source, also when the cell has moved
+    /// or reflowed. A recycled, detached or offscreen cell has no landing.
+    static func landing(drawing: CGSize, frame: CGRect, viewport: CGRect) -> (crop: CGRect, scale: CGSize)? {
+        guard drawing.width > 0, drawing.height > 0, !frame.isEmpty, !viewport.isEmpty,
+              frame.minX.isFinite, frame.minY.isFinite, !frame.isInfinite else { return nil }
+        let visible = frame.intersection(viewport)
+        guard !visible.isEmpty else { return nil }
+        let sx = frame.width / drawing.width, sy = frame.height / drawing.height
+        guard sx > 0, sy > 0, sx.isFinite, sy.isFinite else { return nil }
+        let crop = CGRect(x: (visible.minX - frame.minX) / sx, y: (visible.minY - frame.minY) / sy,
+                          width: visible.width / sx, height: visible.height / sy)
+        return (crop, CGSize(width: sx, height: sy))
+    }
+
     /// `whole`: the system menu cannot scroll in a short space, so it keeps its full height (the message moves up).
     init(source: CGRect, bounds: CGRect, actions: CGSize, reactions: Bool, right: Bool, whole: Bool = false) {
         let gap = min(8, bounds.height / 12)
@@ -561,6 +576,13 @@ private final class TGMenuOverlay: UIView {
 
 @available(iOS 17.0, *)
 @MainActor final class TGMessageMenuHost: NSObject, ObservableObject, UIContextMenuInteractionDelegate {
+    /// Classic installs the overlay directly on the source window.
+    /// Esc should not search another scene or walk every message view.
+    static func closeMenu(in window: UIWindow?) -> Bool {
+        guard let panel = window?.subviews.last(where: { $0 is TGMenuOverlay && !$0.isHidden }) else { return false }
+        return panel.accessibilityPerformEscape()
+    }
+
     private let anchors = NSHashTable<TGMenuSource.Anchor>.weakObjects()
     /// 4.3: Moderno opens the system's own menu, as in 4.2 (point 3 of 4.0.2); Clásico keeps its own panel.
     private lazy var interaction = UIContextMenuInteraction(delegate: self)
@@ -646,6 +668,44 @@ private final class TGMenuOverlay: UIView {
         present(anchor)
     }
 
+    /// Shared by both menu styles. Never fly to a stale frame if the original
+    /// row disappears or moves to another scene during the interaction.
+    private static func position(_ bubble: UIScrollView, mask: UIView, drawing: CGRect, layout: TGMenuGeometry,
+                                 overflow: CGFloat, anchor: TGMenuSource.Anchor?, message: Int64,
+                                 window: UIWindow, expanded: Bool) -> CGRect {
+        var target = layout.bubble
+        var transform = CGAffineTransform(scaleX: layout.scale, y: layout.scale)
+        var crop = drawing
+        var visible = expanded
+        if !expanded, let anchor, anchor.window === window, anchor.source?.link.id == message {
+            var viewport = window.bounds.inset(by: window.safeAreaInsets)
+            if let list = anchor.scroll, anchor.isDescendant(of: list) {
+                viewport = viewport.intersection(list.convert(list.bounds.inset(by: list.adjustedContentInset), to: window))
+            }
+            let keyboard = window.keyboardLayoutGuide.layoutFrame
+            if !viewport.isEmpty, keyboard.intersects(viewport), keyboard.maxY >= viewport.maxY - 1 {
+                viewport.size.height = max(0, keyboard.minY - viewport.minY)
+            }
+            let frame = anchor.convert(anchor.bounds, to: window)
+            if let landing = TGMenuGeometry.landing(drawing: drawing.size, frame: frame, viewport: viewport) {
+                target = frame
+                transform = CGAffineTransform(scaleX: landing.scale.width, y: landing.scale.height)
+                crop = landing.crop
+                visible = true
+            }
+        }
+        // Without a destination, fade the current slice in place. Restoring
+        // the full drawing here would briefly uncover a long message.
+        guard visible else { bubble.alpha = 0; return target }
+        bubble.center = CGPoint(x: target.midX, y: target.midY)
+        bubble.bounds = expanded ? CGRect(x: 0, y: overflow, width: drawing.width,
+                                          height: layout.bubble.height / layout.scale) : drawing
+        bubble.transform = transform
+        bubble.alpha = 1
+        mask.frame = crop
+        return target
+    }
+
     @objc private func closePreview() { finish() }
     @objc private func closeNativePreview() { dismiss() }
 
@@ -657,7 +717,8 @@ private final class TGMenuOverlay: UIView {
     }
 
     func dismiss() {
-        if native != nil {
+        if let native {
+            native.pending = nil
             interaction.dismissMenu()
             closeNative()
         }
@@ -687,7 +748,7 @@ private final class TGMenuOverlay: UIView {
     }
 
     private func present(_ anchor: TGMenuSource.Anchor) {
-        guard overlay == nil, let source = anchor.source, let window = anchor.window else { return }
+        guard overlay == nil, native == nil, let source = anchor.source, let window = anchor.window else { return }
         let content = source.link.content()
         TGAlbumTile.pressed = nil
         let store = content.store, conversation = content.conversation, message = content.message
@@ -708,7 +769,7 @@ private final class TGMenuOverlay: UIView {
             else { window.endEditing(true) }
         }
         let account = conversation.account, peer = conversation.peer, thread = conversation.threadRoot
-        guard !store.locked, !visible.isEmpty, safe.width > 40, safe.height > 60,
+        guard !store.locked, !visible.isEmpty, !safe.isNull, safe.width > 40, safe.height > 60,
               content.matches(conversation.messages), !content.actions.isEmpty || !message.service else { return }
         current = {
             !store.locked && conversation.account == account && conversation.peer == peer &&
@@ -793,21 +854,9 @@ private final class TGMenuOverlay: UIView {
             guard let panel else { return }
             panel.blur.effect = expanded ? effect : nil
             panel.shade.alpha = expanded ? 1 : 0
-            // The chat may have followed a new message while the overlay was up.
-            var home = origin, crop = visible
-            if !expanded, let anchor, anchor.window != nil, anchor.source?.link.id == message.id {
-                home = anchor.convert(anchor.bounds, to: panel)
-                if let list = anchor.scroll { crop = home.intersection(list.convert(list.bounds, to: panel)) }
-            }
-            let target = expanded ? layout.bubble : home
-            bubble.center = CGPoint(x: target.midX, y: target.midY)
-            bubble.bounds = expanded ? CGRect(x: 0, y: overflow, width: origin.width, height: visibleHeight) : drawing.frame
-            let factor = expanded ? layout.scale : home.width / origin.width
-            bubble.transform = CGAffineTransform(scaleX: factor, y: factor)
-            bubble.alpha = expanded || (anchor?.window != nil && !crop.isEmpty) ? 1 : 0
-            // The scroll view itself clips the expanded viewport. Its mask must move with
-            // the content while reading, so the complete drawing is available when expanded.
-            mask.frame = expanded || crop.isEmpty ? drawing.frame : crop.offsetBy(dx: -home.minX, dy: -home.minY)
+            let home = Self.position(bubble, mask: mask, drawing: drawing.frame, layout: layout,
+                                     overflow: overflow, anchor: anchor, message: message.id,
+                                     window: window, expanded: expanded)
             for (view, rect, edge) in [(bar, layout.bar, home.minY), (actions, layout.menu, home.maxY)] {
                 view.center = expanded ? CGPoint(x: rect.midX, y: rect.midY) : CGPoint(x: home.midX, y: edge)
                 view.transform = expanded ? .identity : CGAffineTransform(scaleX: 0.04, y: 0.04)
@@ -1072,15 +1121,22 @@ extension TGMessageMenuHost: UIGestureRecognizerDelegate {
         if let animator, !still {
             animator.addAnimations { menu.animate(false); menu.blur.effect = nil }
             animator.addCompletion(finish)
-            // UIKit may interrupt the completion during a resize or another presentation.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { finish() }
-        } else { finish() }
+            self.ensureFinish(menu)
+        } else {
+            // Even without an animator UIKit can deliver UIAction after this
+            // callback. Keep the menu alive until that event has completed.
+            DispatchQueue.main.async { finish() }
+        }
     }
 
     private func actions(for menu: TGNativeMenu) -> UIMenu {
         menu.content.menu(read: menu.read, perform: { [weak self, weak menu] work in
-            guard let self, let menu, self.native === menu, menu.valid() else { return }
-            work()
+            // UIAction can arrive on either side of willEndFor. UIKit already
+            // dismisses it. Wait for the lifted bubble to return before opening
+            // a keyboard, sheet or another screen, just as for reactions.
+            guard let self, let menu, self.native === menu, menu.pending == nil, menu.valid() else { return }
+            menu.pending = work
+            self.ensureFinish(menu)
         }, packLabel: menu.packLabel)
     }
 
@@ -1117,6 +1173,11 @@ extension TGMessageMenuHost: UIGestureRecognizerDelegate {
         guard let menu = native, menu.pending == nil, !menu.ending else { return }
         menu.pending = work
         interaction.dismissMenu()
+        ensureFinish(menu)
+    }
+
+    // UIKit may omit willEndFor or interrupt the completion during a resize.
+    private func ensureFinish(_ menu: TGNativeMenu) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self, weak menu] in
             if let menu { self?.finishNative(menu) }
         }
@@ -1170,7 +1231,7 @@ extension TGMessageMenuHost: UIGestureRecognizerDelegate {
             if available >= 152 { safe.size.height = available } else { window.endEditing(true) }
         }
         let account = conversation.account, peer = conversation.peer, thread = conversation.threadRoot
-        guard !store.locked, !visible.isEmpty, safe.width > 40, safe.height > 60,
+        guard !store.locked, !visible.isEmpty, !safe.isNull, safe.width > 40, safe.height > 60,
               content.matches(conversation.messages), !content.actions.isEmpty || !message.service else { return nil }
         let valid = {
             !store.locked && conversation.account == account && conversation.peer == peer &&
@@ -1239,6 +1300,9 @@ extension TGMessageMenuHost: UIGestureRecognizerDelegate {
         bubble.showsVerticalScrollIndicator = overflow > 0.5
         bubble.addSubview(drawing)
         root.addSubview(bubble)
+        let mask = UIView()
+        mask.backgroundColor = .black
+        bubble.mask = mask
         let bar = host(TGQuickReactions(store: store, conversation: conversation, message: message.albumReactor,
             modern: true, expand: content.chat.kind != "secret", choose: { [weak self] value in
                 self?.choose { Task { await conversation.react(message.albumReactor.id, value) } }
@@ -1258,15 +1322,9 @@ extension TGMessageMenuHost: UIGestureRecognizerDelegate {
         window.addSubview(target)
         still = theme.reduceMotion || UIAccessibility.isReduceMotionEnabled
         let animate: (Bool) -> Void = { [weak anchor] expanded in
-            var home = origin
-            if !expanded, let anchor, anchor.window != nil, anchor.source?.link.id == message.id {
-                home = anchor.convert(anchor.bounds, to: window)
-            }
-            let goal = expanded ? layout.bubble : home
-            bubble.center = CGPoint(x: goal.midX, y: goal.midY)
-            bubble.bounds = expanded ? CGRect(x: 0, y: overflow, width: origin.width, height: visibleHeight) : drawing.frame
-            let factor = expanded ? layout.scale : home.width / origin.width
-            bubble.transform = CGAffineTransform(scaleX: factor, y: factor)
+            let home = Self.position(bubble, mask: mask, drawing: drawing.frame, layout: layout,
+                                     overflow: overflow, anchor: anchor, message: message.id,
+                                     window: window, expanded: expanded)
             bar.center = expanded ? CGPoint(x: layout.bar.midX, y: layout.bar.midY) : CGPoint(x: home.midX, y: home.minY)
             bar.transform = expanded ? .identity : CGAffineTransform(scaleX: 0.04, y: 0.04)
             bar.alpha = expanded ? 1 : 0
@@ -1408,8 +1466,8 @@ final class TGSecondaryClicks: NSObject, UIContextMenuInteractionDelegate {
             }
             if let selected {
                 DispatchQueue.main.async { [weak selected, weak window] in
-                    guard let window, selected?.window === window else { return }
-                    selected?.action?()
+                    guard let window, let selected, selected.area(at: location, in: window) != nil else { return }
+                    selected.action?()
                 }
             }
         }

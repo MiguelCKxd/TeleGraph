@@ -129,8 +129,20 @@ class TGStore(val scope: CoroutineScope) {
         actions.add("$account/$section/$action/$peer/$id")
         return !reject
     }
-    fun newsKept(account: String, section: String): Any = JSONObject()
-    fun newsSettings(account: String, details: Boolean): Any = JSONObject()
+    var blockCache: CompletableDeferred<Unit>? = null
+    var blockSettings: CompletableDeferred<Unit>? = null
+    var cacheReads = 0
+    val settingsReads = mutableListOf<Boolean>()
+    suspend fun newsKept(account: String, section: String): Any {
+        cacheReads++
+        blockCache?.await()
+        return JSONObject()
+    }
+    suspend fun newsSettings(account: String, details: Boolean): Any {
+        settingsReads.add(details)
+        blockSettings?.await()
+        return JSONObject()
+    }
     suspend fun newsUpdate(account: String, changes: JSONObject): Any {
         if (changes.has("section")) blockSelection?.await()
         check(!reject)
@@ -154,6 +166,27 @@ class TGStore(val scope: CoroutineScope) {
 fun main() = runBlocking {
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     try {
+        // Warm-up, reconnect, opening News and opening detailed settings simultaneously.
+        val busy = TGStore(tasks)
+        val feed = TGNews.feed(busy)
+        val cache = CompletableDeferred<Unit>().also { busy.blockCache = it }
+        val preferences = CompletableDeferred<Unit>().also { busy.blockSettings = it }
+        val warm = launch { TGNews.warm(busy) }
+        withTimeout(2000) { while (busy.cacheReads == 0 || busy.settingsReads.isEmpty()) yield() }
+        val visits = List(8) { launch { feed.appear() } }
+        repeat(8) { TGNews.resume(busy) }
+        val details = List(3) { launch { feed.syncSettings(details = true) } }
+        repeat(3) { yield() }
+        check(busy.cacheReads == 1 && busy.settingsReads == listOf(false))
+        preferences.complete(Unit)
+        cache.complete(Unit)
+        (visits + details + warm).joinAll()
+        check(busy.settingsReads == listOf(false,true) && busy.cacheReads == 1)
+        check(busy.reads.size == 1 && feed.state.value.page.items.size == 3)
+        check(feed.state.value.settings.details && !feed.state.value.page.loading)
+        // No time-based cache. A later visit still asks for current settings.
+        feed.appear()
+        check(busy.settingsReads.size == 3 && busy.reads.size == 1)
         val store = TGStore(tasks)
         val news = TGNews.feed(store)
         store.openNewsSettings()

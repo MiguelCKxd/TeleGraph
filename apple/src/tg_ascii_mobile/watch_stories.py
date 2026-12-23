@@ -75,6 +75,6 @@ async def watch_stories_request(client, request, text=str, account=None):
             raise ValueError('Invalid reaction')
         return await actions.react(client, peer, ident, emoji)
     if op == 'story_reply':
-        await actions.reply(client, peer, ident, str(request.get('text') or '')[:4096])
+        await actions.reply(client, peer, ident, str(request.get('text') or ''))
         return {'ok': True}
     raise ValueError('op')

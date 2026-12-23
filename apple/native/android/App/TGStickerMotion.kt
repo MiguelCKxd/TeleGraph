@@ -24,8 +24,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -190,15 +188,14 @@ private object StickerMotion {
     }
 }
 
+// A panel may contain hundreds of animated emoji. The window already observes both settings.
+internal val LocalTGStickerMotion = compositionLocalOf { false }
+
 @Composable
 internal fun stickerFrame(store: TGStore, url: String, size: Int = 64): State<ImageBitmap?> {
     val view = LocalView.current
-    val enabled by remember(store) {
-        store.state.map { it.animatedEmoji && !it.locked }.distinctUntilChanged()
-    }.collectAsState(store.state.value.let { it.animatedEmoji && !it.locked })
     val window = LocalWindowInfo.current
-    // 5.1: still in Battery Saver too, as Telegram.
-    val play = enabled && !LocalTGTheme.current.reduceMotion && !rememberTGSaving().battery
+    val play = LocalTGStickerMotion.current
     return key(url, play, size) {
         produceState<ImageBitmap?>(null) {
             if (!play) return@produceState

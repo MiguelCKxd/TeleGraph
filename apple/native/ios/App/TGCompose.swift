@@ -1159,7 +1159,7 @@ struct TGPollBox: View {
     /// A picture that goes with the question or the explanation (/media?…&poll=attached|solution).
     @ViewBuilder private func attachment(_ kind: String?, _ part: String) -> some View {
         if kind == "photo", store.inlineMedia {
-            let url = store.client.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "1", "poll": part])
+            let url = store.mediaClient.resource("/media", ["peer": String(peer), "id": String(message.id), "thumb": "1", "poll": part])
             // A picture read before is there in the first frame; while one whose proportions are known comes again,
             // its placeholder has the picture's own box (the bare placeholder filled the largest one, then shrank).
             TGCachedPicture(url: url) { image in
@@ -1333,7 +1333,7 @@ struct TGArticleSheet: View {
             VStack(spacing: modern ? 8 : theme.emLength(0.3)) {
                 TabView(selection: $index) {
                     ForEach(0..<photos, id: \.self) { place in
-                        AsyncImage(url: store.client.resource("/media", ["peer": String(peer), "id": String(message.id),
+                        AsyncImage(url: store.mediaClient.resource("/media", ["peer": String(peer), "id": String(message.id),
                                                                          "thumb": "1", "photo": String(place)])) { phase in
                             if case .success(let image) = phase { image.resizable().scaledToFit() } else { TGSpinner() }
                         }

@@ -14,6 +14,31 @@ from .i18n import tr
 from .preferences import read_json, write_json
 from .ui_work import bind_text_action
 
+def _avatar_slot(parent):
+    """Keep title and history fixed while the 40 px profile picture arrives."""
+    slot = ttk.Frame(parent, width=42, height=42)
+    slot.pack(side='left', padx=(0, 8))
+    slot.pack_propagate(False)
+    picture = ttk.Label(slot, anchor='center')
+    picture.pack(fill='both', expand=True)
+    return picture
+
+
+class PendingPage(list):
+    """Per-request journal. Cancelled or superseded callbacks release their records."""
+    def __init__(self, view, account, peer):
+        from weakref import WeakValueDictionary
+        super().__init__()
+        self.account, self.peer = account, peer
+        if not hasattr(view, '_pending_pages'):
+            view._pending_pages = WeakValueDictionary()
+        view._pending_pages[id(self)] = self
+
+    def reconcile(self, rows):
+        from .telegram_extras import reconcile_history
+        return reconcile_history(rows, self, self.peer)
+
+
 ART_TIMEOUT = 60
 EMOJI_CONCURRENCY = 4
 
@@ -221,13 +246,18 @@ def _keep_end_on_resize(self,last):
     if view is None or root is None:return
     try:height=view.winfo_height()
     except (tk.TclError,AttributeError):return
-    at_end=float(last)>=.999
+    at_end=float(last)>=1.0
     previous=getattr(view,'_end_state',None)
     if previous is not None and previous[0]!=height and previous[1] and not at_end:
-        view._end_state=(height,True)
+        view._end_state = state = (height, True)
+        def scope():
+            return (getattr(self, 'ui_account', None), getattr(self, 'active', None),
+                    getattr(self, '_history_request_token', None))
+        visit = scope()
         def settle():
             try:
-                if view.winfo_exists():view.yview_moveto(1)
+                if visit == scope() and view._end_state is state and view.winfo_exists():
+                    view.yview_moveto(1)
             except tk.TclError:pass
         root.after_idle(settle)
         return
@@ -294,7 +324,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         from .desktop_mentions import MentionNavigator
         self.mention_nav = MentionNavigator(self, self.history_canvas)
         self.header_details=ttk.Frame(conversation); self.header_details.pack(fill='x',before=self.history_canvas,pady=(0,4))
-        self.header_avatar=ttk.Label(self.header_details); self.header_avatar.pack(side='left',padx=(0,8))
+        self.header_avatar = _avatar_slot(self.header_details)
         self.chat_title_label.pack_forget()
         names=ttk.Frame(self.header_details); names.pack(side='left',fill='x',expand=True)
         from .desktop_alignment import explicit, physical_anchor
@@ -321,7 +351,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         activity_label = ttk.Label(names,textvariable=self.activity,style='Muted.TLabel')
         activity_label.pack(anchor=physical_anchor(activity_label, header_alignment))
         self.pinned_button=ttk.Button(self.header_details,text='⋯',width=3,command=self.chat_tools_menu)
-        self.pinned_button.pack(side='right',before=self.header_avatar)
+        self.pinned_button.pack(side='right',before=self.header_avatar.master)
         # Modern hides action_row: call controls must belong to the visible
         # conversation header. Reuse the capability-aware attribute names.
         for name, title, video in (('video_call_button', 'Video call', True),
@@ -373,7 +403,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         if hasattr(self,'down_button'):
             from .scrolling import near_bottom
             view=getattr(self,'bubble_view',None) if getattr(self,'_canvas_chat_view',False) else getattr(self,'history',None)
-            if float(last)<.97 and not near_bottom(view): self.down_button.place(relx=1,rely=1,x=-28,y=-12,anchor='se')
+            if float(last)<1.0 and not near_bottom(view): self.down_button.place(relx=1,rely=1,x=-28,y=-12,anchor='se')
             else: self.down_button.place_forget()
         if hasattr(self, 'reaction_nav') and self.reaction_nav.count:
             self.reaction_nav.sync()
@@ -388,15 +418,27 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
     def latest_messages(self):
         if not self.demo and getattr(self,'_jumped',False):
             account,peer,backend=self.ui_account,self.active,self.service.backend
-            if getattr(self,'_latest_loading',None)==(account,peer):return
-            self._latest_loading=(account,peer)
+            visit = getattr(self, '_history_request_token', None)
+            jump = getattr(self, '_jump_request', None)
+            scope = (account, peer, backend, visit, jump)
+            if getattr(self, '_latest_loading', None) == scope: return
+            self._latest_loading = scope
+            changes = PendingPage(self, account, peer)
+            def finish():
+                if self._latest_loading is not scope:
+                    return False
+                self._latest_loading = None
+                return ((account, peer) == (self.ui_account, self.active) and backend is self.service.backend
+                        and visit is getattr(self, '_history_request_token', None)
+                        and jump is getattr(self, '_jump_request', None)
+                        and not getattr(self, 'closed', False) and not getattr(self, 'closing', False)
+                        and getattr(self, '_jumped', False))
             def loaded(items):
-                self._latest_loading=None
-                if (account,peer)!=(self.ui_account,self.active) or not getattr(self,'_jumped',False): return
-                self.messages=items; self._jumped=False; self.render_messages(True)
+                if not finish(): return
+                self.messages = changes.reconcile(items)
+                self._jumped=False; self.render_messages(True)
             def failed(exc):
-                self._latest_loading=None
-                self.show_error(exc)
+                if finish(): self.show_error(exc)
             self.call(backend.history(peer),loaded,tr('Loading...'),failed)
         elif getattr(self,'_canvas_chat_view',self.preferences.values['bubbles']): self.bubble_view.yview_moveto(1)
         else: self.history.see('end')
@@ -424,6 +466,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         if getattr(self,'_oldest_loaded',None)==(account,peer,before): return
         self._older_pending=True
         token=self._older_token=object()
+        changes = PendingPage(self, account, peer)
         def current():
             return (token is self._older_token and (account,peer)==(self.ui_account,self.active)
                     and backend is self.service.backend and visit is getattr(self,'_history_request_token',None)
@@ -432,7 +475,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             if not current():return
             self._older_pending=False;self._older_job=None
             if not items: self._oldest_loaded=(account,peer,before); return
-            self.messages=sorted({m.id:m for m in items+self.messages}.values(),key=lambda m:m.id)
+            self.messages=changes.reconcile(items + self.messages)
             # Both views keep the message being read in place (no half-screen
             # jump in the text view, no jump at all if the user scrolled away).
             self.render_messages(False)
@@ -445,6 +488,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         self._older_job=self.worker.submit(backend.older_messages(peer,before),loaded,failed)
 
     def update_modern_view(self,follow):
+        key = (self.ui_account, self.active)
+        opening = key != self._header_key
         from .interface_background import chat_backdrop
         from .visual_effects import text_effects_enabled
         from .line_breaking import needs_canvas, apply_text_widget
@@ -461,9 +506,8 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         else:
             self.bubble_view.pack_forget(); self.history.pack(fill='both',expand=True,padx=4,pady=4)
         self.root.after_idle(lambda:setattr(self,'_allow_history_load',True))
-        key=(self.ui_account,self.active)
-        if key!=self._header_key:
-            self._header_key=key; self.stop_typing(); self.refresh_header(); self.refresh_wallpaper()
+        if opening:
+            self._header_key=key; self.stop_typing(); self.refresh_header()
 
     def refresh_header(self):
         self.update_chat_capabilities()
@@ -477,18 +521,25 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         avatar_token=widget._avatar_request=object()
         from .desktop_saved import in_saved
         saved = in_saved(self)
+        self.header_base_status = ''
+        self._presence_revision = None
+        timer = getattr(self, '_activity_timer', None)
+        if timer is not None:
+            self.root.after_cancel(timer)
+            self._activity_timer = None
         self.activity.set(''); widget.image=None
         widget.configure(image='', text='★' if saved else '', takefocus=saved,
                          cursor='hand2' if saved else '')
         self.header_status_emoji.configure(image='', text=''); self.header_status_emoji.image=None
         self.header_status_emoji._emoji_request=object()
-        self.bot_row.pack_forget()
-        for button in self.bot_buttons.values(): button.flow_hidden=True; button.pack_forget(); button.place_forget()
         def loaded(info):
             if not avatar_current():return
             from .telegram_actions import peer_activity
             status=peer_activity(info['activity_entity'],self.preferences.values.get('show_seconds',False)) if info.get('activity_entity') is not None else info['status']
-            self.activity.set(status); self.header_base_status=status
+            if self._presence_revision is None:
+                self.header_base_status = status
+                if getattr(self, '_activity_timer', None) is None:
+                    self.activity.set(status)
             for label,enabled in [('Bot commands',bool(info['commands'])),('Open Mini App',info['mini'])]:
                 self.bot_buttons[label].flow_hidden=not enabled
                 if enabled:self.bot_buttons[label].pack(side='left',padx=2)
@@ -497,7 +548,6 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             if info['emoji']:
                 self.header_status_emoji._status_badge = True
                 self.label_emoji(self.header_status_emoji,info['emoji'],account,backend)
-        self.worker.submit(backend.chat_header(peer),loaded,lambda _:None)
         def avatar_current():
             return ((account,peer)==(self.ui_account,self.active) and backend is self.service.backend
                     and bool(widget.winfo_exists()) and widget is self.header_avatar and widget._avatar_request is avatar_token)
@@ -505,7 +555,13 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             if path and avatar_current():
                 def painted(photo):widget.image=photo;widget.configure(image=photo or '')
                 self.request_photo(path,(40,40),painted,owner=widget,valid=avatar_current)
-        self.worker.submit(backend.avatar(peer,self.preview_dir/f'{account}-{peer}-header.jpg'),avatar,lambda _:None)
+        self.worker.submit(backend.chat_header(peer),loaded,lambda _:None)
+        # Reuse the dialog's immutable photo id and cache. No get_entity just
+        # to rediscover an avatar that the chat list has already requested.
+        chat = getattr(self, '_chat_by_id', {}).get(peer)
+        entity = getattr(chat, 'entity', None)
+        path = self.preview_dir / f'{account}-{peer}-header.jpg'
+        self.worker.submit(backend.avatar(peer, path, entity=entity), avatar, lambda _:None)
 
     def fetch_art(self,key,operation,done,valid=None):
         from .media_retry import failed_recently,remember_failure,clear_failure,retry_visible_art,clear_art_retry
@@ -761,6 +817,9 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             from .interface_windows import navigate_from_chat_window
             navigate_from_chat_window(self, peer=peer, message=ident)
             return
+        jump = self._jump_request = object()
+        origin = self.active
+        visit = getattr(self, '_history_request_token', None)
         # 3.5: a forum message opens in its topic, in this window.
         from .desktop_forums import forum_jump
         # From the all-messages view, a poll button refers to the entire forum.
@@ -785,19 +844,24 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                                           getattr(self, 'mention_nav', None))
                           if nav is not None and nav.target == ident), None)
         reaction_jump = navigator is not None
+        changes = PendingPage(self, account, peer)
         async def fetch():
             entity=await backend.client.get_entity(peer)
             from telethon.utils import get_display_name
             return await backend.message_context(peer,ident),get_display_name(entity),entity
         def loaded(data):
-            if account!=self.ui_account or backend is not self.service.backend: return
+            # The busy grace may have released the window during a slow lookup.
+            if (self.closed or self.closing or self._jump_request is not jump
+                    or self.active != origin or getattr(self, '_history_request_token', None) is not visit
+                    or account != self.ui_account or backend is not self.service.backend):
+                return
             if reaction_jump and (peer != self.active or navigator.target != ident or backend is not self.service.backend): return
             if self.active is not None:
                 self.save_custom_draft(); self.drafts[self.active]=(self.editor.get('1.0','end-1c'),self.attachment)
             from .backend import Chat
             if not any(c.id==peer for c in self.chats):
                 self.chats.append(Chat(peer,data[1],entity=data[2],forum=bool(getattr(data[2], 'forum', False))))
-            self.active=peer; self.messages=data[0]; self._jumped=True
+            self.active=peer; self.messages=changes.reconcile(data[0]); self._jumped=True
             # A chat still opening must not replace this context when it arrives.
             self._history_request_token=object(); self._history_loading=None
             self._history_key,self._history_changes=None,[]
@@ -805,8 +869,11 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             from .desktop_saved import sync_browser
             sync_browser(self, reveal=True)
             self.render_messages(False)
+            context = self._history_request_token
             def reveal():
-                if self.active==peer and self.jump_loaded(ident):
+                if (not self.closed and not self.closing and self._jump_request is jump
+                        and self._history_request_token is context and self.ui_account == account
+                        and self.active == peer and self.jump_loaded(ident)):
                     from .transitions import flash_message
                     flash_message(self,ident)
                     if reaction_jump: navigator.revealed(ident)
@@ -814,7 +881,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             self.compact_conversation=True; self.adapt_chat_layout()
             from .desktop_forums import forum_jump
             if not scoped_jump:
-                forum_jump(self,peer,ident,data[0])
+                forum_jump(self,peer,ident,self.messages)
         self.call(fetch(),loaded,tr('Loading...'))
 
     def chat_tools_menu(self):
@@ -911,12 +978,27 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                     tr('Delete the entire group or channel for all participants.') if everyone and not info['person'] else
                     tr('Delete this chat from your account? For groups and channels this leaves the conversation.') if not everyone else tr('Delete this chat for both participants.'))
                 if not messagebox.askyesno(title,f'{name}\n{scope}\n\n{detail}',parent=self.root): return
+                before = {row.id for row in self.messages} if clear and getattr(self,'active',None) == peer else set()
                 def done(cutoff):
-                    if account!=self.ui_account: return
+                    if account!=self.ui_account or backend is not self.service.backend: return
+                    cache = getattr(self, '_history_cache', {})
+                    if (account, peer) in cache:
+                        # Keep only arrivals after the server's frozen boundary.
+                        cache[account, peer] = [row for row in cache[account, peer]
+                                                if clear and cutoff and row.id > cutoff]
+                        from .offline_store import schedule_save
+                        schedule_save(self)
+                    if self.active == peer:
+                        self._history_request_token = self._history_loading = None
+                        self._history_key, self._history_changes = None, []
+                        self._read_hold_until = 0
                     for key in list(self.reply_cache):
                         if key[:2]==(account,peer): self.reply_cache.pop(key,None)
                     if self.active==peer:
-                        if clear: self.messages=[m for m in self.messages if m.id>cutoff]
+                        if clear:
+                            # Zero means the server already had no messages.
+                            self.messages = [m for m in self.messages
+                                             if (m.id > cutoff if cutoff else m.id not in before)]
                         else:
                             self.active=None;self.messages=[];self.title.set(tr('Elige un chat'))
                             self.editor.delete('1.0','end');self.attachment=None;self.update_attachment()
@@ -1219,32 +1301,57 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
                 else: done(None)
             ttk.Button(frame,text=tr('Use default background'),command=use_default).pack(fill='x')
 
-    def refresh_wallpaper(self):
+    def refresh_wallpaper(self, *, opening=False):
         if not hasattr(self,'history_canvas') or not self.history_canvas.winfo_exists(): return
         account,peer=self.ui_account,self.active
-        self.wallpaper_path=None; self.history_canvas.delete('wallpaper')
+        token = self._wallpaper_fetch = object()
+        self.history_canvas.delete('wallpaper')
         explicit=self.wallpapers.get(f'{account}:{peer}',None)
         from .telegram_wallpapers import selected_default
         from .customization_sync import local_theme_wallpaper, server_chat_appearance
         from .themes import resolve_theme
         default=selected_default(self,account)
-        def apply(path):
-            if (account,peer)!=(self.ui_account,self.active): return
+        def apply(path, redraw=True):
             self.wallpaper_path=Path(path) if path and Path(path).is_file() else None
-            if hasattr(self,'bubble_view') and self.bubble_view.winfo_exists(): self.update_modern_view(False)
-        if explicit is not None: apply(explicit); return
+            if redraw and hasattr(self,'bubble_view') and self.bubble_view.winfo_exists():
+                # Switching from an image to plain text may need to rebuild
+                # the hidden Text widget before it becomes visible.
+                self.render_messages(False)
+        if explicit is not None: apply(explicit, not opening); return
         has_theme, theme_path=local_theme_wallpaper(self)
-        if has_theme: apply(theme_path or default); return
-        if self.demo or peer is None: apply(default); return
+        if has_theme: apply(theme_path or default, not opening); return
+        if self.demo or peer is None: apply(default, not opening); return
         backend=self.service.backend
+        dark=resolve_theme(self.preferences.values.get('theme','dark'))=='dark'
+        # This very small cache only references already downloaded files and
+        # palette metadata. Always revalidate against Telegram on each visit.
+        if getattr(self, '_theme_backend', None) is not backend or self._theme_account != account:
+            self._theme_backend, self._theme_account = backend, account
+            self._recent_themes = {}
+        cache = self._recent_themes
+        key = peer, dark
+        if opening:
+            local = cache.get(key, {})
+            self._active_chat_theme = ((account,peer), local)
+            apply(local.get('wallpaper') or default, False)
         async def fetch():
-            return await server_chat_appearance(backend,peer,self.preview_dir/f'{account}-themes',
-                resolve_theme(self.preferences.values.get('theme','dark'))=='dark')
+            return await server_chat_appearance(backend,peer,self.preview_dir/f'{account}-themes',dark)
+        def current():
+            return (token is self._wallpaper_fetch and backend is self.service.backend
+                    and (account, peer) == (self.ui_account, self.active)
+                    and not getattr(self, 'closing', False) and not getattr(self, 'closed', False))
         def loaded(result):
-            if (account,peer)!=(self.ui_account,self.active): return
+            if not current(): return
+            cache.pop(key, None)
+            cache[key] = result
+            while len(cache) > 24:
+                cache.pop(next(iter(cache)))
             self._active_chat_theme=((account,peer),result)
             apply(result.get('wallpaper') or default)
-        self.worker.submit(fetch(),loaded,lambda _:apply(default))
+        def failed(_):
+            if current() and not self.wallpaper_path:
+                apply(default)
+        self.worker.submit(fetch(),loaded,failed)
     def draw_bubble_wallpaper(self,canvas):
         from .interface_background import request_chat_background
         path=getattr(self,'wallpaper_path',None)
@@ -1293,8 +1400,7 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
             if isinstance(content,list):
                 return [str(item) for item in content if Path(item).is_file()]
             if isinstance(content,Image.Image):
-                import time
-                target=folder/f'clipboard-{int(time.time()*1000)}.png'
+                target=folder/f'clipboard-{uuid.uuid4().hex}.png'
                 try:content.save(target,'PNG')
                 finally:content.close()
                 return [str(target)]
@@ -1436,45 +1542,72 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
     def preview_chat(self,peer):
         if self.busy or self.demo: return
         account,backend=self.ui_account,self.service.backend
-        async def fetch():
-            # History, header and avatar together; none of them marks as read.
-            async def header():
-                try:return await backend.chat_header(peer)
-                except Exception:return None
-            async def avatar():
-                try:return await backend.avatar(peer,self.preview_dir/f'{account}-{peer}-header.jpg')
-                except Exception:return None
-            return await asyncio.gather(backend.history(peer),header(),avatar())
-        def loaded(result):
-            messages,info,avatar_path=result
-            if account!=self.ui_account: return
-            window,frame=self.dialog('Preview chat — unread','650x660')
-            # 1.4: same header as an open chat (avatar · name · activity · status emoji).
-            top=ttk.Frame(frame);top.pack(fill='x',pady=(0,6))
-            picture=ttk.Label(top);picture.pack(side='left',padx=(0,8))
-            names=ttk.Frame(top);names.pack(side='left',fill='x',expand=True)
-            chat=next((c for c in self.chats if c.id==peer),None)
-            title=(info or {}).get('name') or (chat.name if chat else str(peer))
-            ttk.Label(names,text=self.text_display(title,True),style='Title.TLabel').pack(anchor='w')
-            if info:
+        token = self._chat_preview_request = object()
+
+        def current():
+            from .app_lock import is_locked
+            return (token is self._chat_preview_request and account == self.ui_account
+                    and backend is self.service.backend and not getattr(self, 'closed', False)
+                    and not getattr(self, 'closing', False) and not is_locked(self))
+
+        def loaded(messages):
+            if not current(): return
+            window, frame = self.dialog('Preview chat — unread', '650x660')
+            top = ttk.Frame(frame)
+            top.pack(fill='x', pady=(0, 6))
+            picture = _avatar_slot(top)
+            names = ttk.Frame(top)
+            names.pack(side='left', fill='x', expand=True)
+            chat = next((c for c in self.chats if c.id == peer), None)
+            title = chat.name if chat else str(peer)
+            name = ttk.Label(names, text=self.text_display(title, True), style='Title.TLabel')
+            name.pack(anchor='w')
+            activity = ttk.Label(names, style='Muted.TLabel')
+            activity.pack(anchor='w')
+            emoji = ttk.Label(top)
+            emoji.pack(side='right')
+            history = tk.Text(frame, wrap='word', height=20)
+            bar = ttk.Scrollbar(frame, command=history.yview)
+            bar.pack(side='right', fill='y')
+            history.pack(fill='both', expand=True)
+            history.configure(yscrollcommand=bar.set)
+            history.insert('end', ''.join(
+                f'{message.sender} · {message_time(message, self.preferences.values)}\n{message.text}\n\n'
+                for message in messages))
+            history.configure(state='disabled')
+            history.see('end')
+
+            def alive():
+                return current() and window.winfo_exists()
+
+            def header(info):
+                if not info or not alive(): return
                 from .telegram_actions import peer_activity
-                status=peer_activity(info['activity_entity'],self.preferences.values.get('show_seconds',False)) if info.get('activity_entity') is not None else info['status']
-                ttk.Label(names,text=status,style='Muted.TLabel').pack(anchor='w')
-            emoji=ttk.Label(top);emoji.pack(side='right')
-            def alive():return window.winfo_exists() and account==self.ui_account
-            if avatar_path:
+                name.configure(text=self.text_display(info.get('name') or title, True))
+                entity = info.get('activity_entity')
+                activity.configure(text=peer_activity(entity, self.preferences.values.get('show_seconds', False))
+                                   if entity is not None else info['status'])
+                if info.get('emoji'):
+                    emoji._status_badge = True
+                    self.label_emoji(emoji, info['emoji'], account, backend)
+
+            def avatar(path):
+                if not path or not alive(): return
                 def painted(photo):
-                    if alive():picture.image=photo;picture.configure(image=photo or '')
-                self.request_photo(avatar_path,(40,40),painted,owner=picture,valid=alive)
-            if info and info.get('emoji'):
-                emoji._status_badge = True
-                self.label_emoji(emoji,info['emoji'],account,backend)
-            history=tk.Text(frame,wrap='word',height=20); history.pack(fill='both',expand=True)
-            bar=ttk.Scrollbar(frame,command=history.yview); bar.pack(side='right',fill='y'); history.configure(yscrollcommand=bar.set)
-            for message in messages: history.insert('end',f'{message.sender} · {message_time(message,self.preferences.values)}\n{message.text}\n\n')
-            history.configure(state='disabled'); history.see('end')
+                    if alive():
+                        picture.image = photo
+                        picture.configure(image=photo or '')
+                self.request_photo(path, (40, 40), painted, owner=picture, valid=alive)
+
+            # Optional metadata can arrive late or fail without holding up the
+            # messages. Only request it if this preview actually opened.
+            self.worker.submit(backend.chat_header(peer), header, lambda _:None)
+            path = self.preview_dir / f'{account}-{peer}-preview.jpg'
+            self.worker.submit(backend.avatar(peer, path, entity=getattr(chat, 'entity', None)),
+                               avatar, lambda _:None)
+
         # Pure history fetch: never select/open the chat or call mark_read.
-        self.call(fetch(),loaded,tr('Loading...'))
+        self.call(backend.history(peer), loaded, tr('Loading...'))
 
     def cancel_global_search(self):
         self._search_token=object()
@@ -1624,15 +1757,33 @@ class DesktopModern(DesktopBotButtons, DesktopInteractions, DesktopActions):
         elif kind=='activity':
             peer,status=payload
             from .chat_activity import remember_typing, schedule_refresh, TYPING_SECONDS
-            remember_typing(self,peer,status)
             schedule_refresh(self)
-            if status:self.root.after(TYPING_SECONDS*1000+100,lambda:schedule_refresh(self))  # Clear the ··· mark.
-            if peer==self.active:
-                if status is None: self.refresh_header()
-                else:
-                    self.activity.set(status)
-                    if getattr(self,'_activity_timer',None): self.root.after_cancel(self._activity_timer)
-                    self._activity_timer=self.root.after(6000,lambda:self.activity.set(getattr(self,'header_base_status','')) if peer==self.active else None)
+            if status is None:
+                # The event already carries presence on the backend. A second
+                # header/avatar fetch used to blank the entire header and move
+                # the controls for every presence change, even while typing.
+                presence = getattr(self.service.backend, '_presence', {})
+                if peer == self.active and peer in presence:
+                    from .telegram_actions import activity_text
+                    self._presence_revision = object()
+                    self.header_base_status = activity_text(presence[peer], self.preferences.values.get('show_seconds', False))
+                    if getattr(self, '_activity_timer', None) is None:
+                        self.activity.set(self.header_base_status)
+                return
+            remember_typing(self, peer, status)
+            if status:
+                self.root.after(TYPING_SECONDS * 1000 + 100, lambda:schedule_refresh(self))
+            if peer == self.active:
+                if getattr(self, '_activity_timer', None) is not None:
+                    self.root.after_cancel(self._activity_timer)
+                    self._activity_timer = None
+                self.activity.set(status or getattr(self, 'header_base_status', ''))
+                if status:
+                    def restore():
+                        self._activity_timer = None
+                        if (account, peer) == (self.ui_account, self.active):
+                            self.activity.set(getattr(self, 'header_base_status', ''))
+                    self._activity_timer = self.root.after(TYPING_SECONDS * 1000, restore)
         elif kind=='reaction':
             peer,ident=payload
             if peer!=self.active or not any(m.id==ident for m in self.messages): return

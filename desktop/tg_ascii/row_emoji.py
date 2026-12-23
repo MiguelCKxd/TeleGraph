@@ -202,7 +202,10 @@ class RowEmoji:
                     label = self.labels.get(key)
                     if label is None or not label.winfo_exists():
                         label = tk.Label(tree, bd=0, highlightthickness=0, padx=0, pady=0)
-                        for sequence in ('<Button-1>', '<Button-2>', '<Button-3>', '<Double-Button-1>'):
+                        # ContextGesture must see the whole gesture, including
+                        # release to cancel its hold timer, just as on RowPreview.
+                        for sequence in ('<ButtonPress-1>', '<ButtonRelease-1>', '<B1-Motion>',
+                                         '<Button-2>', '<Button-3>', '<Control-Button-1>'):
                             label.bind(sequence, lambda event, row=row, sequence=sequence: self.forward(event, row, sequence))
                         self.labels[key] = label
                     fill = tree._tg_pin_fill if row in getattr(tree, '_tg_pins', ()) else background
@@ -230,6 +233,10 @@ class RowEmoji:
                 label.configure(image=photo)
             label.image = photo
             return
+        # A row/index can now belong to another document, even at the same size.
+        if getattr(label, 'image', None) is not None:
+            label.configure(image='')
+            label.image = None
         self.load(document, size)
 
     def load(self, document, size, ready_callback=None):

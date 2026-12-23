@@ -49,7 +49,9 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         self.account_states[self.ui_account] = {
             'active': self.active, 'messages': self.messages, 'drafts': self.drafts,
             'chats': self.chats, 'folders': list(getattr(self, 'folder_records', None) or []),
-            'archive_view': bool(getattr(self, 'archive_view', False))}
+            'archive_view': bool(getattr(self, 'archive_view', False)),
+            'resume_history': self.active is not None and
+                              getattr(self, '_history_loading', None) == (self.ui_account, self.active)}
 
     def account_event(self, event):
         owner = getattr(self, '_linked_owner', None)
@@ -133,11 +135,31 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
         self.popups = []
         self._split_return = None
         self._switching_account = True
+        self._resolve_request = None
         from .desktop_cloud import refresh_posts_access
         refresh_posts_access(self)
+        prepare = getattr(self.service, 'prepare_switch', None)
         def switched(stage):
             self._switching_account = False
+            if prepare is not None:
+                target, stage = stage
+                if key is not None and (target not in self.service.entries or
+                                        target in getattr(self, '_logging_out_accounts', ())):
+                    self.update_account_picker()
+                    return
+                # During the busy grace the user could edit or open a different chat.
+                if self.stage == 'ready' and old in self.service.entries:
+                    self.stash_account()
+                self.service.current = target
+                if stage == 'ready' and getattr(self, '_linked_owner', None) is None:
+                    async def remember():
+                        if self.service.current == target and target in self.service.entries:
+                            self.service.persist()
+                    self.worker.submit(remember(), lambda _: None, self.show_error)
             self.ui_account = self.service.current
+            self._history_request_token = self._history_loading = None
+            self._history_key, self._history_changes = None, []
+            self._read_hold_until = 0
             state = self.account_states.get(self.ui_account, {})
             self.active = state.get('active')
             self.messages = state.get('messages', [])
@@ -151,16 +173,25 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
                 self.draft_manager.restore_account()
             self.attachment = None
             self.account_unread[self.ui_account] = 0
+            resume = self.active if stage == 'ready' and state.get('resume_history') else None
+            if resume is not None:
+                if self.messages:
+                    self.__dict__.setdefault('_history_cache', {})[self.ui_account, resume] = self.messages[-200:]
+                self.active, self.messages = None, []
             self.login_stage(stage)
+            if resume is not None:
+                self.choose_chat(_resume_peer=resume)
         def failed(exc):
             self._switching_account = False
             self.service.current = old
             refresh_posts_access(self)
             self.show_error(exc)
             self.update_account_picker()
-        operation = self.service.add() if key is None else self.service.select(key)
-        # A new account is the current one before it connects (it has no
-        # client yet): keep the window locked until it answers.
+        if prepare is not None:
+            operation = prepare(key)
+        else:
+            operation = self.service.add() if key is None else self.service.select(key)
+        # Adding a login keeps the window locked through the whole handshake.
         self.call(operation, switched, tr('Conectando a Telegram...'), failed, grace=key is not None)
 
     def add_language_picker(self, parent):
@@ -373,9 +404,21 @@ class DesktopFeatures(DesktopCalls, DesktopPeerTools, DesktopCustomization, Atta
     def new_chat(self):
         if self.busy:
             return
+        account, backend = self.ui_account, self.service.backend
         value = simpledialog.askstring(tr('Nuevo chat'), tr('Usuario (@nombre) o telefono (+prefijo):'), parent=self.root)
-        if value:
-            self.call(self.service.backend.resolve_chat(value), self.open_resolved, tr('Cargando...'))
+        if value and account == self.ui_account and backend is self.service.backend:
+            self.resolve_and_open(value)
+
+    def resolve_and_open(self, peer):
+        # Busy grace can expire before Telegram replies. A new search or a
+        # different account must never receive this result (including errors).
+        account, backend = self.ui_account, self.service.backend
+        request = self._resolve_request = object()
+        def valid():
+            return (self._resolve_request is request and account == self.ui_account
+                    and backend is self.service.backend and not self.closed and not self.closing)
+        self.call(backend.resolve_chat(peer), lambda chat: self.open_resolved(chat) if valid() else None,
+                  tr('Cargando...'), lambda exc: self.show_error(exc) if valid() else None)
 
     def new_secret_chat(self):
         if self.busy:

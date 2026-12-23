@@ -111,15 +111,19 @@ class StoryShelf:
     def sync(self):
         if not self.valid() or self.app.demo or self.pending or not getattr(self.backend, 'client', None):
             return
-        if self.loaded and time.monotonic() - self.loaded < 180:
+        now = time.monotonic()
+        if now < getattr(self, '_retry_at', 0) or (self.loaded and now - self.loaded < 180):
             return
         if not self.header and not any(getattr(chat.entity, 'stories_max_id', None) for chat in self.app.chats):
             return
         def ready(groups):
             self.pending = None
-            if groups is not None and self.valid():
+            if groups is None:
+                self._retry_at = time.monotonic() + 10
+            elif self.valid():
+                self.loaded = time.monotonic()
+                self._retry_at = 0
                 self.show(groups)
-        self.loaded = time.monotonic()
         from .desktop_stories import can_watch_live
         live = can_watch_live(self.app)
         async def fetch():

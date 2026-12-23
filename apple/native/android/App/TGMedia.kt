@@ -15,8 +15,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -30,7 +28,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
@@ -102,10 +99,7 @@ fun TGMediaPreview(
     val sticker = message.kind == "sticker"
     val video = message.kind == "video" || message.kind == "round"
     val gif = message.kind == "gif"
-    // 5.0.1: only what the preview uses; the whole state redrew every visible picture on any toast or setting.
-    val shell by remember(store) {
-        store.state.map { TGMediaShell(it.inlineMedia, it.resourceKey, it.account, it.connection == "online") }.distinctUntilChanged()
-    }.collectAsState(store.state.value.let { TGMediaShell(it.inlineMedia, it.resourceKey, it.account, it.connection == "online") })
+    val shell = LocalTGMediaShell.current ?: return
     // 5.1: a GIF is not a «Foto».
     val label = if (sticker) "Stickers" else if (gif) "GIF" else message.mediaLabel
     if (!shell.inlineMedia && !sticker && label != null) {
@@ -249,4 +243,12 @@ private fun Modifier.mediaBox(side: Dp, ratio: Float, photoHeight: Dp?): Modifie
 }
 
 /** 5.0.1: the fields of the store a media preview depends on. */
-private data class TGMediaShell(val inlineMedia: Boolean, val resourceKey: Any?, val account: String?, val online: Boolean)
+// Project once per window. Dynamic locals invalidate only their readers when the projected value
+// changes, with no collection coroutine per thumbnail, chat avatar or visible message.
+internal val LocalTGMediaShell = androidx.compose.runtime.compositionLocalOf<TGMediaShell?> { null }
+internal val LocalTGAvatarOwner = androidx.compose.runtime.compositionLocalOf<String?> { null }
+internal val LocalTGPreviewOwner = androidx.compose.runtime.compositionLocalOf<String?> { null }
+internal fun TGState.mediaShell() = takeUnless { it.locked }?.let {
+    TGMediaShell(it.inlineMedia, it.resourceKey, it.account, it.connection == "online")
+}
+internal data class TGMediaShell(val inlineMedia: Boolean, val resourceKey: Any?, val account: String?, val online: Boolean)

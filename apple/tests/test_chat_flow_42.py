@@ -65,6 +65,8 @@ extension TGChatRows.Key {
     }
 }
 final class Conversation {
+    var detached = false, loadingNewer = false, receivedWhilePaging = false
+    var threadRoot: Int64?
     // 5.1: the rows are built once per change of either list, as the real conversation does.
     var messages: [TGMessage] { didSet { cachedRows = nil } }
     var pending: [TGPending] { didSet { cachedRows = nil } }
@@ -247,4 +249,6 @@ fun main() {
         self.assertIn('guard settled, topInView, !going, !probe.moving', ios)
         self.assertNotIn('Array(conversation.lines.reversed())', ios)
         android = (ANDROID / 'TGChatView.kt').read_text()
-        self.assertIn('old == newest || list.isScrollInProgress', android)
+        follow = android.split('internal fun TGFollowNewest(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('old != newest && !list.isScrollInProgress && list.firstVisibleItemIndex == 0', follow)
+        self.assertIn('list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)', follow)

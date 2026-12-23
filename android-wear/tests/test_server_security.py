@@ -86,6 +86,16 @@ class ServerSecurityTests(IsolatedAsyncioTestCase):
                 self.assertTrue(response.endswith('\r\n\r\n' + reason))
         self.core.call.assert_not_awaited()
 
+    async def test_owner_is_rechecked_after_body_before_rpc(self):
+        from unittest.mock import patch
+        headers = {'x-tg-token': 'test-token', 'x-tg-window-account': 'first'}
+        self.core.account = 'second'
+        with patch.object(self.bridge, 'respond', AsyncMock()) as respond:
+            for name in ('read', 'close'):
+                await self.bridge.api(None, 'POST', name, headers, {}, b'{"peer":7}')
+                self.assertEqual(respond.await_args.args[1], 403)
+        self.core.call.assert_not_awaited()
+
     async def test_inactive_account_window_cannot_read_media_or_send_requests(self):
         self.core.account = 'active'
         host = 'Host: 127.0.0.1:{port}\r\nX-TG-Token: test-token\r\n'

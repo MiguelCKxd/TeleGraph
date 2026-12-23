@@ -403,9 +403,22 @@ class DownloadManager:
         if is_secret_peer(job.peer):
             return None
         folder = self.core.root / 'mobile-media' / job.account
+        stem = f'{job.peer}-{job.ident}'
         index = await self.core._media_index(folder)
         self.check(job)
-        name = index.get(f'{job.peer}-{job.ident}')
+        # Opening a document and tapping Save can request the very same
+        # original. Wait for the atomic cache write, never for a thumbnail.
+        # Cancelling Save must not interrupt a viewer or reuse an older file.
+        pending = self.core.__dict__.get('media_jobs', {}).get((folder, stem))
+        if (job.identity is not None and pending is not None and
+                getattr(pending, 'original_source', None) == (id(job.backend), job.identity)):
+            await asyncio.wait((pending,))
+            self.check(job)
+            if not pending.cancelled() and isinstance(pending.exception(), FLOOD_ERRORS):
+                raise pending.exception()
+            index = await self.core._media_index(folder)
+            self.check(job)
+        name = index.get(stem)
         if not name or Path(name).name != name:
             return None
         path = folder / name
@@ -655,8 +668,13 @@ class DownloadManager:
 
     async def delete_file(self, ident, account, attempt=None):
         job = self.get(ident, account)
+        generation = job.attempt
+        if attempt is not None and attempt != generation:
+            raise ValueError('The download attempt changed.')
         if job.state in ('queued', 'downloading'):
-            await self.cancel(ident, account, attempt)
+            await self.cancel(ident, account, generation)
+            if self.get(ident, account) is not job or job.attempt != generation:
+                raise ValueError('The download attempt changed.')
         if job.state in ACTIVE:
             raise ValueError('The download is still active.')
         job.released = True
@@ -678,6 +696,8 @@ class DownloadManager:
 
     def dismiss(self, ident, account, attempt=None):
         job = self.get(ident, account)
+        if attempt is not None and attempt != job.attempt:
+            raise ValueError('The download attempt changed.')
         if job.state in ACTIVE:
             raise ValueError('The download is still active.')
         if job.state in ('paused', 'failed'):
@@ -699,12 +719,12 @@ class DownloadManager:
             self.launch(job, resume=True)
         return job.snapshot()
 
-    async def open(self, ident, action, account):
+    async def open(self, ident, action, account, attempt=None):
         if action not in ('file', 'save', 'save_gallery', 'share'):
             raise ValueError('action')
         job = self.get(ident, account)
         self.check(job)
-        if job.state != 'ready' or job.path is None:
+        if job.state != 'ready' or job.path is None or (attempt is not None and attempt != job.attempt):
             raise ValueError('The download is not ready.')
         job.state, job.error = 'opening', None
         job.action = action
@@ -724,7 +744,8 @@ class DownloadManager:
             _, media = await self.checked_source(job)
             if job.identity is not None and media_identity(media) != job.identity:
                 raise LookupError('The attachment changed.')
-            if not job.path.is_file():
+            if (not job.path.is_file() or job.path.is_symlink()
+                    or job.path.stat().st_size != job.current):
                 raise LookupError('The file is no longer available.')
             self.active_account(account)
             if job.path.name != job.name:
@@ -888,8 +909,8 @@ class MobileDownloads:
     async def api_download_retry(self, id, account, attempt=None):
         return self.downloads().retry(id, account, attempt)
 
-    async def api_download_open(self, id, action, account):
-        return await self.downloads().open(id, action, account)
+    async def api_download_open(self, id, action, account, attempt=None):
+        return await self.downloads().open(id, action, account, attempt)
 
     async def close_downloads(self, account=None):
         manager = self.__dict__.get('_downloads')

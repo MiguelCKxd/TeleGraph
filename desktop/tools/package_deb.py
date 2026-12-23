@@ -12,7 +12,9 @@ telegraph conflicts with, replaces and provides tg-ascii, so installing it over
 an older version removes the old package in the same step; dpkg never touches
 the users' data folders.
 """
+import mmap
 import os
+import struct
 from pathlib import Path
 import re
 import shutil
@@ -33,6 +35,90 @@ from tg_ascii.linux_runtime import DESKTOP_ENTRY, DESKTOP_ID, ICON_NAME, INSTALL
 PACKAGE = 'telegraph'
 LEGACY_PACKAGE = 'tg-ascii'
 DESKTOP = DESKTOP_ENTRY.format(command=str(INSTALLED_EXECUTABLE), icon=ICON_NAME)
+
+
+def elf_requirements(data, arch):
+    """DT_NEEDED and non-weak GLIBC requirements from little-endian ELF64."""
+    def unpack(fmt, pos):
+        return struct.unpack_from('<' + fmt, data, pos)
+
+    if data[4:6] != b'\x02\x01' or unpack('H', 18)[0] != {'arm64': 183, 'amd64': 62}[arch]:
+        raise ValueError(f'ELF architecture does not match {arch}')
+    offset, = unpack('Q', 40)
+    step, count = unpack('HH', 58)
+    if step != 64 or not count:
+        raise ValueError('Missing ELF section table')
+    sections = [unpack('IIQQQQI', offset+i*step) for i in range(count)]
+    needed, floor = [], ()
+    for _, kind, _, _, start, size, link in sections:
+        if kind not in (6, 0x6ffffffe):  # SHT_DYNAMIC and SHT_GNU_verneed
+            continue
+        base, length = sections[link][4:6]
+        def name(index):
+            end = data.find(b'\0', base+index, base+length)
+            if end < 0:
+                raise ValueError('Invalid ELF string table')
+            return data[base+index:end]
+        if kind == 6:
+            for pos in range(start, start+size, 16):
+                tag, index = unpack('qQ', pos)
+                if tag == 1:
+                    needed.append(name(index).decode('ascii'))
+            continue
+        pos = start
+        while pos < start+size:
+            _, number, _, aux, advance = unpack('HHIII', pos)
+            item = pos+aux
+            for _ in range(number):
+                _, flags, _, index, following = unpack('IHHII', item)
+                version = re.fullmatch(rb'GLIBC_(\d+(?:\.\d+)+)', name(index))
+                if version and not flags & 2:  # VER_FLG_WEAK
+                    floor = max(floor, tuple(map(int, version[1].split(b'.'))))
+                item += following
+            if not advance:
+                break
+            pos += advance
+    return needed, floor
+
+
+def linux_abi(app, arch):
+    """Inspect the staged files, never run them or infer versions from the build host."""
+    modules, roots, complete = {}, [], ()
+    for path in app.rglob('*'):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open('rb') as binary:
+            if binary.read(4) != b'\x7fELF':
+                continue
+            with mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                needed, floor = elf_requirements(data, arch)
+        complete = max(complete, floor)
+        # PyInstaller loads Python dynamically, and Tk is part of the GUI.
+        if path.name == EXECUTABLE_NAME or path.name.startswith(('libpython', '_tkinter.')):
+            roots.append(path.name)
+        if path.parent in (app, app / '_internal') or path.name not in modules:
+            modules[path.name] = needed, floor
+    startup, seen = (), set()
+    while roots:
+        name = roots.pop()
+        if name in seen or name not in modules:
+            continue
+        seen.add(name)
+        needed, floor = modules[name]
+        startup = max(startup, floor)
+        roots.extend(needed)
+    return tuple('.'.join(map(str, level)) for level in (startup, complete))
+
+
+def linux_readme(app, machine):
+    startup, complete = linux_abi(app, ARCHITECTURES[machine])
+    return (f'TeleGraph para Linux {machine}\n\n'
+            'Extrae todo el ZIP en una carpeta nueva conservando permisos y enlaces.\n'
+            'Abre ./TeleGraph en una sesión gráfica. Comprueba la versión con\n'
+            './TeleGraph --version o usa ./TeleGraph --demo sin cuenta.\n'
+            'Si instalaste el DEB, inicia con telegraph y actualiza con otro DEB.\n'
+            f'glibc para el arranque de Python y Tk ≥ {startup}. El conjunto de bibliotecas\n'
+            f'incluidas requiere glibc ≥ {complete}. Compruébala con getconf GNU_LIBC_VERSION.\n\n')
 
 
 def package(archive, output=None):
@@ -91,14 +177,17 @@ def package(archive, output=None):
             else:
                 path.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
         size = sum(path.stat().st_size for path in tree.rglob('*') if path.is_file() and not path.is_symlink()) // 1024
+        startup, complete = linux_abi(target, architecture)
+        depends = DEPENDS.replace('libc6,', f'libc6 (>= {startup}),', 1) if startup else DEPENDS
+        details = f' All bundled libraries together require glibc >= {complete}.\n' if complete else ''
         (control / 'control').write_text(
             f'Package: {PACKAGE}\nVersion: {version}\nArchitecture: {architecture}\n'
             f'Maintainer: TeleGraph <noreply@telegraph.invalid>\nInstalled-Size: {size}\n'
-            f'Depends: {DEPENDS}\n'
+            f'Depends: {depends}\n'
             f'Provides: {LEGACY_PACKAGE}\nConflicts: {LEGACY_PACKAGE}\nReplaces: {LEGACY_PACKAGE}\n'
             'Section: net\nPriority: optional\n'
             'Description: Unofficial Telegram desktop client with an ASCII look\n'
-            ' Chats, folders, media, stickers, notifications, offline use and more.\n', encoding='utf-8')
+            ' Chats, folders, media, stickers, notifications, offline use and more.\n' + details, encoding='utf-8')
         destination = output / f'TeleGraph-{version}-linux-{architecture}.deb'
         subprocess.run(['dpkg-deb', '--root-owner-group', '--build', str(tree), str(destination)], check=True)
         return destination

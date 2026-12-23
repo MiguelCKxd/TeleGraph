@@ -106,15 +106,19 @@ def set_enabled(enabled, home=None):
                 except FileNotFoundError:
                     pass
         return
+    from .linux_runtime import desktop_argument, _write_new
     path = _desktop_path(home)
-    _desktop_path(home, LEGACY_DESKTOP_FILE).unlink(missing_ok=True)
+    legacy = _desktop_path(home, LEGACY_DESKTOP_FILE)
     if not enabled:
         path.unlink(missing_ok=True)
+        legacy.unlink(missing_ok=True)
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    exec_line = ' '.join(f'"{part}"' for part in command())
-    path.write_text(f'[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec={exec_line}\nX-GNOME-Autostart-enabled=true\n',
-                    encoding='utf-8')
+    exec_line = ' '.join(desktop_argument(part) for part in command())
+    content = (f'[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec={exec_line}\n'
+               'X-GNOME-Autostart-enabled=true\n').encode('utf-8')
+    if not path.is_file() or path.read_bytes() != content:
+        _write_new(path, content)
+    legacy.unlink(missing_ok=True)
 
 
 def apply(enabled):
